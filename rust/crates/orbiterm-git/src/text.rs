@@ -17,11 +17,6 @@ pub fn plain(s: &str) -> String {
     out
 }
 
-/// `tp` with the tags dropped.
-pub fn tpp(key: &str, params: &[(&str, &str)]) -> String {
-    plain(&tp(key, params))
-}
-
 /// "a, b and c" as the language writes a list.
 pub fn and_list(items: &[String]) -> String {
     let and = if i18n::lang() == "tr" { "ve" } else { "and" };

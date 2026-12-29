@@ -624,8 +624,11 @@ impl Render for TopBar {
     }
 }
 
-/// How tall the bar is: three lines of small text.
-pub fn height(window: &Window) -> Pixels {
-    // The limits' three rows (3.4 em) between a 6 px padding and a 1 px line on both sides.
-    ui::scope::em_size(window.viewport_size().width) * 3.4 + px(14.0 * ui::scope::zoom())
+/// How tall the bar is: as tall as what is in it (main's bar has no height of its own). The limits' three rows take 3.136 em
+/// (0.78 + 1.28 + 0.74 em of text at 1.12 lines); with a name the picture's block is 32.5 px, which is taller below 1.3 x the
+/// text size. Between a 6 px padding and a 1 px line on both sides.
+pub fn height(window: &Window, named: bool) -> Pixels {
+    let rows = ui::scope::em_size(window.viewport_size().width) * 3.136;
+    let inside = if named { rows.max(px(32.5 * ui::scope::zoom())) } else { rows };
+    inside + px(14.0 * ui::scope::zoom())
 }

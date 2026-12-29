@@ -12,7 +12,6 @@ pub const HEAD: usize = 6;
 
 /// Who may comment (`profile.comments`) and who sees them (`profile.commentsVisible`).
 pub const WHO_VALUES: [&str; 3] = ["everyone", "friends", "off"];
-pub const VISIBLE_VALUES: [&str; 2] = ["everyone", "nobody"];
 
 /// A profile's comments, the newest first.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -94,7 +93,7 @@ pub const REASONS: [&str; 4] = ["spam", "harass", "hate", "other"];
 pub fn report(c: &Client, profile: &str, id: i64, reason: &str, note: Option<&str>) -> ApiResult<()> {
     let mut body = json!({ "reason": reason });
     if let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) {
-        body["note"] = json!(crate::messages::cut(n, 300));
+        body["note"] = json!(orbiterm_base::text::cut_utf16(n, 300));
     }
     c.post::<Value>(&format!("v1/social/profile/{}/comments/{id}/report", enc(profile)), &body).map(drop)
 }

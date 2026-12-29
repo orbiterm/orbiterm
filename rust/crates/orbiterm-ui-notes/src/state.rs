@@ -49,6 +49,8 @@ pub struct AiHere {
     ttl: Duration,
     /// Its change waits for a pause in the user's typing, until then.
     pub waits: Option<Instant>,
+    /// The blocks it waits to change.
+    pub blocks: Vec<String>,
 }
 
 /// Who is signed in.
@@ -209,6 +211,7 @@ impl Notes {
                 cx.emit(NotesEvent::Gone { id, title, why });
             }
             Event::AiAsked { by, need } => {
+                let by = if by.is_empty() { t("notes.ai.anAi") } else { by.chars().take(24).collect() };
                 self.asked = Some((by.clone(), need.clone(), now_ms()));
                 // Told of for an hour, unless the board's AI card was opened before.
                 self.asked_ends = Some(cx.spawn(async move |this, cx| {
@@ -220,7 +223,7 @@ impl Notes {
                 }));
                 cx.emit(NotesEvent::AiAsked { by, need });
             }
-            Event::AiHere { id, by, state, key, label, ttl } => self.ai_here(id, by, &state, key, label, ttl, cx),
+            Event::AiHere { id, by, state, key, label, ttl, blocks } => self.ai_here(id, by, &state, key, label, ttl, blocks, cx),
             Event::OtherAccount { id } => {
                 layer::toast(t("notes.share.otherAccount"), cx);
                 cx.emit(NotesEvent::OtherAccount(id));
@@ -229,7 +232,7 @@ impl Notes {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn ai_here(&mut self, id: String, by: String, state: &str, key: String, label: String, ttl: u64, cx: &mut Context<Self>) {
+    fn ai_here(&mut self, id: String, by: String, state: &str, key: String, label: String, ttl: u64, blocks: Vec<String>, cx: &mut Context<Self>) {
         let now = Instant::now();
         match state {
             "idle" => {
@@ -240,11 +243,15 @@ impl Notes {
             "waiting" => {
                 let Some(a) = self.ai.as_mut().filter(|a| a.id == id) else { return };
                 a.waits = Some(now + Duration::from_secs(ttl));
+                a.blocks = blocks;
                 a.last = now;
             }
             _ => {
-                let since = self.ai.as_ref().filter(|a| a.id == id && a.by == by).map_or(now, |a| a.since);
-                self.ai = Some(AiHere { id, by, label, key, since, last: now, ttl: Duration::from_secs(ttl.clamp(5, 90)), waits: None });
+                // A call without a name of its own (the wait for a pause in the typing) keeps the one it had.
+                let was = self.ai.as_ref().filter(|a| a.id == id && a.by == by);
+                let since = was.map_or(now, |a| a.since);
+                let (key, label) = if key.is_empty() { was.map(|a| (a.key.clone(), a.label.clone())).unwrap_or((key, label)) } else { (key, label) };
+                self.ai = Some(AiHere { id, by, label, key, since, last: now, ttl: Duration::from_secs(ttl.clamp(5, 90)), waits: None, blocks: Vec::new() });
             }
         }
         self.ai_ends = self.ai.as_ref().map(|a| {

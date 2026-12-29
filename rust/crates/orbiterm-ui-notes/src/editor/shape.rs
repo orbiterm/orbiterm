@@ -2,6 +2,7 @@
 //! letter of the real text lands, and how tall the block is. Positions outside this file are the note's own: UTF-16 units
 //! of the real text; here they become byte offsets of the shown text.
 
+use super::moves::prev;
 use super::Geom;
 use gpui::*;
 use orbiterm_notes::document::Block;
@@ -286,10 +287,20 @@ impl Shaped {
     pub fn point_for(&self, real: &str, at16: usize) -> (f32, f32) {
         let shown = self.map.to_shown(real, byte_of(real, at16));
         let shown = shown.min(self.shown.len());
-        let li = self.line_of(shown);
-        let Some(line) = self.lines.get(li) else { return (0.0, 0.0) };
-        let p = line.position_for_index(shown - self.starts[li], px(self.line_h)).unwrap_or_default();
-        (f32::from(p.x), self.ys[li] + f32::from(p.y))
+        // The place where a row wraps is the lower row's start.
+        let row = self.rows.partition_point(|r| r.1 <= shown).saturating_sub(1);
+        let Some(&(y, from, _)) = self.rows.get(row) else { return (0.0, 0.0) };
+        (self.along(from, shown), y)
+    }
+
+    /// How far along the row that starts at `from` the letter at `at` is. Spaces hang over a full row's end: among them it is
+    /// at the end.
+    fn along(&self, from: usize, at: usize) -> f32 {
+        let li = self.line_of(from);
+        let Some(line) = self.lines.get(li) else { return 0.0 };
+        let x = |i: usize| line.unwrapped_layout.x_for_index(i - self.starts[li]);
+        let along = x(at) - x(from);
+        f32::from(line.wrap_width.map_or(along, |room| along.min(room)))
     }
 
     /// The letter at a point from the text's top left, in UTF-16 units of the real text.
@@ -302,7 +313,11 @@ impl Shaped {
             Ok(i) | Err(i) => i,
         };
         let shown = (self.starts[li] + i).min(self.shown.len());
-        u16_of(real, self.map.to_real(real, shown))
+        let at = u16_of(real, self.map.to_real(real, shown));
+        // Past the end of a row that wraps: in front of its last letter, a space as a rule. The place after it is the next row's.
+        let below = self.rows.partition_point(|r| r.0 <= y);
+        let wraps = below > 0 && self.rows.get(below).is_some_and(|r| r.1 == shown && self.rows[below - 1].2 == shown);
+        if wraps { prev(real, at) } else { at }
     }
 
     /// The row a place is on: the caret of a place where a line wraps is drawn at the start of the lower row.
@@ -327,11 +342,8 @@ impl Shaped {
             if s > e {
                 continue;
             }
-            let li = self.line_of(rs);
-            let line = &self.lines[li];
             // Along the row, not by place: a row's end is the next one's start where a line wraps.
-            let along = |at: usize| f32::from(line.unwrapped_layout.x_for_index(at - self.starts[li]) - line.unwrapped_layout.x_for_index(rs - self.starts[li]));
-            let (x0, mut x1) = (along(s), along(e));
+            let (x0, mut x1) = (self.along(rs, s), self.along(rs, e));
             if breaks {
                 x1 += self.line_h * 0.35;
             }

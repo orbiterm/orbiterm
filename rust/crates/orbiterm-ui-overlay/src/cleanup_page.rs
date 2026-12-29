@@ -8,10 +8,9 @@ use crate::icons;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
-use orbiterm_engine::cleanup::{Cleanup, RunItem};
+use orbiterm_engine::cleanup::{Chat, Cleanup, List, Program, RunItem, Step, Worktree};
 use orbiterm_ui::{layer, pages};
 use parking_lot::Mutex;
-use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,119 +22,6 @@ const M: f64 = 60e3;
 const H: f64 = 3600e3;
 const D: f64 = 24.0 * H;
 
-// ---------- what the engine sends (Cleanup.list_json) ----------
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Mem {
-    pub(crate) ram: f64,
-    pub(crate) swap: f64,
-    pub(crate) pressure: String,
-    pub(crate) appc: f64,
-    pub(crate) free: f64,
-    pub(crate) orb: f64,
-    pub(crate) oth: f64,
-    pub(crate) sys: f64,
-    pub(crate) others: Vec<(String, f64)>,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Chat {
-    pub(crate) id: String,
-    pub(crate) ai: String,
-    #[serde(rename = "aiKey")]
-    pub(crate) ai_key: String,
-    pub(crate) title: String,
-    pub(crate) folder: String,
-    pub(crate) status: String,
-    #[serde(rename = "idleMs")]
-    pub(crate) idle_ms: f64,
-    pub(crate) mem: f64,
-    pub(crate) kids: Vec<(String, f64)>,
-    pub(crate) pre: bool,
-    pub(crate) wt: Option<String>,
-    pub(crate) blocker: Option<String>,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Prog {
-    pub(crate) id: String,
-    pub(crate) mem: f64,
-    pub(crate) pre: bool,
-    pub(crate) cpu: f64,
-    #[serde(rename = "quietMs")]
-    pub(crate) quiet_ms: f64,
-    pub(crate) kind: Option<String>,
-    pub(crate) name: Option<String>,
-    pub(crate) busy: Option<bool>,
-    pub(crate) folder: Option<String>,
-    pub(crate) chat: Option<String>,
-    pub(crate) ports: Vec<u16>,
-    pub(crate) note: Option<String>,
-    pub(crate) extra: Option<String>,
-    pub(crate) pid: Option<i64>,
-    pub(crate) left: Option<String>,
-    pub(crate) burn: Option<bool>,
-    #[serde(rename = "where")]
-    pub(crate) where_: Option<String>,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Warn {
-    pub(crate) files: i64,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Wt {
-    pub(crate) id: String,
-    pub(crate) branch: String,
-    pub(crate) repo: String,
-    #[serde(rename = "lastMs")]
-    pub(crate) last_ms: Option<f64>,
-    pub(crate) size: Option<f64>,
-    pub(crate) state: String,
-    pub(crate) st: Option<String>,
-    pub(crate) pre: Option<bool>,
-    pub(crate) detail: Option<String>,
-    pub(crate) users: Vec<String>,
-    pub(crate) warn: Option<Warn>,
-    pub(crate) files: Option<i64>,
-}
-
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-pub(crate) struct Data {
-    pub(crate) mem: Mem,
-    pub(crate) chats: Vec<Chat>,
-    pub(crate) programs: Vec<Prog>,
-    pub(crate) worktrees: Vec<Wt>,
-    pub(crate) measuring: bool,
-    pub(crate) running: Option<bool>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(crate) struct Step {
-    pub(crate) id: String,
-    pub(crate) kind: String,
-    pub(crate) state: String,
-    pub(crate) text: String,
-    pub(crate) freed: f64,
-    pub(crate) trashed: f64,
-    pub(crate) summary: Option<Totals>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub(crate) struct Totals {
-    pub(crate) freed: Option<f64>,
-    pub(crate) trashed: Option<f64>,
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Phase {
     Pick,
@@ -144,7 +30,7 @@ pub(crate) enum Phase {
 }
 
 pub(crate) struct Shown {
-    pub(crate) state: String,
+    pub(crate) state: &'static str,
     pub(crate) text: String,
 }
 
@@ -152,8 +38,8 @@ pub struct CleanupPage {
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
     pub(crate) engine: Option<Arc<Cleanup>>,
-    pub(crate) data: Option<Data>,
-    held: Option<Data>,
+    pub(crate) data: Option<List>,
+    held: Option<List>,
     pub(crate) sheet: bool,
     pub(crate) phase: Phase,
     pub(crate) sel: HashSet<String>,
@@ -359,10 +245,10 @@ impl CleanupPage {
     pub(crate) fn chats(&self) -> &[Chat] {
         self.data.as_ref().map_or(&[], |d| &d.chats)
     }
-    pub(crate) fn progs(&self) -> &[Prog] {
+    pub(crate) fn progs(&self) -> &[Program] {
         self.data.as_ref().map_or(&[], |d| &d.programs)
     }
-    pub(crate) fn wts(&self) -> &[Wt] {
+    pub(crate) fn wts(&self) -> &[Worktree] {
         self.data.as_ref().map_or(&[], |d| &d.worktrees)
     }
     pub(crate) fn chat(&self, id: &str) -> Option<&Chat> {
@@ -373,28 +259,27 @@ impl CleanupPage {
     pub(crate) fn chat_free(c: &Chat) -> bool {
         c.status == "idle" && c.blocker.is_none()
     }
-    pub(crate) fn prog_locked(&self, p: &Prog) -> bool {
+    pub(crate) fn prog_locked(&self, p: &Program) -> bool {
         p.chat.as_ref().is_some_and(|c| self.sel.contains(c))
     }
-    pub(crate) fn wt_users(&self, w: &Wt) -> Vec<&Chat> {
+    pub(crate) fn wt_users(&self, w: &Worktree) -> Vec<&Chat> {
         w.users.iter().filter_map(|u| self.chat(u)).collect()
     }
-    pub(crate) fn wt_free(&self, w: &Wt) -> bool {
-        !["checking", "unknown", "locked"].contains(&w.state.as_str()) && w.detail.is_none() && w.users.iter().filter(|u| self.chat(u).is_some()).all(|u| self.sel.contains(u))
+    pub(crate) fn wt_free(&self, w: &Worktree) -> bool {
+        !["checking", "unknown", "locked"].contains(&w.state) && w.detail.is_none() && w.users.iter().filter(|u| self.chat(u).is_some()).all(|u| self.sel.contains(u))
     }
-    pub(crate) fn wt_off(&self, w: &Wt) -> bool {
-        ["checking", "unknown", "locked"].contains(&w.state.as_str()) || w.detail.is_some() || (!self.wt_users(w).is_empty() && !self.wt_free(w))
+    pub(crate) fn wt_off(&self, w: &Worktree) -> bool {
+        ["checking", "unknown", "locked"].contains(&w.state) || w.detail.is_some() || (!self.wt_users(w).is_empty() && !self.wt_free(w))
     }
 
     /// The engine's list came. A summary open holds it back (it names what it names).
-    pub(crate) fn update(&mut self, json: &str, cx: &mut Context<Self>) {
-        let Ok(data) = serde_json::from_str::<Data>(json) else { return };
+    pub(crate) fn update(&mut self, data: List, cx: &mut Context<Self>) {
         self.in_front(cx);
         if self.sheet {
             self.held = Some(data);
             return;
         }
-        if self.phase == Phase::Run && data.running == Some(false) && self.plan.is_empty() {
+        if self.phase == Phase::Run && !data.running && self.plan.is_empty() {
             self.phase = Phase::Pick;
         }
         self.data = Some(data);
@@ -436,7 +321,7 @@ impl CleanupPage {
             }
         }
         for x in &d.worktrees {
-            if x.pre == Some(true) && self.auto.insert(x.id.clone()) && !self.manual.contains(&x.id) {
+            if x.pre && self.auto.insert(x.id.clone()) && !self.manual.contains(&x.id) {
                 self.sel.insert(x.id.clone());
             }
         }
@@ -454,7 +339,7 @@ impl CleanupPage {
         (mem, ws.iter().filter_map(|w| w.size).sum(), cs.len() + ps.len() + ws.len())
     }
 
-    pub(crate) fn picked(&self) -> (Vec<&Chat>, Vec<&Prog>, Vec<&Wt>) {
+    pub(crate) fn picked(&self) -> (Vec<&Chat>, Vec<&Program>, Vec<&Worktree>) {
         (
             self.chats().iter().filter(|x| self.sel.contains(&x.id) && Self::chat_free(x)).collect(),
             self.progs().iter().filter(|x| self.sel.contains(&x.id) && !self.prog_locked(x)).collect(),
@@ -494,22 +379,22 @@ impl CleanupPage {
         cx.notify();
     }
 
+    /// The run is over.
+    pub(crate) fn done(&mut self, freed: f64, trashed: f64, cx: &mut Context<Self>) {
+        (self.freed, self.trashed) = (freed, trashed);
+        self.phase = Phase::Done;
+        self.done_at = Instant::now();
+        self.said = tp("cleanup.say.done", &[("size", &fmt(self.freed, false))]);
+        // Done with its tab closed: opened again, the page starts anew.
+        if cx.has_global::<Kept>() {
+            cx.remove_global::<Kept>();
+        }
+        cx.notify();
+    }
+
     /// A step of the run, from the engine.
-    pub(crate) fn step(&mut self, json: &str, cx: &mut Context<Self>) {
-        let Ok(s) = serde_json::from_str::<Step>(json) else { return };
-        if s.kind == "done" {
-            if let Some(sum) = s.summary {
-                self.freed = sum.freed.unwrap_or(self.freed);
-                self.trashed = sum.trashed.unwrap_or(self.trashed);
-            }
-            self.phase = Phase::Done;
-            self.done_at = Instant::now();
-            self.said = tp("cleanup.say.done", &[("size", &fmt(self.freed, false))]);
-            // Done with its tab closed: opened again, the page starts anew.
-            if cx.has_global::<Kept>() {
-                cx.remove_global::<Kept>();
-            }
-        } else if s.state == "skip" {
+    pub(crate) fn step(&mut self, s: Step, cx: &mut Context<Self>) {
+        if s.state == "skip" {
             self.steps.remove(&s.id);
             self.sel.remove(&s.id);
             self.manual.insert(s.id.clone());
@@ -526,8 +411,8 @@ impl CleanupPage {
                 }
                 // A runaway and a closed terminal's leftover blow up on the orbit as they always did.
                 if let Some(p) = self.progs().iter().find(|p| p.id == s.id) {
-                    if p.burn == Some(true) && let Some(pid) = p.pid {
-                        crate::feed::event(crate::Event::BlowUp(pid as i32), cx);
+                    if p.burn && let Some(pid) = p.pid {
+                        crate::feed::event(crate::Event::BlowUp(pid), cx);
                     }
                     if let Some(l) = &p.left {
                         crate::feed::event(crate::Event::TerminalGone(l.clone()), cx);
@@ -558,9 +443,7 @@ impl CleanupPage {
         let Some(e) = self.engine.clone() else { return };
         // Blocks until it is done (about 15 s at most for the chats): a thread of its own.
         std::thread::spawn(move || {
-            if let Err(why) = e.run(&items) {
-                tracing::warn!("clean up: {why:#}");
-            }
+            e.run(&items);
             crate::watch::look_now();
         });
     }
@@ -652,7 +535,7 @@ pub(crate) struct SheetText {
 }
 
 impl CleanupPage {
-    fn sheet_text(&self, cs: &[&Chat], ps: &[&Prog], ws: &[&Wt]) -> SheetText {
+    fn sheet_text(&self, cs: &[&Chat], ps: &[&Program], ws: &[&Worktree]) -> SheetText {
         let (mem, disk, n) = self.totals();
         let trash = trash();
         let mut sections = Vec::new();
@@ -661,16 +544,16 @@ impl CleanupPage {
             for x in cs {
                 items.push((x.title.clone(), format!("{} · {}", x.ai, x.folder), fmt(x.mem, false)));
                 for p in self.progs().iter().filter(|p| p.chat.as_deref() == Some(&x.id)) {
-                    items.push((p.name.clone().unwrap_or_default(), t("cleanup.sheet.stopsWith"), String::new()));
+                    items.push((p.name.clone(), t("cleanup.sheet.stopsWith"), String::new()));
                 }
             }
             sections.push(Section { title: tp("cleanup.sheet.endChats", &[("count", &cs.len().to_string())]), sum: fmt(cs.iter().map(|x| x.mem).sum(), false), warn: vec![false; items.len()], items });
         }
         if !ps.is_empty() {
-            let items: Vec<_> = ps.iter().map(|p| (p.name.clone().unwrap_or_default(), p.chat.as_ref().and_then(|c| self.chat(c)).map(|c| c.folder.clone()).or_else(|| p.folder.clone()).unwrap_or_default(), fmt(p.mem, false))).collect();
+            let items: Vec<_> = ps.iter().map(|p| (p.name.clone(), p.chat.as_ref().and_then(|c| self.chat(c)).map_or(&p.folder, |c| &c.folder).clone(), fmt(p.mem, false))).collect();
             sections.push(Section { title: tp("cleanup.sheet.stopPrograms", &[("count", &ps.len().to_string())]), sum: fmt(ps.iter().map(|p| p.mem).sum(), false), warn: vec![false; items.len()], items });
         }
-        let not_done: Vec<&Wt> = ws.iter().copied().filter(|w| w.state == "work" || (!self.wt_users(w).is_empty() && w.warn.is_some())).collect();
+        let not_done: Vec<&Worktree> = ws.iter().copied().filter(|w| w.state == "work" || (!self.wt_users(w).is_empty() && w.warn.is_some())).collect();
         if !ws.is_empty() {
             let items: Vec<_> = ws.iter().map(|w| (Self::wt_name(w), w.repo.clone(), w.size.map_or("…".into(), |s| fmt(s, true)))).collect();
             let sum = if ws.iter().any(|w| w.size.is_none()) { t("cleanup.sum.measuring") } else { fmt(ws.iter().map(|w| w.size.unwrap_or(0.0)).sum(), true) };
@@ -688,7 +571,7 @@ impl CleanupPage {
             notes.push((icons::TRASH, tp("cleanup.sheet.worktrees", &[("trash", &trash)]), false));
         }
         for w in not_done {
-            let files = w.files.filter(|f| *f > 0).or(w.warn.as_ref().map(|x| x.files)).unwrap_or(0);
+            let files = w.files.filter(|f| *f > 0).or(w.warn).unwrap_or(0);
             let name = Self::wt_name(w);
             let text = if files > 0 { tp("cleanup.sheet.wtDirty", &[("name", &name), ("count", &files.to_string()), ("trash", &trash)]) } else { tp("cleanup.sheet.wtCommits", &[("name", &name), ("branch", &if w.branch.is_empty() { t("cleanup.sheet.branchWord") } else { w.branch.clone() })]) };
             notes.push((icons::WARN, text, true));
@@ -704,7 +587,7 @@ impl CleanupPage {
         SheetText { title: tp("cleanup.sheet.title", &[("count", &n.to_string())]), sub, sections, notes }
     }
 
-    pub(crate) fn wt_name(w: &Wt) -> String {
+    pub(crate) fn wt_name(w: &Worktree) -> String {
         if w.branch.is_empty() { w.id.rsplit(['/', '\\']).next().unwrap_or("").to_owned() } else { w.branch.clone() }
     }
 }

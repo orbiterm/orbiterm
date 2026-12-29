@@ -1,4 +1,4 @@
-//! The little of git this panel needs (mac `Git.swift`, `GitShip.parseRemote`): the top of a repo, its remotes, and whether a
+//! The little of git this panel needs (mac `Git.swift`): the top of a repo, its remotes, and whether a
 //! folder is too broad to be a project. Reads only; the repo's own config never gets to run a command (no fsmonitor, no filter
 //! driver).
 
@@ -27,11 +27,7 @@ fn exec(dir: &str, args: &[String], timeout: Duration) -> Option<(bool, Vec<u8>)
     // No terminal to ask for a password on; reads take no index lock; git's words stay English.
     cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_OPTIONAL_LOCKS", "0").env("LC_MESSAGES", "C");
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // no console window
-    }
+    orbiterm_base::program::no_window(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let mut out = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -82,65 +78,6 @@ pub fn read(dir: &str, args: &[&str]) -> Option<String> {
         Some((true, out)) if out.len() <= 8 << 20 => Some(String::from_utf8_lossy(&out).into_owned()),
         _ => None,
     }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct Remote {
-    pub host: String,
-    pub owner: String,
-    pub repo: String,
-}
-
-/// A remote's address taken apart: https, ssh://, git@host:path and a local path all come out as host + path.
-pub fn parse_remote(url: &str) -> Remote {
-    let (mut host, mut path) = (String::new(), String::new());
-    if let Some(i) = url.find("://") {
-        let rest = &url[i + 3..];
-        let slash = rest.find('/').unwrap_or(rest.len());
-        let mut h = rest[..slash].to_owned();
-        path = rest[slash..].chars().skip(1).collect();
-        if let Some(at) = h.rfind('@') {
-            h = h[at + 1..].to_owned();
-        }
-        if let Some(colon) = h.find(':') {
-            h.truncate(colon);
-        }
-        host = h;
-    } else if !url.starts_with('/')
-        && let Some(colon) = url.find(':') {
-            let mut h = url[..colon].to_owned();
-            if let Some(at) = h.rfind('@') {
-                h = h[at + 1..].to_owned();
-            }
-            host = h;
-            path = url[colon + 1..].to_owned();
-        }
-    host = host.to_lowercase();
-    // An SSH alias for several accounts (github.com-work, gitlab.com-me) is still that host.
-    for h in ["github.com", "gitlab.com", "bitbucket.org", "codeberg.org"] {
-        if host.starts_with(&format!("{h}-")) {
-            host = h.to_owned();
-        }
-    }
-    let mut path = path.trim_matches('/').to_owned();
-    if path.ends_with(".git") {
-        path.truncate(path.len() - 4);
-    }
-    let comps: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    let mut r = Remote { host: host.clone(), owner: comps[..comps.len().saturating_sub(1)].join("/"), repo: comps.last().copied().unwrap_or("").to_owned() };
-    if host == "dev.azure.com" || host == "ssh.dev.azure.com" || host.ends_with(".visualstudio.com") {
-        // https://dev.azure.com/org/project/_git/repo, or git@ssh.dev.azure.com:v3/org/project/repo
-        let mut c: Vec<&str> = comps.clone();
-        if c.first() == Some(&"v3") {
-            c.remove(0);
-        }
-        c.retain(|s| *s != "_git");
-        if c.len() >= 3 {
-            r.owner = format!("{}/{}", c[0], c[1]);
-            r.repo = c[2].to_owned();
-        }
-    }
-    r
 }
 
 /// A folder too broad to be a project: `/`, the home folder or a folder above it, and a folder straight in the home folder.

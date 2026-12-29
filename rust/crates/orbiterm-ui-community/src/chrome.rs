@@ -5,21 +5,6 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::{self as ui, c, ca, em, layer};
-use std::sync::Arc;
-
-const LOGO: &[u8] = include_bytes!("../../../../mac/Resources/web/logo.png");
-
-struct Logo(Option<Arc<RenderImage>>);
-impl Global for Logo {}
-
-/// The app's logo as a picture, decoded once.
-pub fn logo(cx: &mut App) -> Option<Arc<RenderImage>> {
-    if cx.try_global::<Logo>().is_none() {
-        let made = orbiterm_ui::pictures::decode(LOGO, 96).ok().map(Arc::new);
-        cx.set_global(Logo(made));
-    }
-    cx.global::<Logo>().0.clone()
-}
 
 /// The frame: `width` in em. Put `pk_title`, a body and `pk_foot` in it.
 pub fn pk(width: f32) -> Div {
@@ -41,7 +26,7 @@ pub fn pk(width: f32) -> Div {
 }
 
 /// The title bar: the logo, the name in capitals, and what it is for (in `tint`, the accent's soft colour when None).
-pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>, tint: Option<Hsla>, cx: &mut App) -> Div {
+pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>, tint: Option<Hsla>) -> Div {
     let for_text: SharedString = for_text.into();
     div()
         .flex()
@@ -58,7 +43,7 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
                 .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
                 .child(ui::chrome::title_grid()),
         )
-        .children(logo(cx).map(|l| img(l).h(px(16.0)).w(px(16.0 * 404.0 / 320.0)).flex_none()))
+        .children(ui::pictures::title_logo(16.0, px))
         .child(ui::shape::spaced(&crate::common::upper(&name.into()), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
         .when(!for_text.is_empty(), |d| d.child(ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("accent-soft")))))
 }

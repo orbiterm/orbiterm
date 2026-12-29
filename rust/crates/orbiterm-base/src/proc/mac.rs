@@ -1,4 +1,4 @@
-use super::{Info, Pid};
+use super::{Info, Pid, Seen};
 use libc::{c_int, c_void};
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -218,8 +218,18 @@ pub(super) fn ask_to_end(pid: Pid) {
     unsafe { libc::kill(pid, libc::SIGTERM) };
 }
 
-pub(super) fn kill(pid: Pid) {
-    unsafe { libc::kill(pid, libc::SIGKILL) };
+/// True: they were asked, so they get time to do it.
+pub(super) fn ask_all(list: &[Seen]) -> bool {
+    for t in list {
+        ask_to_end(t.pid);
+    }
+    true
+}
+
+pub(super) fn kill(t: Seen) {
+    if t.alive() {
+        unsafe { libc::kill(t.pid, libc::SIGKILL) };
+    }
 }
 
 pub(super) fn hang_up_one(pid: Pid) {

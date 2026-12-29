@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, prefs, t};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
+use orbiterm_ui::person::{self, admin_mark};
 use orbiterm_ui::{self as ui, c, layer};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -332,13 +333,6 @@ impl KillFeed {
         cx.notify();
     }
 
-    /// For a picture of the screen: the lines on it as they are, nothing waits.
-    pub fn show_now(&mut self, line: Line, cx: &mut Context<Self>) {
-        self.next += 1;
-        self.shown.push(Shown { seq: self.next, line, age: 0.0, phase: Phase::Live });
-        cx.notify();
-    }
-
     fn line(&self, s: &Shown) -> impl IntoElement + use<> {
         let nicks = self.nicks.clone();
         let parts = s.line.parts(&|id| nicks.get(id).cloned());
@@ -428,25 +422,7 @@ fn words(i: usize, run: &[Part]) -> Div {
     }
     let plate = run.last().is_some_and(|p| p.admin);
     let text = div().id(("feed-words", i)).min_w_0().overflow_hidden().text_ellipsis().font_weight(FontWeight::MEDIUM).child(StyledText::new(text).with_highlights(marks));
-    div().flex().items_center().map(|d| if plate { d.flex_none() } else { d.min_w_0() }).child(text).when(plate, |d| d.child(admin_plate()))
-}
-
-/// The admin plate: "root" on a dark tab with an orange "#" (social.css `.adm.only`).
-fn admin_plate() -> impl IntoElement {
-    let label = t("social.adminAria");
-    div()
-        .id("feed-admin")
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(u(14.0))
-        .mx(u(4.0))
-        .bg(rgb(0x0f0907))
-        .border_1()
-        .border_color(rgba(0xfff1de42))
-        .aria_label(label)
-        .child(div().px(u(4.0)).text_color(rgb(0xfff1de)).text_size(u(9.0)).font_family(ui::mono()).font_weight(FontWeight::SEMIBOLD).child("root"))
-        .child(div().flex().items_center().justify_center().h_full().w(u(10.0)).bg(rgb(0xff8a1a)).text_color(rgb(0x1a0d00)).text_size(u(9.0)).font_weight(FontWeight::BOLD).child("#"))
+    div().flex().items_center().map(|d| if plate { d.flex_none() } else { d.min_w_0() }).child(text).when(plate, |d| d.child(admin_mark(person::Mark::Small)))
 }
 
 impl Render for KillFeed {

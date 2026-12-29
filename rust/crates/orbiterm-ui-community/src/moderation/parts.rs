@@ -4,7 +4,7 @@
 use crate::common::read_font;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::{em, mono};
+use orbiterm_ui::em;
 use std::rc::Rc;
 
 pub fn bg() -> Hsla {
@@ -151,22 +151,6 @@ impl Dur {
     pub fn default_for(kind: Kind) -> Dur {
         if kind == Kind::Shield { Dur::H24 } else { Dur::H1 }
     }
-}
-
-/// The admin plate "root#": the word in mono on terminal black, and the orange cell of the caret. The page slants it by 12
-/// degrees; this one stands straight.
-pub fn plate(h_rem: f32, fs_px: f32) -> Div {
-    let h = rem(h_rem);
-    div()
-        .flex()
-        .flex_none()
-        .items_stretch()
-        .h(h)
-        .bg(bg())
-        .border_1()
-        .border_color(cream(0.26))
-        .child(div().flex().items_center().px(rem(0.35)).font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(fs(fs_px)).text_color(cream(1.0)).child("root"))
-        .child(div().flex().items_center().justify_center().w(rem(h_rem * 0.68)).bg(orange()).text_color(ink()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(fs_px)).child("#"))
 }
 
 /// A choice of a few in the console's colours: the picked one on an orange thumb, red when it is the heavy one. ← → go on to

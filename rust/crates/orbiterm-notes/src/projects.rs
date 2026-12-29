@@ -173,9 +173,8 @@ pub fn place(folder: &str) -> Option<Place> {
     Some(Place { folder: folder.to_owned(), root: project_dir(folder) })
 }
 
-/// The projects "move to project" offers: those of the folders the live terminals are in, broad ones left out, each once; and
-/// which of `known` (the folders notes are linked to) are gone.
-pub fn choices(known: &[String], folders: &[String]) -> (Vec<(String, String)>, Vec<String>) {
+/// The projects "move to project" offers: those of the folders the live terminals are in, broad ones left out, each once.
+pub fn choices(folders: &[String]) -> Vec<(String, String)> {
     let mut seen = Vec::new();
     let mut list = Vec::new();
     for f in folders {
@@ -189,6 +188,5 @@ pub fn choices(known: &[String], folders: &[String]) -> (Vec<(String, String)>, 
         seen.push(key(Path::new(&dir)));
         list.push((dir.clone(), project_name(&dir)));
     }
-    let gone = known.iter().filter(|d| d.len() < 1024).take(200).filter(|d| !Path::new(d).is_dir()).cloned().collect();
-    (list, gone)
+    list
 }

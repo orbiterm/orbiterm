@@ -12,7 +12,7 @@ use crate::attack::{Stage, t_ms};
 #[cfg(not(windows))]
 use crate::attack::Live;
 use crate::model::Moments;
-use crate::screen::along;
+use crate::ease::along;
 use crate::strips;
 use gpui::prelude::*;
 use gpui::*;

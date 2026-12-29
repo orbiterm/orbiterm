@@ -2,9 +2,7 @@
 
 use crate::client::{ApiError, ApiResult, Client, enc};
 use serde_json::{Value, json};
-use std::time::Duration;
 
-pub const REFRESH_EVERY: Duration = Duration::from_secs(600);
 pub const UPDATE_MAX: usize = 1000;
 
 pub fn list(c: &Client) -> ApiResult<Value> {
@@ -14,11 +12,6 @@ pub fn list(c: &Client) -> ApiResult<Value> {
 /// Votes (`on`) or takes the vote back. The page changes the count at once and rolls it back if this fails.
 pub fn vote(c: &Client, id: &str, on: bool) -> ApiResult<Value> {
     if on { c.post(&format!("v1/roadmap/{}/vote", enc(id)), &json!({})) } else { c.delete(&format!("v1/roadmap/{}/vote", enc(id))) }
-}
-
-/// What a vote does to an item as the page shows it before the answer: the new `voted` and `votes`.
-pub fn optimistic(voted: bool, votes: i64, on: bool) -> (bool, i64) {
-    if voted == on { (voted, votes) } else { (on, votes + if on { 1 } else { -1 }) }
 }
 
 pub fn build(c: &Client) -> ApiResult<Value> {

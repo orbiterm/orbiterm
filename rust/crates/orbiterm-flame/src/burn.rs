@@ -9,20 +9,12 @@ use orbiterm_gpu::{Gpu, Screen, picture};
 use smallvec::SmallVec;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// The rate the pages' flames draw at (their animation frames).
 const FPS: f32 = 60.0;
 /// The pages' 13px text is one rem here.
 const CSS_PX_PER_REM: f32 = 12.5;
-
-static FRAMES: AtomicU64 = AtomicU64::new(0);
-
-/// How many frames all the flames have drawn so far (for seeing that nothing draws while nothing is shown).
-pub fn frames_drawn() -> u64 {
-    FRAMES.load(Ordering::Relaxed)
-}
 
 /// How high the flames reach, in CSS pixels, `ms` after they were lit.
 type Reach = Rc<dyn Fn(f32) -> f32>;
@@ -251,7 +243,6 @@ impl Burn {
         let draw = Draw { look, reach: [reach, 0.0, 0.0], mound: p.mound, scale: p.scale * per, t, k: self.caught(ms), dress: Dress { radius: p.dress.radius * per, ..p.dress } };
         if painter.draw(screen, card, &draw) {
             self.drawn = true;
-            FRAMES.fetch_add(1, Ordering::Relaxed);
         }
     }
 }

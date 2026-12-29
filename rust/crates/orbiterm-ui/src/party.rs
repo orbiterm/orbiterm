@@ -37,11 +37,6 @@ pub fn is_show(id: &str) -> bool {
     id.starts_with(PREFIX)
 }
 
-/// A file the show made up: its `p` already reads "~/code/<made-up file>", so it is not made up again.
-pub fn is_show_file(path: &str) -> bool {
-    path.starts_with("~/code/")
-}
-
 /// How often each kind of call comes, its category, tool and the kind of made-up text it has.
 const CALLS: [(&str, f64, &str, &str); 8] = [
     ("read", 26.0, "Read", "file"),

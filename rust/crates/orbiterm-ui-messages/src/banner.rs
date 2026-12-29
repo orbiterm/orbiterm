@@ -29,6 +29,7 @@ impl RequestBanner {
                     && !this.friends
                 {
                     this.request = Some(r.id.clone());
+                    orbiterm_ui::announce::announce(tp("cloud.friends.wantsYou", &[("handle", &r.who.handle())]), orbiterm_ui::announce::Weight::Soon, cx);
                     cx.notify();
                 }
             }),
@@ -118,10 +119,13 @@ impl Render for RequestBanner {
                     })),
                 ),
             );
-        let row = div().absolute().left(u(16.0)).right(u(16.0)).flex().justify_center();
-        if crate::native::reduce_motion() {
-            return row.child(card).into_any_element();
-        }
-        row.child(card.with_animation("in", Animation::new(Duration::from_millis(320)).with_easing(ease_out_quint()), |d, p| d.opacity(p).top(u(-12.0 * (1.0 - p))))).into_any_element()
+        // `.fr-ban`: 8 px under the top bar, which ends where this (a row of no height in the window's column) begins, over the page.
+        let row = div().absolute().top(u(8.0)).left(u(16.0)).right(u(16.0)).flex().justify_center();
+        let row = if crate::native::reduce_motion() {
+            row.child(card)
+        } else {
+            row.child(card.with_animation("in", Animation::new(Duration::from_millis(320)).with_easing(ease_out_quint()), |d, p| d.opacity(p).top(u(-12.0 * (1.0 - p)))))
+        };
+        div().relative().w_full().h_0().flex_none().child(deferred(row).with_priority(2)).into_any_element()
     }
 }

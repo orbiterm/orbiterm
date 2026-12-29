@@ -1,13 +1,12 @@
 //! Streamer mode and what it is for the screens: the switch, the news of a change, and the engine's data made up the way the
-//! dashboard's `Streamer` does it (for the map's page, which gets its JSON from here). The app's own screens make their texts
+//! dashboard's `Streamer` does it (for the map). The app's own screens make their texts
 //! up as they draw (`orbiterm_model::streamer`). Party mode (`party.rs`) puts the names on too. Neither is kept over a restart.
 
 use gpui::*;
 use orbiterm_engine::view::{Event, FileView, LastCall, Research, SessionView, StateView};
 use orbiterm_engine::model::Pending;
-use orbiterm_model::streamer::{self, fake, folder, project};
+use orbiterm_model::streamer::{self, fake, folder};
 use parking_lot::Mutex;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -72,7 +71,8 @@ const KEEP: [&str; 9] = ["Claude", "Claude Code", "Codex", "Antigravity", "Gemin
 /// The folders and waiting texts the log's status lines are made of, with their made-up ones (`Streamer.learn`).
 static PARTS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
 
-fn learn_folder(path: &str) -> String {
+/// A folder made up, and known from then on to the log's status lines.
+pub fn learn_folder(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
@@ -147,12 +147,11 @@ pub fn made_up_session(s: &SessionView) -> SessionView {
     s.last_prompt = fake("title", &s.last_prompt);
     s.cwd = learn_folder(&s.cwd);
     s.branch = branch(&s.branch);
-    if let Some(Value::Object(wt)) = &mut s.wt {
-        for (key, f) in [("main", learn_folder as fn(&str) -> String), ("top", learn_folder), ("branch", branch), ("sub", name)] {
-            if let Some(Value::String(v)) = wt.get_mut(key) {
-                *v = f(v);
-            }
-        }
+    if let Some(wt) = &mut s.wt {
+        wt.main = learn_folder(&wt.main);
+        wt.top = learn_folder(&wt.top);
+        wt.branch = branch(&wt.branch);
+        wt.sub = name(&wt.sub);
     }
     s.waiting_for = s.waiting_for.as_deref().map(wait);
     s.pending = s.pending.iter().map(call).collect();
@@ -219,62 +218,4 @@ pub fn made_up_event(e: &Event) -> Event {
         _ => e.l = e.l.as_ref().filter(|l| !l.is_empty()).map(|l| fake("title", l)),
     }
     e
-}
-
-fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-/// The app's terminals as the page gets them: what runs in each, and where (`Streamer.terminals`).
-pub fn made_up_terminals(list: &Value) -> Value {
-    let Value::Array(items) = list else { return list.clone() };
-    let items = items.iter().map(|t| {
-        let mut t = t.clone();
-        if let Some(c) = text(&t, "cmd").map(|c| fake("cmd", c)) {
-            t["cmd"] = c.into();
-        }
-        if let Some(d) = text(&t, "dir").map(project) {
-            t["dir"] = d.into();
-        }
-        if let Some(c) = text(&t, "cwd").map(learn_folder) {
-            t["cwd"] = c.into();
-        }
-        t
-    });
-    Value::Array(items.collect())
-}
-
-/// The runaway processes as the page gets them (`Streamer.runaways`).
-pub fn made_up_runaways(list: &Value) -> Value {
-    let Value::Array(items) = list else { return list.clone() };
-    let items = items.iter().map(|r| {
-        let mut r = r.clone();
-        if let Some(n) = text(&r, "name").map(|n| fake("proc", n)) {
-            r["name"] = n.into();
-        }
-        if let Some(c) = text(&r, "cmd").map(|c| fake("cmd", c)) {
-            r["cmd"] = c.into();
-        }
-        r
-    });
-    Value::Array(items.collect())
-}
-
-/// The spend history's projects under made-up names (`Streamer.spend`); the "all" row (`id` `*`) stays.
-pub fn made_up_spend(history: &Value) -> Value {
-    let Some(projects) = history.get("projects").and_then(Value::as_array) else { return history.clone() };
-    let projects = projects.iter().map(|p| {
-        let mut p = p.clone();
-        if p["id"] != "*" {
-            let path = text(&p, "path").or_else(|| text(&p, "label")).unwrap_or_default().to_owned();
-            p["label"] = project(&path).into();
-            if let Some(f) = text(&p, "path").map(learn_folder) {
-                p["path"] = f.into();
-            }
-        }
-        p
-    });
-    let mut out = history.clone();
-    out["projects"] = Value::Array(projects.collect());
-    out
 }

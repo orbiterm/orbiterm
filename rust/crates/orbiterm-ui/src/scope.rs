@@ -100,6 +100,11 @@ pub fn dialog(child: impl IntoElement) -> Rem {
     Rem { child: child.into_any_element(), size: 12.0 }
 }
 
+/// `child` at `by` times its size, letters and all.
+pub fn scaled(child: impl IntoElement, by: f32) -> Rem {
+    Rem { child: child.into_any_element(), size: crate::TEXT * by }
+}
+
 pub struct Rem {
     child: AnyElement,
     size: f32,

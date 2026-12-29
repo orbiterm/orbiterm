@@ -155,6 +155,7 @@ pub fn init(cx: &mut App) {
         let _ = told.update(cx, |_, cx| cx.notify());
     })
     .detach();
+    let friends = messages.downgrade();
     orbiterm_ui_messages::set_hooks(
         orbiterm_ui_messages::Hooks {
             tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::flame(("friend-fire", place as usize), fire >= 2, 13.0, 7.0).rounded(10.0).into_any_element())),
@@ -167,16 +168,18 @@ pub fn init(cx: &mut App) {
             attack_item: Some(Rc::new(attack::item)),
             fire_back: Some(Rc::new(attack::fire_back_row)),
             locking: Some(orbiterm_ui_moments::locking),
-            strike: Some(Rc::new(|id, picture, cx| {
+            strike: Some(Rc::new(move |id, picture, cx| {
                 let hit = orbiterm_ui_moments::strike(id, picture, cx)?;
-                let fire = (hit.burn > 0.0).then(|| {
+                // A card that burns by itself (their hours) doesn't get a second fire.
+                let burns = friends.upgrade().is_some_and(|m| m.read(cx).friend(id).is_some_and(|f| f.fire > 0));
+                let fire = (hit.burn > 0.0 && !burns).then(|| {
                     // The spot under the card: 70% wide and 66 px tall, tallest in the middle; the reach falls over the second half.
                     let reach = |ms: f32| {
                         let x = (ms / 2500.0).min(1.0);
                         let low = if x < 0.5 { 0.0 } else { (x - 0.5) / 0.5 };
                         66.0 * 0.66 * (1.0 - 0.55 * low.powf(1.3))
                     };
-                    div().absolute().left(relative(0.06)).bottom_0().w(relative(0.7)).h(rems(66.0 / 12.5)).child(orbiterm_ui_profile::flame::flame("strike-fire", false, 0.0, 12.0).mound().life(2500.0).reach_over(reach))
+                    div().absolute().left(relative(0.06)).bottom_0().w(relative(0.7)).h(rems(66.0 / 12.5)).child(orbiterm_ui_moments::firelight(hit.burn)).child(orbiterm_ui_profile::flame::flame("strike-fire", false, 0.0, 12.0).mound().life(2500.0).reach_over(reach))
                 });
                 Some(orbiterm_ui_messages::Strike { over: div().absolute().inset_0().children(fire).child(hit.over).into_any_element(), shake: hit.shake })
             })),

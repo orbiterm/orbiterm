@@ -193,11 +193,6 @@ impl LinkModel {
         Self::make(sync, share, preselect, false, None)
     }
 
-    /// An invite's "Open": nothing is accepted, and nothing pulled, before `add`.
-    pub fn for_invite(sync: &Arc<EnvSync>, share: EnvShare) -> Arc<LinkModel> {
-        Self::make(sync, share, None, true, None)
-    }
-
     /// The same inside the hub, which takes over when it ends.
     pub(crate) fn in_hub(sync: &Arc<EnvSync>, share: EnvShare, preselect: Option<String>, invite: bool, end: End) -> Arc<LinkModel> {
         Self::make(sync, share, preselect, invite, Some(end))

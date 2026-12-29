@@ -1,41 +1,14 @@
-//! What the screens of this crate share: reading the server's JSON, loading states, error texts and pictures drawn from SVG.
+//! What the screens of this crate share: loading states, error texts and pictures drawn from SVG.
 
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, now_ms, t, tp};
+pub use orbiterm_base::json::{int, is_true as b, list, number as n, opt, string as s};
 use orbiterm_cloud::xp;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::pages;
-use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
-
-/// A string field, empty when it isn't one.
-pub fn s(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-/// A number field (integers and floats), 0 when it isn't one.
-pub fn n(v: &Value, key: &str) -> f64 {
-    v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-pub fn int(v: &Value, key: &str) -> i64 {
-    v.get(key).and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0)
-}
-
-pub fn b(v: &Value, key: &str) -> bool {
-    v.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// A field that is a non-empty string.
-pub fn opt(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
-}
-
-pub fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
-}
 
 /// What a screen shows while it asks the server.
 #[derive(Clone)]
@@ -152,10 +125,7 @@ pub fn in_front(key: &str, cx: &App) -> bool {
 
 // ---------- words ----------
 
-/// In capitals as the app's language writes them: Turkish "i" becomes "İ".
-pub fn upper(text: &str) -> String {
-    if lang() == "tr" { text.replace('i', "İ").to_uppercase() } else { text.to_uppercase() }
-}
+pub use orbiterm_ui::shape::upper;
 
 /// The first letter in capitals.
 pub fn cap(text: &str) -> String {

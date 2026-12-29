@@ -23,8 +23,20 @@ pub struct Run {
 pub const HOLE: char = '\u{e000}';
 pub const MASK: &str = "‹•••›";
 
+/// JavaScript's `\b`: a border of ASCII word letters (the patterns write it `(?-u:\b)`; fancy_regex has no such form).
+const WORD_EDGE: &str = r"(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))";
+
+/// JavaScript's white space (`\s`): not the same set as Unicode's (it has U+FEFF, and not U+0085).
+const JS_SPACE: &str = r"\t\n\x0B\x0C\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}";
+
 fn rx(p: &str) -> Regex {
-    Regex::new(p).unwrap_or_else(|e| panic!("bad pattern {p}: {e}"))
+    let p = p
+        .replace(r"(?-u:\b)", WORD_EDGE)
+        .replace(r"[\s\S]", "\u{1}")
+        .replace(r"[^\s", &format!("[^{JS_SPACE}"))
+        .replace(r"\S", &format!("[^{JS_SPACE}]"))
+        .replace('\u{1}', r"[\s\S]");
+    Regex::new(&p).unwrap_or_else(|e| panic!("bad pattern {p}: {e}"))
 }
 
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
@@ -34,31 +46,31 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
 static KEYS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"-----BEGIN [A-Z ]{0,64}(?:PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----[\s\S]*?(?:-----END [A-Z ]{0,64}-----|$)",
-        r"(\b[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@",
+        r"((?-u:\b)[a-zA-Z][a-zA-Z0-9+.-]{0,30}://[^\s:/@?#]{1,256}:)([^\s@/?#]{1,4096})@",
         r"sk-ant-[A-Za-z0-9_-]{10,}",
-        r"\bsk-[A-Za-z0-9_-]{20,}",
-        r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
-        r"\bgithub_pat_[A-Za-z0-9_]{20,}",
-        r"\blin_(?:api|oauth)_[A-Za-z0-9]{20,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
+        r"(?-u:\b)sk-[A-Za-z0-9_-]{20,}",
+        r"(?-u:\b)(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}",
+        r"(?-u:\b)github_pat_[A-Za-z0-9_]{20,}",
+        r"(?-u:\b)lin_(?:api|oauth)_[A-Za-z0-9]{20,}",
+        r"(?-u:\b)xox[abprs]-[A-Za-z0-9-]{10,}",
+        r"(?-u:\b)AKIA[0-9A-Z]{16}(?-u:\b)",
         r"(^|[^A-Za-z0-9_-])(eyJ[A-Za-z0-9_-]{8,512}\.[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{4,1024})",
-        r"\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}",
-        r"\bwhsec_[A-Za-z0-9]{16,}",
-        r"\brpa_[A-Za-z0-9]{16,}",
-        r"\bAIza[0-9A-Za-z_-]{30,}",
-        r"\bGOCSPX-[A-Za-z0-9_-]{16,}",
-        r"\b(?:npm|pypi)_[A-Za-z0-9]{30,}",
-        r"\bglpat-[A-Za-z0-9_-]{16,}",
-        r"\bvercel_[A-Za-z0-9_]{20,}",
-        r"\bsbp_[a-f0-9]{30,}",
+        r"(?-u:\b)(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{16,}",
+        r"(?-u:\b)whsec_[A-Za-z0-9]{16,}",
+        r"(?-u:\b)rpa_[A-Za-z0-9]{16,}",
+        r"(?-u:\b)AIza[0-9A-Za-z_-]{30,}",
+        r"(?-u:\b)GOCSPX-[A-Za-z0-9_-]{16,}",
+        r"(?-u:\b)(?:npm|pypi)_[A-Za-z0-9]{30,}",
+        r"(?-u:\b)glpat-[A-Za-z0-9_-]{16,}",
+        r"(?-u:\b)vercel_[A-Za-z0-9_]{20,}",
+        r"(?-u:\b)sbp_[a-f0-9]{30,}",
     ]
     .map(rx)
     .into()
 });
 
 static BEARER: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(\b[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)((?=[A-Za-z0-9._~+/=-]{20}|[A-Za-z]*(?:[0-9]|[._~+/=-][A-Za-z0-9._~+/=-])|[A-Za-z]*[a-z][A-Za-z]*[A-Z]|[A-Za-z]+[A-Z][A-Za-z]*[a-z])[A-Za-z0-9._~+/=-]{8,})")
+    rx(r"((?-u:\b)[Bb][Ee][Aa][Rr][Ee][Rr][ \t]+)((?=[A-Za-z0-9._~+/=-]{20}|[A-Za-z]*(?:[0-9]|[._~+/=-][A-Za-z0-9._~+/=-])|[A-Za-z]*[a-z][A-Za-z]*[A-Z]|[A-Za-z]+[A-Z][A-Za-z]*[a-z])[A-Za-z0-9._~+/=-]{8,})")
 });
 
 type Found = Rc<Vec<(usize, usize)>>;
@@ -201,24 +213,21 @@ pub fn all_masked(spans: &[(&str, &Runs, &Runs, usize, usize)]) -> bool {
         })
 }
 
-/// A text with each masked letter a stand-in of the same length (newlines kept).
+/// A text with each masked letter a stand-in of the same length (newlines kept). A run that ends inside a pair of UTF-16 units
+/// takes the whole letter: nothing of a secret is left for an AI.
 pub fn holes(text: &str, hide: &Runs, show: &Runs) -> String {
-    let mut out = String::new();
-    let mut at = 0;
-    for k in masks(text, hide, show) {
-        out.push_str(crate::util::slice16(text, at, k.s));
-        for c in crate::util::slice16(text, k.s, k.e).chars() {
-            if c == '\n' {
-                out.push('\n');
-            } else {
-                for _ in 0..c.len_utf16() {
-                    out.push(HOLE);
-                }
-            }
+    let m = masks(text, hide, show);
+    let mut out = String::with_capacity(text.len());
+    let mut n = 0;
+    for c in text.chars() {
+        let l = c.len_utf16();
+        if c != '\n' && m.iter().any(|k| n < k.e && n + l > k.s) {
+            out.extend(std::iter::repeat_n(HOLE, l));
+        } else {
+            out.push(c);
         }
-        at = k.e;
+        n += l;
     }
-    out.push_str(crate::util::slice16(text, at, len16(text)));
     out
 }
 

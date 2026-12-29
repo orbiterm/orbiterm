@@ -66,7 +66,7 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event) -> AnyElement
         .when(e.k == "prompt", |d| d.bg(ca("accent", 0.09)))
         .hover(|s| s.bg(ca("accent", 0.07)))
         .on_click(move |_, window, cx| crate::pages::open_chat(&session, window, cx))
-        .child(div().flex_none().w(cpx(58.0)).overflow_hidden().text_color(c("dim2")).child(fmt::time(e.t)))
+        .child(one_line(fmt::time(e.t)).flex_none().w(cpx(58.0)).text_color(c("dim2")))
         .child(who(hub, &e.s, e.a.is_some()).flex_none().w(cpx(82.0)))
         .child(one_line(cat).flex_none().w(cpx(50.0)).font_weight(FontWeight::BOLD).text_color(color))
         .child(one_line(text).flex_1().text_color(ink).when(e.k == "prompt", |d| d.font_weight(FontWeight::SEMIBOLD)).when(e.k == "say", |d| d.italic()))
@@ -143,7 +143,7 @@ impl Home {
         let range = from.map_or_else(|| t("app.workers.range.15"), since);
         let head = tp("app.workers.meta", &[("running", &running.to_string()), ("count", &all.len().to_string()), ("range", &range)]);
         let rows = all.into_iter().take(12).enumerate().map(|(i, (a, s))| {
-            let name = if streamer::on() && !TOOLS.contains(&s.name.as_str()) { streamer::project(&s.name) } else { s.name.clone() };
+            let name = session_shown(&s.name);
             let kind: Vec<&str> = [a.kind.as_str(), name.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
             let (mut text, mut colors) = (String::new(), Vec::new());
             if let Some(p) = a.pending.first().or(a.last.as_ref()) {

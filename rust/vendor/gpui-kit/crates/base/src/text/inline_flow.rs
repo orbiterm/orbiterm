@@ -1607,9 +1607,11 @@ fn line_ranges(
         let mut start = hard_line.start;
         while start < hard_line.end {
             fragments.start_line(start - hard_line.start);
+            let fit_width = wrap_width + gpui::FIT_SLACK;
             let mut budget = wrap_width;
             let mut end = fragments.next_wrap(&mut wrapper, budget, start, hard_line.end);
-            let mut overflow = spans.width(start..end) - wrap_width;
+            // ORBITERM: the spaces at a line's end hang over it, as in css.
+            let mut overflow = spans.width(start..without_spaces(flow, start, end)) - fit_width;
             // Shrink the wrapper's budget by the overflow until it breaks earlier,
             // doubling the step while the break stays put. A single glyph wider
             // than the line keeps its line and overflows as before.
@@ -1622,7 +1624,7 @@ fn line_ranges(
                 let tighter = fragments.next_wrap(&mut wrapper, budget, start, hard_line.end);
                 if tighter < end {
                     end = tighter;
-                    overflow = spans.width(start..end) - wrap_width;
+                    overflow = spans.width(start..without_spaces(flow, start, end)) - fit_width;
                     step = overflow;
                 } else {
                     step = step * 2.;
@@ -1631,7 +1633,9 @@ fn line_ranges(
             // The wrapper can also break a rest that fits: kerning makes a
             // shaped run narrower than its summed characters. A table column
             // sized to its measured text would drop its last character.
-            if end < hard_line.end && spans.fit(start..hard_line.end, wrap_width) {
+            if end < hard_line.end
+                && spans.fit(start..without_spaces(flow, start, hard_line.end), fit_width)
+            {
                 end = hard_line.end;
             }
             // For the same reason the wrapper can break before a word that
@@ -1643,14 +1647,12 @@ fn line_ranges(
                     opportunities.get_or_insert_with(|| fragments.break_opportunities());
                 let after = opportunities.partition_point(|&ix| hard_line.start + ix <= end);
                 for &ix in &opportunities[after..] {
-                    if !spans.fit(start..hard_line.start + ix, wrap_width) {
+                    let ix = hard_line.start + ix;
+                    if !spans.fit(start..without_spaces(flow, start, ix), fit_width) {
                         break;
                     }
-                    end = hard_line.start + ix;
+                    end = ix;
                 }
-            }
-            if end > start && end < hard_line.end {
-                end += hanging_len(flow, end, hard_line.end);
             }
             ranges.push(start..end);
             start = end;
@@ -1664,30 +1666,16 @@ fn line_ranges(
     ranges
 }
 
-fn hanging_len(flow: &FlowItems, ix: usize, end: usize) -> usize {
-    let Some((_, MeasureItem::Text { text, .. }, item)) = flow.over(&(ix..end)).next() else {
-        return 0;
-    };
-    if ix == item.start {
-        return 0;
+/// The end of a line from `start` to `end` without the spaces it ends with.
+fn without_spaces(flow: &FlowItems, start: usize, end: usize) -> usize {
+    match flow.over(&(start..end)).last() {
+        Some((_, MeasureItem::Text { text, .. }, item)) => {
+            let from = start.max(item.start);
+            let line = &text[from - item.start..end.min(item.end) - item.start];
+            from + line.trim_end_matches(' ').len()
+        }
+        _ => end,
     }
-    let rest = &text[ix - item.start..end.min(item.end) - item.start];
-    let marks: usize = rest
-        .chars()
-        .take(2)
-        .take_while(|c| {
-            matches!(
-                c,
-                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '\u{201D}' | '\u{2019}'
-            )
-        })
-        .map(char::len_utf8)
-        .sum();
-    let after = &rest[marks..];
-    if after.starts_with(|c: char| !c.is_whitespace()) {
-        return 0;
-    }
-    marks + after.len() - after.trim_start_matches(' ').len()
 }
 
 /// How far past its start the first line of a hard line hands the wrapper
@@ -1802,10 +1790,10 @@ impl<'a> WrapFragments<'a> {
             .grapheme_indices(true)
             .map(|(ix, grapheme)| ix + grapheme.len())
             .collect();
-        unicode_linebreak::linebreaks(&text)
-            .map(|(ix, _)| ix)
-            .filter(|&ix| ix < text.len() && ends.binary_search(&ix).is_ok())
-            .collect()
+        let mut breaks = Vec::new();
+        gpui::LineWrapper::break_indices(&text, &mut breaks);
+        breaks.retain(|ix| ends.binary_search(ix).is_ok());
+        breaks
     }
 
     /// Where the current line, which starts at flow offset `start`, wraps at

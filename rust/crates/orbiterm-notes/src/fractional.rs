@@ -62,8 +62,9 @@ fn integer_part(key: &str) -> Result<&str, String> {
     Ok(&key[..len])
 }
 
+/// The keys come from other people's apps too, and everything below cuts them by the byte.
 fn validate(key: &str) -> Result<(), String> {
-    if key == format!("A{}", "0".repeat(26)) {
+    if !key.bytes().all(|b| DIGITS.contains(&b)) || key == format!("A{}", "0".repeat(26)) {
         return Err(format!("invalid order key: {key}"));
     }
     let i = integer_part(key)?;

@@ -24,10 +24,16 @@ use windows_numerics::Vector2;
 use crate::*;
 use gpui::*;
 
+/// The weight from which a face counts as bold, in Chromium as in WebKit.
+const BOLD_FROM: i32 = 600;
+
 #[derive(Debug)]
 struct FontInfo {
     font_family_h: HSTRING,
     font_face: IDWriteFontFace3,
+    /// ORBITERM: what its letters are drawn with when a bold (600 or more) was asked for and the family has none. They keep the
+    /// widths of `font_face`, as Chromium's do.
+    thicker_face: Option<IDWriteFontFace3>,
     features: IDWriteTypography,
     fallbacks: Option<IDWriteFontFallback>,
     font_collection: IDWriteFontCollection1,
@@ -64,6 +70,8 @@ struct DirectWriteState {
     fonts: Vec<FontInfo>,
     font_to_font_id: HashMap<Font, FontId>,
     font_info_cache: HashMap<usize, FontId>,
+    /// ORBITERM: the copies of fonts that are drawn with a thicker face, by what they are a copy of.
+    thickened: HashMap<FontId, FontId>,
     layout_line_scratch: Vec<u16>,
 }
 
@@ -115,6 +123,7 @@ impl DirectWriteTextSystem {
                 fonts: Vec::new(),
                 font_to_font_id: HashMap::default(),
                 font_info_cache: HashMap::default(),
+            thickened: HashMap::default(),
                 layout_line_scratch: Vec::new(),
             }),
         })
@@ -245,9 +254,14 @@ impl DirectWriteState {
 
             let font_id = FontId(this.fonts.len());
             let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();
+            let has_bold = unsafe { info.font_face.GetWeight() }.0 >= BOLD_FROM;
             this.fonts.push(info);
             this.font_info_cache.insert(font_face_key, font_id);
-            Some(font_id)
+            if has_bold || font_weight_to_dwrite(font.weight).0 < BOLD_FROM {
+                Some(font_id)
+            } else {
+                Some(this.thickened(font_id))
+            }
         };
 
         let mut font_id = select_font(self, font);
@@ -269,6 +283,36 @@ impl DirectWriteState {
         let font_id = font_id?;
         self.font_to_font_id.insert(font.clone(), font_id);
         Some(font_id)
+    }
+
+    /// ORBITERM: the copy of a font that is drawn with a thicker face, made when it is first asked for; the font itself if it can't be made.
+    fn thickened(&mut self, plain: FontId) -> FontId {
+        if let Some(&copy) = self.thickened.get(&plain) {
+            return copy;
+        }
+        let font = &self.fonts[plain.0];
+        let thicker_face = unsafe {
+            font.font_face.GetFontFaceReference().and_then(|face| {
+                face.CreateFontFaceWithSimulations(
+                    font.font_face.GetSimulations() | DWRITE_FONT_SIMULATIONS_BOLD,
+                )
+            })
+        };
+        let Some(thicker_face) = thicker_face.log_err() else {
+            return plain;
+        };
+        let copy = FontInfo {
+            font_family_h: font.font_family_h.clone(),
+            font_face: font.font_face.clone(),
+            thicker_face: Some(thicker_face),
+            features: font.features.clone(),
+            fallbacks: font.fallbacks.clone(),
+            font_collection: font.font_collection.clone(),
+        };
+        let id = FontId(self.fonts.len());
+        self.fonts.push(copy);
+        self.thickened.insert(plain, id);
+        id
     }
 
     fn add_fonts(
@@ -407,11 +451,30 @@ impl DirectWriteState {
                 )
                 .log_err()?
         };
+        // ORBITERM: DirectWrite takes weight words out of a family's name ("Black Ops One" is "Ops One" there, "Arial Black" is "Arial").
+        // The name a font has in every font list finds it all the same.
+        let font = if unsafe { font.GetFontCount() } == 0 {
+            let named = DWRITE_FONT_PROPERTY {
+                propertyId: DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME,
+                propertyValue: PCWSTR(font_family_h.as_ptr()),
+                localeName: w!(""),
+            };
+            unsafe { fontset.GetMatchingFonts2(&[named]) }.log_err().unwrap_or(font)
+        } else {
+            font
+        };
         let total_number = unsafe { font.GetFontCount() };
         for index in 0..total_number {
             let res = maybe!({
                 let font_face_ref = unsafe { font.GetFontFaceReference(index).log_err()? };
-                let font_face = unsafe { font_face_ref.CreateFontFace().log_err()? };
+                // ORBITERM: a bold DirectWrite made up is left out here: `thickened` makes it, at the plain face's widths.
+                let simulations = unsafe { font_face_ref.GetSimulations() };
+                let simulations = simulations & !DWRITE_FONT_SIMULATIONS_BOLD;
+                let font_face = unsafe {
+                    font_face_ref
+                        .CreateFontFaceWithSimulations(simulations)
+                        .log_err()?
+                };
                 let direct_write_features =
                     unsafe { Self::generate_font_features(factory, features).log_err()? };
                 let fallbacks = fallbacks.as_ref().and_then(|fallbacks| {
@@ -422,6 +485,7 @@ impl DirectWriteState {
                 let font_info = FontInfo {
                     font_family_h: font_family_h.clone(),
                     font_face,
+                    thicker_face: None,
                     features: direct_write_features,
                     fallbacks,
                     font_collection: collection.clone(),
@@ -603,6 +667,7 @@ impl DirectWriteState {
                 text_system: self,
                 components,
                 index_converter: StringIndexConverter::new(text),
+                font_runs,
                 runs: &mut runs,
                 layout: &text_layout,
                 width: 0.0,
@@ -661,11 +726,12 @@ impl DirectWriteState {
         f: impl FnOnce(&DWRITE_GLYPH_RUN, Vector2) -> R,
     ) -> R {
         let font = &self.fonts[params.font_id.0];
+        let font_face = font.thicker_face.as_ref().unwrap_or(&font.font_face);
         let glyph_id = [params.glyph_id.0 as u16];
         let advance = [0.0];
         let offset = [DWRITE_GLYPH_OFFSET::default()];
         let glyph_run = DWRITE_GLYPH_RUN {
-            fontFace: ManuallyDrop::new(Some(unsafe { std::ptr::read(&***font.font_face) })),
+            fontFace: ManuallyDrop::new(Some(unsafe { std::ptr::read(&****font_face) })),
             fontEmSize: params.font_size.as_f32() * params.scale_factor,
             glyphCount: 1,
             glyphIndices: glyph_id.as_ptr(),
@@ -1216,6 +1282,7 @@ struct RendererContext<'t, 'a, 'b> {
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
     index_converter: StringIndexConverter<'a>,
+    font_runs: &'b [FontRun],
     runs: &'b mut Vec<ShapedRun>,
     layout: &'b IDWriteTextLayout,
     width: f32,
@@ -1377,6 +1444,25 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 },
                 Ok,
             )?;
+        // ORBITERM: a text that is to be thickened is laid out in the plain face; a font that stood in for its own is thickened too,
+        // unless it is bold by itself or in colors.
+        context
+            .index_converter
+            .advance_to_utf16_ix(desc.textPosition as usize);
+        let at = context.index_converter.utf8_ix;
+        let mut end = 0;
+        let asked = context.font_runs.iter().find(|run| {
+            end += run.len;
+            at < end
+        });
+        let fonts = &context.text_system.fonts;
+        let thicker = asked.is_some_and(|run| fonts[run.font_id.0].thicker_face.is_some())
+            && unsafe { font_face.GetWeight().0 < BOLD_FROM && !font_face.IsColorFont().as_bool() };
+        let font_id = if thicker {
+            context.text_system.thickened(font_id)
+        } else {
+            font_id
+        };
 
         if let Some(text) = text {
             // Tabs have layout advances but no glyph advances. Keep invisible

@@ -27,7 +27,7 @@ use windows_sys::core::BOOL;
 // ---------- the system's windows ----------
 
 /// Whether the system draws nothing of a window that says it is visible (another virtual desktop, a sleeping store app).
-fn cloaked(hwnd: HWND) -> bool {
+pub fn cloaked(hwnd: HWND) -> bool {
     let mut on = 0u32;
     // SAFETY: fills the number it is given the size of.
     let ok = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut on).cast(), size_of::<u32>() as u32) };
@@ -35,7 +35,7 @@ fn cloaked(hwnd: HWND) -> bool {
 }
 
 /// A window's edge as the user sees it, without the invisible border it is resized by.
-fn edge(hwnd: HWND) -> Option<RECT> {
+pub fn edge(hwnd: HWND) -> Option<RECT> {
     let mut r = RECT::default();
     // SAFETY: both fill the rectangle they are given.
     let ok = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS as u32, (&raw mut r).cast(), size_of::<RECT>() as u32) >= 0 || GetWindowRect(hwnd, &mut r) != 0 };
@@ -48,7 +48,7 @@ fn style(hwnd: HWND) -> u32 {
 }
 
 /// The windows on the screen, front to back.
-fn on_screen() -> Vec<HWND> {
+pub fn on_screen() -> Vec<HWND> {
     unsafe extern "system" fn add(hwnd: HWND, list: LPARAM) -> BOOL {
         // SAFETY: `list` is the vector below, alive for the whole call; the rest are plain queries.
         unsafe {
@@ -394,11 +394,6 @@ impl Panel {
         let (ex, both) = (style(self.hwnd), WS_EX_TRANSPARENT | WS_EX_LAYERED);
         // SAFETY: a plain call on our window.
         unsafe { SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { ex | both } else { ex & !both } as isize) };
-    }
-
-    /// Whether clicks go through her window now.
-    pub fn through(&self) -> bool {
-        self.through.get()
     }
 
     /// How many device pixels are in a point of her window now.

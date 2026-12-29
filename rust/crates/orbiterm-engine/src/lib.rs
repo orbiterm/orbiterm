@@ -18,6 +18,7 @@ pub mod model;
 pub mod processes;
 pub mod record;
 pub mod runaways;
+mod shellfiles;
 pub mod snapshot;
 pub mod sqlite;
 pub mod state;
@@ -26,7 +27,6 @@ pub mod usage_glue;
 pub mod view;
 pub mod whose;
 
-use serde_json::Value;
 
 pub use engine::{Engine, GitSources};
 pub use state::EngineEvent;
@@ -59,12 +59,17 @@ pub struct GitSession {
     pub cwd: String,
 }
 
-/// A linked git worktree.
-#[derive(Clone, Debug, Default)]
+/// What a folder is of a git repo.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct WorktreeInfo {
-    pub linked: bool,
+    /// The main repo's folder, and the root of the working copy the folder is in.
+    pub main: String,
+    pub top: String,
     pub branch: String,
-    pub json: Value,
+    /// The folder's path inside `top`.
+    pub sub: String,
+    /// A linked worktree, not the repo itself.
+    pub linked: bool,
 }
 
 /// What the engine asks of the rest of the app: chat names, Claude accounts, worktrees. The defaults say "nothing known".
@@ -92,6 +97,4 @@ pub trait Host: Send + Sync + 'static {
     fn read_only(&self) -> bool {
         false
     }
-    /// An AI session that was busy and no longer is (NotesTools.sessionIdle).
-    fn session_idle(&self, _pid: i32) {}
 }

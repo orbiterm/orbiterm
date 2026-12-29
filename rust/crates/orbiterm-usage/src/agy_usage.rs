@@ -2,7 +2,8 @@
 //! `--log-file /dev/null` (NUL on Windows) no log file left behind). Its models come in groups (Gemini, Claude and GPT,
 //! Gemini 4 Argon…), each with its own 5-hour and weekly window.
 
-use crate::support::{find_program, parse_iso, run_for_output};
+use crate::support::parse_iso;
+use orbiterm_base::program;
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -25,7 +26,7 @@ pub fn read() -> Option<Value> {
         c
     };
     cmd.env_remove("NO_COLOR");
-    let (_, data) = run_for_output(cmd, Duration::from_secs(20))?;
+    let (_, data) = program::output(cmd, Duration::from_secs(20))?;
     parse(&String::from_utf8_lossy(&data))
 }
 
@@ -120,5 +121,5 @@ pub fn pools(usage: &Value, model: &str) -> Vec<Value> {
 
 fn executable() -> Option<PathBuf> {
     let home = paths::home();
-    find_program(&["agy"], &[home.join(".local").join("bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")])
+    program::find(&["agy"], &[home.join(".local").join("bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")])
 }

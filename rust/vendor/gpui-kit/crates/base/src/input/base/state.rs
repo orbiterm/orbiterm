@@ -842,14 +842,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.last_layout.is_some() {
             return;
         }
-        let wrap_width = (width - RIGHT_MARGIN).max(px(1.));
+        let margin = if self.wrapping() == WrappingIndent::TextArea {
+            px(0.)
+        } else {
+            RIGHT_MARGIN
+        };
+        let wrap_width = (width - margin).max(px(1.));
         self.display_map.set_font(font, font_size, cx);
         self.display_map
             .set_tab_size(self.mode.tab_size().tab_size, cx);
         self.display_map
             .on_layout_changed(self.soft_wrap.then_some(wrap_width), cx);
         self.display_map
-            .set_wrapping_indent(self.wrapping_indent, cx);
+            .set_wrapping_indent(self.wrapping(), cx);
         self.display_map.ensure_text_prepared(&self.text, cx);
     }
 
@@ -903,6 +908,15 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[inline]
     pub fn is_code_editor(&self) -> bool {
         M::CODE_EDITOR
+    }
+
+    /// ORBITERM: how the rows of this input wrap: a text area's as a web page's.
+    pub(super) fn wrapping(&self) -> WrappingIndent {
+        if self.is_multi_line() && !self.is_code_editor() {
+            WrappingIndent::TextArea
+        } else {
+            self.wrapping_indent
+        }
     }
 
     /// Whether the user is allowed to copy the selection out.

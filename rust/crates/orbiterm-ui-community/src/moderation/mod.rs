@@ -3,13 +3,12 @@
 //! profile page wears.
 
 mod console;
-mod mode;
 mod parts;
 mod switches;
 mod words;
 
 pub use console::{Changed, Console};
-pub use mode::{Mode, ModeEvent};
+pub use orbiterm_ui::moderation::{Mode, ModeEvent};
 pub use switches::{OwnShield, mode_switch};
 
 /// Whether this computer's account is an admin: `me.admin` of the social snapshot (`orbiterm_cloud::social::snapshot`). Only an

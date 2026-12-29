@@ -151,30 +151,46 @@ pub enum Ended {
     /// It was not that process any more.
     Gone,
     Stopped,
+    /// It started something meanwhile that must not be ended: nothing was killed.
+    Refused,
     Failed,
 }
 
 /// Ends the process seen at `started` and everything under it, deepest first: asked first, and after `grace` whatever is
 /// still the same process is killed. Only processes seen under it get a signal, never a process group (a group can hold
-/// processes that left the tree). Blocks up to `grace` + 2 s: call it off the main thread.
-pub fn end_tree(root: Pid, started: u64, grace: Duration) -> Ended {
-    if root <= 1 || !(Seen { pid: root, started }).alive() || !info(root).is_some_and(|i| i.mine) {
+/// processes that left the tree). Where nothing could be asked (Windows: a program without a window) nothing is waited for,
+/// and what it started since the first look goes with it, unless `refuse` says it must not. Blocks up to `grace` + 2 s: call
+/// it off the main thread.
+pub fn end_tree(root: Pid, started: u64, grace: Duration, refuse: impl Fn(Pid) -> bool) -> Ended {
+    let first = Seen { pid: root, started };
+    if root <= 1 || !first.alive() || !info(root).is_some_and(|i| i.mine) {
         return Ended::Gone;
     }
     let all = tree(root);
-    for t in &all {
-        sys::ask_to_end(t.pid);
+    let mut left = wait_gone(&all, if sys::ask_all(&all) { grace } else { Duration::ZERO });
+    if left.is_empty() {
+        return Ended::Stopped;
     }
-    let left = wait_gone(&all, grace);
+    if cfg!(windows) && first.alive() {
+        let since: Vec<Seen> = tree(root).into_iter().filter(|t| !all.contains(t)).collect();
+        if since.iter().any(|t| refuse(t.pid)) {
+            return Ended::Refused;
+        }
+        left.splice(0..0, since);
+    }
     for t in &left {
-        sys::kill(t.pid);
+        sys::kill(*t);
     }
     if wait_gone(&left, Duration::from_secs(2)).is_empty() { Ended::Stopped } else { Ended::Failed }
 }
 
 /// Asks one process to end, or kills it.
 pub fn end_one(pid: Pid, now: bool) {
-    if now { sys::kill(pid) } else { sys::ask_to_end(pid) }
+    if !now {
+        sys::ask_to_end(pid);
+    } else if let Some(t) = seen(pid) {
+        sys::kill(t);
+    }
 }
 
 /// Ends whole session trees, as the app quits: each gets a hangup and is asked to end, and what is still there after three
@@ -196,7 +212,7 @@ pub fn end_sessions(roots: &[Pid]) {
     left.extend(spawned);
     let killed = left.iter().filter(|t| t.alive()).count();
     for t in left.iter().filter(|t| t.alive()) {
-        sys::kill(t.pid);
+        sys::kill(*t);
     }
     tracing::info!("ended {} terminal sessions, {} processes, {killed} needed KILL", roots.len(), all.len());
 }

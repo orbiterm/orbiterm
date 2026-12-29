@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::diff::is_hash;
 use crate::repos::numstat;
-use crate::run::{commit_of, read, text};
+use crate::run::{commit_of, read};
 
 /// A commit as the log prints it.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -501,9 +501,4 @@ pub fn parse_iso_ms(iso: &str) -> Option<f64> {
         secs -= if sign == '+' { off } else { -off };
     }
     Some(secs as f64 * 1000.0)
-}
-
-/// The branch (short name) git has checked out, for the header.
-pub fn current_branch(root: &str) -> String {
-    text(root, &["rev-parse", "--abbrev-ref", "HEAD"])
 }

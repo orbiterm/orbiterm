@@ -14,7 +14,9 @@ use orbiterm_base::proc::{self, Info, Snapshot};
 use parking_lot::Mutex;
 use serde::Serialize;
 
-use crate::support::{home_str, is_claude, last_component, other_ai};
+use crate::support::home_str;
+use orbiterm_base::ais::{is_claude, other_ai};
+use orbiterm_base::folders::last_part;
 
 /// % of one core that makes a runaway, and for how long (ms).
 const LINE: f64 = 50.0;
@@ -67,8 +69,6 @@ pub struct Runaways {
     /// Live AI sessions from the engine, so background work a live session started isn't mistaken for a leftover from a
     /// closed terminal.
     pub live_sessions: Vec<LiveSession>,
-    /// The runaways as the page reads them.
-    pub json: String,
     last: HashMap<i32, (u64, u64, f64)>,
     over: HashMap<i32, f64>,
     /// Windows: until when an orphan's tree was actively working (ms).
@@ -87,7 +87,7 @@ pub fn is_excluded(path: &str, name: Option<&str>) -> bool {
     if path.contains(".xpc/") || path.contains(".appex/") {
         return true;
     }
-    let base = name.unwrap_or_else(|| last_component(path));
+    let base = name.unwrap_or_else(|| last_part(path));
     if base.starts_with("com.apple.") || path.contains("/com.apple.") {
         return true;
     }
@@ -189,7 +189,7 @@ pub fn holds_orbiterm(pid: i32) -> bool {
 impl Runaways {
     /// `own_sessions`: what this build's session names start with ("atlr-").
     pub fn new(own_sessions: String) -> Self {
-        Runaways { own_sessions, json: "[]".into(), ..Default::default() }
+        Runaways { own_sessions, ..Default::default() }
     }
 
     /// Whether an orphan belongs to another Orbiterm (the installed app may run beside this one): it, what it started or its
@@ -215,7 +215,7 @@ impl Runaways {
     /// Looked at from MemoryWatch's round, every few seconds, with the one process snapshot it took (nothing scans twice).
     /// `hosted(pid)`: the process is what a detached screen session of the app hosts (never a leftover). Returns the new
     /// JSON when the runaways changed.
-    pub fn sample(&mut self, snap: &Snapshot, hosted: &dyn Fn(i32) -> bool) -> Option<String> {
+    pub fn sample(&mut self, snap: &Snapshot, hosted: &dyn Fn(i32) -> bool) -> bool {
         let now = seconds(snap.taken);
         let wall = snap.wall;
         let alive: HashSet<i32> = snap.pids.iter().copied().collect();
@@ -341,13 +341,9 @@ impl Runaways {
         self.over.retain(|k, _| roots.contains(k));
         self.busy_until.retain(|k, _| roots.contains(k));
         items.sort_by(|a, b| b.cpu.total_cmp(&a.cpu));
+        let changed = items != self.found;
         self.found = items;
-        let next = serde_json::to_string(&self.found).unwrap_or_else(|_| "[]".into());
-        if next != self.json {
-            self.json = next.clone();
-            return Some(next);
-        }
-        None
+        changed
     }
 
     /// Whether it (or its process tree) has burned half a core or more for two minutes.
@@ -364,7 +360,7 @@ impl Runaways {
         if wall - since < SUSTAIN * 1000.0 {
             return None;
         }
-        let name = proc::name(pid).unwrap_or_else(|| last_component(path).to_owned());
+        let name = proc::name(pid).unwrap_or_else(|| last_part(path).to_owned());
         let cmd = proc::arguments(pid).map_or_else(|| path.to_owned(), |a| a.join(" "));
         Some(Item { pid, name, cmd: cmd.chars().take(300).collect(), cpu: (cpu * 10.0).round() / 10.0, since, started: started_ms(p), cpu_time })
     }
@@ -381,7 +377,7 @@ impl Runaways {
         if holds_orbiterm(pid) {
             return None;
         }
-        Some(proc::end_tree(pid, p.started, grace))
+        Some(proc::end_tree(pid, p.started, grace, is_orbiterm))
     }
 
     /// The same, for a car left behind (two seconds' grace).

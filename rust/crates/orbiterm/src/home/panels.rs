@@ -21,7 +21,12 @@ use std::sync::Arc;
 pub const RANGES: [&str; 5] = ["today", "7d", "30d", "12w", "12m"];
 pub const CATS: [&str; 9] = ["web", "browser", "read", "search", "edit", "bash", "agent", "mcp", "plan"];
 /// The names an AI's session has when it has no other: they are no secret.
-pub const TOOLS: [&str; 9] = ["Claude", "Claude Code", "Codex", "Antigravity", "Gemini", "OpenCode", "Aider", "Cursor", "Copilot"];
+const TOOLS: [&str; 9] = ["Claude", "Claude Code", "Codex", "Antigravity", "Gemini", "OpenCode", "Aider", "Cursor", "Copilot"];
+
+/// A session's name as the screen shows it: the streamer's made-up project name, except an AI's own.
+pub fn session_shown(name: &str) -> String {
+    if streamer::on() && !TOOLS.contains(&name) { streamer::project(name) } else { name.to_owned() }
+}
 /// The AIs in spend.ledger, in this order.
 const AI_ORDER: [&str; 4] = ["Claude Code", "Codex", "Antigravity", "Cursor"];
 
@@ -357,7 +362,7 @@ impl Home {
             } else {
                 shown("title", if s.title.is_empty() { &s.last_prompt } else { &s.title })
             };
-            let name = if streamer::on() && !TOOLS.contains(&s.name.as_str()) { streamer::project(&s.name) } else { s.name.clone() };
+            let name = session_shown(&s.name);
             underline(div())
                 .id(("call", i))
                 .px(cpx(4.0))

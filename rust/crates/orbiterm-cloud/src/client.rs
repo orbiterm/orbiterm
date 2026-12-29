@@ -2,9 +2,16 @@
 //! token, the errors and the retry. Ports ClientKey.swift, AccessKey.swift and the HTTP part of Cloud.swift (and cloud.js
 //! on Windows). Nothing here prints a key, a token or a body.
 
+mod error;
+mod sign;
+
+pub use error::{ApiError, ApiResult};
+pub use sign::{AccessKey, Signature, Signer};
+
 use anyhow::Result;
 use base64::Engine;
 use hmac::{Hmac, Mac};
+use orbiterm_base::text::hex;
 use orbiterm_base::{paths, t};
 use parking_lot::Mutex;
 use serde::de::DeserializeOwned;
@@ -25,23 +32,11 @@ pub const PRODUCTION_API: &str = "https://terminal-api.atalaykarahan.com";
 pub const STAGING_API: &str = "https://api-staging.orbiterm.dev";
 /// A build for testers, against that API.
 pub const STAGING: bool = cfg!(feature = "staging");
-/// What a run with no address given talks to while developing (AccessKey.swift's default).
-pub const LOCAL_API: &str = "http://127.0.0.1:4800";
 /// The environment variable that points a staging or development build at another API (AccessKey.api).
 pub const API_URL_ENV: &str = "ATALAY_API_URL";
 
 /// Every call: 15 s (Cloud.call, Cloud.social).
 const TIMEOUT: Duration = Duration::from_secs(15);
-
-type HmacSha256 = Hmac<Sha256>;
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(bytes.len() * 2), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
 
 pub fn sha256_hex(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
@@ -94,7 +89,7 @@ pub fn is_api(base: &Url, url: &Url) -> bool {
 
 /// Whether a picture of a person may be read from `url`: the API's own avatars, the public part of the files bucket and
 /// GitHub's avatars. Any other address would tell its owner who looks at whom, and from where.
-pub fn is_picture(url: &Url) -> bool {
+pub(crate) fn is_picture(url: &Url) -> bool {
     if !url.username().is_empty() || url.password().is_some() {
         return false;
     }
@@ -118,309 +113,36 @@ pub fn is_picture(url: &Url) -> bool {
 // ---------------------------------------------------------------------------------------------------------------------
 // Errors
 
-/// Why a call to the API failed, as the pages get it: the API's `error` code, or "offline" when it can't be reached,
-/// "signed_out" before there is a token, "bad_path" for an address that isn't allowed, "http_<status>" for a reply without one.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ApiError {
-    pub code: String,
-    /// The HTTP status; 0 when there was no reply.
-    pub status: u16,
-    /// A timed ban (403 feedback_banned) says until when.
-    pub until: Option<String>,
-    /// A wait in seconds (429 too_frequent on a profile comment).
-    pub retry_after: Option<f64>,
-    /// A file too big for its kind (413 too_big) says which kind and its limit.
-    pub kind: Option<String>,
-    pub limit: Option<i64>,
-    /// The whole reply, for the few answers that carry more (an update offer on a suspension, `needHours`…).
-    pub body: Value,
-}
-
-impl ApiError {
-    pub fn new(code: &str) -> Self {
-        Self { code: code.to_owned(), ..Self::default() }
-    }
-
-    pub fn offline() -> Self {
-        Self::new("offline")
-    }
-
-    pub fn is_offline(&self) -> bool {
-        self.code == "offline"
-    }
-
-    /// The error's words in the app's language: errors.<code>, else the generic one (cloud.js errMsg).
-    pub fn message(&self) -> String {
-        let key = format!("errors.{}", self.code);
-        let text = t(&key);
-        if !self.code.is_empty() && text != key { text } else { t("common.error.generic") }
-    }
-
-    /// A reply's answer as the pages see a failure: `{ error, until?, retryAfter?, kind?, limit? }`.
-    pub fn to_value(&self) -> Value {
-        let mut m = Map::new();
-        m.insert("error".into(), json!(self.code));
-        if let Some(u) = &self.until {
-            m.insert("until".into(), json!(u));
-        }
-        if let Some(r) = self.retry_after {
-            m.insert("retryAfter".into(), json!(r));
-        }
-        if let Some(k) = &self.kind {
-            m.insert("kind".into(), json!(k));
-        }
-        if let Some(l) = self.limit {
-            m.insert("limit".into(), json!(l));
-        }
-        Value::Object(m)
-    }
-
-    fn from_reply(status: u16, body: Value) -> Self {
-        let code = body.get("error").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("http_{status}"));
-        Self {
-            code,
-            status,
-            until: body.get("until").and_then(Value::as_str).map(str::to_owned),
-            retry_after: body.get("retryAfter").and_then(Value::as_f64).filter(|n| n.is_finite()),
-            kind: body.get("kind").and_then(Value::as_str).map(str::to_owned),
-            limit: body.get("limit").and_then(Value::as_i64),
-            body,
-        }
-    }
-}
-
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.code)
-    }
-}
-
-impl std::error::Error for ApiError {}
-
-pub type ApiResult<T> = Result<T, ApiError>;
-
-/// A page's whole answer as the old bridge gave it: the API's JSON, or `{ error, … }`.
-pub fn as_page_value(r: ApiResult<Value>) -> Value {
-    match r {
-        Ok(v) => v,
-        Err(e) => e.to_value(),
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Retry
 
-/// Waits that grow: the live line's 2 s doubling to a minute, the update download's and Orbited's steps. `next` gives the
-/// wait for the next try and moves on; `reset` starts over (an event came through, a call went well).
+/// Waits that grow, twice as long each time up to `max`: the live line's (Social.later: 2 s up to a minute). `wait` gives the
+/// one before the next try; `reset` starts over (an event came through, a call went well).
 #[derive(Debug, Clone)]
 pub struct Backoff {
-    steps: Vec<Duration>,
-    double_from: Option<(Duration, Duration)>,
-    at: usize,
-    current: Duration,
+    first: Duration,
+    max: Duration,
+    next: Duration,
 }
 
 impl Backoff {
-    /// Fixed steps, the last one repeating or, for `None` after them, the end (Orbited: 30 s, 2 min, 10 min, then no more).
-    pub fn steps(steps: &[Duration]) -> Self {
-        Self { steps: steps.to_vec(), double_from: None, at: 0, current: Duration::ZERO }
-    }
-
-    /// `first`, twice as long each time, up to `max` (Social.later: 2 s up to a minute).
     pub fn doubling(first: Duration, max: Duration) -> Self {
-        Self { steps: Vec::new(), double_from: Some((first, max)), at: 0, current: first }
+        Self { first, max, next: first }
     }
 
     pub fn reset(&mut self) {
-        self.at = 0;
-        if let Some((first, _)) = self.double_from {
-            self.current = first;
-        }
+        self.next = self.first;
     }
 
-    /// The wait before the next try; None when the steps are used up.
-    pub fn wait(&mut self) -> Option<Duration> {
-        if let Some((_, max)) = self.double_from {
-            let now = self.current;
-            self.current = (self.current * 2).min(max);
-            return Some(now);
-        }
-        let d = self.steps.get(self.at).copied();
-        self.at += 1;
-        d
+    pub fn wait(&mut self) -> Duration {
+        let now = self.next;
+        self.next = (now * 2).min(self.max);
+        now
     }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Signing
-
-/// The key released builds sign with: its id and its secret, taken out of the masked copies in the program.
-struct ClientKey {
-    id: String,
-    secret: Vec<u8>,
-}
-
-fn embedded_key() -> Option<ClientKey> {
-    // The index is worked out at run time, so the compiler keeps every key in the program (ClientKey.key).
-    let argc = std::env::args_os().count();
-    let i = if argc > 1_000_000 { argc % EMBEDDED.len().max(1) } else { SLOT };
-    let (id, mask, data) = EMBEDDED.get(i)?;
-    Some(ClientKey { id: (*id).to_owned(), secret: mask.iter().zip(*data).map(|(a, b)| a ^ b).collect() })
-}
-
-/// Signs the calls: `x-at-key`, `x-at-time`, `x-at-nonce` and `x-at-sig`, HMAC-SHA256 of "v2", the time, a new random nonce,
-/// the method, the path with query, the body's SHA-256 and the Authorization header's SHA-256. The API takes each nonce
-/// once and only with that token, so a call copied off the wire can't be sent again or under another account.
-pub struct Signer {
-    key: Option<ClientKey>,
-    /// How far the API's clock is ahead of this computer's, in seconds (f64 bits): a computer set to the wrong time still
-    /// signs with a time the API accepts.
-    skew: AtomicU64,
-    /// Whether the app's own files are still the release's (WebIntegrity on the Mac, the guard on Windows); nothing is
-    /// signed when they aren't. The Rust app has no pages: whoever checks its own files says so here.
-    intact: AtomicBool,
-}
-
-/// The four headers of a signed call.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Signature {
-    pub key: String,
-    pub time: String,
-    pub nonce: String,
-    pub sig: String,
-}
-
-impl Signer {
-    /// The release's key (made into the program by build.rs), or a development one: `ORBITERM_CLIENT_KEY_FILE` at run time,
-    /// only in a build that may redirect (never a release).
-    pub fn new() -> Self {
-        let mut key = embedded_key();
-        if key.is_none() && (cfg!(debug_assertions) || cfg!(feature = "staging")) {
-            key = std::env::var_os("ORBITERM_CLIENT_KEY_FILE").and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| {
-                let (id, secret) = t.trim().split_once(':')?;
-                Some(ClientKey { id: id.to_owned(), secret: decode_hex(secret)? })
-            });
-        }
-        Self { key, skew: AtomicU64::new(0f64.to_bits()), intact: AtomicBool::new(true) }
-    }
-
-    /// A signer with the given key (id, secret bytes): for the checks of the algorithm against the Swift/JS one.
-    pub fn with_key(id: &str, secret: &[u8]) -> Self {
-        Self { key: Some(ClientKey { id: id.to_owned(), secret: secret.to_vec() }), skew: AtomicU64::new(0f64.to_bits()), intact: AtomicBool::new(true) }
-    }
-
-    pub fn can_sign(&self) -> bool {
-        self.key.is_some()
-    }
-
-    pub fn set_intact(&self, yes: bool) {
-        self.intact.store(yes, Ordering::Relaxed);
-    }
-
-    fn skew(&self) -> f64 {
-        f64::from_bits(self.skew.load(Ordering::Relaxed))
-    }
-
-    /// The text that is signed: "v2", the time, the nonce, the method, the path with query, the body's and the
-    /// Authorization header's SHA-256, one to a line.
-    pub fn text(time: &str, nonce: &str, method: &str, target: &str, body: &[u8], authorization: &str) -> String {
-        ["v2", time, nonce, method, target, &sha256_hex(body), &sha256_hex(authorization.as_bytes())].join("\n")
-    }
-
-    /// The HMAC-SHA256 of `text`, hex.
-    pub fn mac(&self, text: &str) -> Option<String> {
-        let key = self.key.as_ref()?;
-        let mut m = HmacSha256::new_from_slice(&key.secret).ok()?;
-        m.update(text.as_bytes());
-        Some(hex(&m.finalize().into_bytes()))
-    }
-
-    /// For a call: None when nothing is signed (no key, or the app's files aren't the release's).
-    pub fn sign(&self, method: &str, url: &Url, body: &[u8], authorization: &str) -> Option<Signature> {
-        let key = self.key.as_ref()?;
-        if !self.intact.load(Ordering::Relaxed) {
-            return None;
-        }
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let time = format!("{}", (now + self.skew()).trunc() as i64);
-        let mut n = [0u8; 16];
-        getrandom::fill(&mut n).ok()?;
-        let nonce = hex(&n);
-        let target = match url.query() {
-            Some(q) => format!("{}?{q}", url.path()),
-            None => url.path().to_owned(),
-        };
-        let sig = self.mac(&Self::text(&time, &nonce, method, &target, body, authorization))?;
-        Some(Signature { key: key.id.clone(), time, nonce, sig })
-    }
-
-    /// Keeps up with the API's clock from a reply's Date header.
-    pub fn learn(&self, date_header: Option<&str>) {
-        let Some(date) = date_header.and_then(|d| chrono::DateTime::parse_from_rfc2822(d).ok()) else { return };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        let skew = date.timestamp() as f64 - now;
-        self.skew.store(skew.to_bits(), Ordering::Relaxed);
-    }
-
-    #[doc(hidden)]
-    pub fn set_skew(&self, seconds: f64) {
-        self.skew.store(seconds.to_bits(), Ordering::Relaxed);
-    }
-}
-
-impl Default for Signer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) || !s.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
-}
-
-/// The shared staging API answers only requests that carry its access key (its src/gate.ts); anything else gets a plain
-/// 404. A staging build holds it (build.rs); a release, and a staging build pointed at a local API, has none.
-pub struct AccessKey(Option<String>);
-
-impl AccessKey {
-    pub fn new() -> Self {
-        let mut value = (!ACCESS_DATA.is_empty()).then(|| String::from_utf8_lossy(&ACCESS_MASK.iter().zip(ACCESS_DATA).map(|(a, b)| a ^ b).collect::<Vec<u8>>()).into_owned());
-        if value.is_none() && (cfg!(debug_assertions) || cfg!(feature = "staging")) {
-            value = std::env::var("ATALAY_ACCESS_KEY").ok().map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
-        }
-        Self(value)
-    }
-
-    pub fn with_value(v: &str) -> Self {
-        Self(Some(v.to_owned()))
-    }
-
-    pub fn none() -> Self {
-        Self(None)
-    }
-
-    pub fn header(&self) -> Option<&str> {
-        self.0.as_deref()
-    }
-
-    /// A page's or the live line's WebSocket may not carry a header, so the address carries this instead: an HMAC of its
-    /// one-use ticket under the key. It proves the key without giving it away, and is no use for any other ticket.
-    pub fn proof(&self, ticket: &str) -> Option<String> {
-        let key = self.0.as_ref()?;
-        let mut m = HmacSha256::new_from_slice(key.as_bytes()).ok()?;
-        m.update(ticket.as_bytes());
-        Some(hex(&m.finalize().into_bytes()))
-    }
-}
-
-impl Default for AccessKey {
-    fn default() -> Self {
-        Self::new()
-    }
-}
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The client
@@ -754,34 +476,6 @@ impl Client {
         self.call_as("DELETE", path, None)
     }
 
-    /// A GET tried again after a short wait when the API couldn't be reached or answered 5xx: for the reads whose answer
-    /// can't change anything. 2 tries in all.
-    pub fn get_retry<T: DeserializeOwned>(&self, path: &str) -> ApiResult<T> {
-        let mut backoff = Backoff::steps(&[Duration::from_millis(800)]);
-        loop {
-            match self.get::<T>(path) {
-                Err(e) if (e.is_offline() || e.status >= 500) => match backoff.wait() {
-                    Some(wait) => std::thread::sleep(wait),
-                    None => return Err(e),
-                },
-                other => return other,
-            }
-        }
-    }
-
-    /// The friends and messages endpoints for a page (Cloud.social): JSON in, the API's JSON out, or `{error}` with its code.
-    /// Only the paths pages may reach (`page_may_call`), as both apps' bridges allow them.
-    pub fn page_call(&self, method: &str, path: &str, body: Option<&Value>) -> Value {
-        if !page_may_call(path) {
-            return json!({ "error": "bad_path" });
-        }
-        let m = method.to_uppercase();
-        if path.to_lowercase().starts_with("v1/env") && m != "GET" {
-            return json!({ "error": "bad_path" });
-        }
-        as_page_value(self.call(&m, path, body))
-    }
-
     /// A client-signed GET with no Authorization header (works before a device is registered): for the app's own public
     /// reads, such as Viktoria's download address. The JSON object, or None.
     pub fn public_get(&self, path: &str) -> Option<Value> {
@@ -953,105 +647,7 @@ fn prune(v: Value, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
 
 /// A value as a URL path segment, as JavaScript's encodeURIComponent writes it.
 pub fn enc(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// A name a page or the app may use as an id in a path: the API's uuids, lower case.
-pub fn is_uuid(s: &str) -> bool {
-    s.len() == 36 && uuid::Uuid::parse_str(s).is_ok_and(|u| u.hyphenated().to_string() == s.to_lowercase())
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// What pages may reach
-
-/// The endpoints a page may reach with the token. Never signing out, whose answer carries this computer's new token (only
-/// `Cloud::sign_out` calls it, so the token stays here), checked on the path as the API reads it (decoded, any case, slashes
-/// squeezed), with no "." or ".." segment to walk it elsewhere, and a path that doesn't decode refused (CloudBridge.pageMayCall,
-/// cloud.js allowed/isPrivate).
-pub fn page_may_call(path: &str) -> bool {
-    // A fragment or a ';' parameter isn't sent as part of the path, so what's checked below wouldn't be what goes out
-    // ("v1/account/signout#" reached sign-out).
-    // The same for what an address leaves out or reads as something else: a line break or a tab is dropped from it
-    // ("v1/account/sign\nout"), a space at the end is cut off, "\\" becomes "/".
-    if path.chars().any(|c| matches!(c, '#' | ';' | '\\') || c.is_control() || c.is_whitespace()) {
-        return false;
-    }
-    const ROUTES: &[&str] = &[
-        "v1/me/status", "v1/me/activity", "v1/me/leaderboard", "v1/me/profile", "v1/me/avatar", "v1/feedback", "v1/orb/me", "v1/wrapped",
-        "v1/wrapped/watched", "v1/me/sanctions",
-        // The shared env's list, for the invites: this exact route and nothing under it, so no env value can reach a page.
-        "v1/env/shares",
-    ];
-    const TREES: &[&str] = &[
-        "v1/social", "v1/friends", "v1/messages", "v1/leaderboard", "v1/notifications", "v1/roadmap", "v1/account", "v1/auth",
-        // The Roadmap's Build board.
-        "v1/build", "v1/settings", "v1/badges", "v1/releases", "v1/notes", "v1/appeals",
-        // A whole screen in one answer (a person's profile page).
-        "v1/screens",
-    ];
-    let under = |p: &str, t: &str| p == t || p.strip_prefix(t).is_some_and(|r| r.starts_with('/') || r.starts_with('?'));
-    if !(ROUTES.contains(&path) || TREES.iter().any(|t| under(path, t))) {
-        return false;
-    }
-    let Some(decoded) = percent_decode(path) else { return false };
-    let read = squeeze_slashes(&decoded.to_lowercase().replace('\\', "/"));
-    let before_query = read.split('?').next().unwrap_or("");
-    !read.contains("..") && !before_query.split('/').any(|s| s == ".") && !under(&read, "v1/account/signout")
-}
-
-fn squeeze_slashes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut last = ' ';
-    for c in s.chars() {
-        if c == '/' && last == '/' {
-            continue;
-        }
-        out.push(c);
-        last = c;
-    }
-    out
-}
-
-pub(crate) fn percent_decode(s: &str) -> Option<String> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' {
-            let digit = |at: usize| char::from(*b.get(at)?).to_digit(16);
-            out.push((digit(i + 1)? * 16 + digit(i + 2)?) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-/// The ids a note's or a feedback's own calls may carry (cloud.js ID).
-pub fn app_call_allowed(method: &str, path: &str) -> bool {
-    let id = |s: &str| is_uuid(s);
-    let parts: Vec<&str> = path.split('/').collect();
-    let m = method.to_uppercase();
-    match (m.as_str(), parts.as_slice()) {
-        ("POST", ["v1", "notes", n, "attachments"]) => id(n),
-        ("POST", ["v1", "notes", n, "ticket"]) => id(n),
-        ("POST", ["v1", "attachments", a, "done" | "restore"]) => id(a),
-        ("DELETE", ["v1", "attachments", a]) => id(a),
-        ("POST", ["v1", "reader", "sessions"]) => true,
-        ("POST", ["v1", "feedback"]) => true,
-        ("POST", ["v1", "feedback", "files", f, "done"]) => id(f),
-        _ => false,
-    }
+    orbiterm_base::text::percent_encode(s, b"-_.!~*'()")
 }
 
 /// base64 as the API and the other apps write it, or None.

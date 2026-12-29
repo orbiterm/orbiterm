@@ -1,16 +1,19 @@
 //! What the app calls: the map as the dashboard's centre panel (`embedded`), and the news it gives the map.
 
+use crate::sim::data::RunawayIn;
 use crate::view::{Hosted, MapView};
 use gpui::*;
+use orbiterm_engine::runaways::Item;
 use std::rc::Rc;
 
+pub use crate::sim::data::TermIn;
 pub use crate::view::Host;
 
 /// The terminals and runaways last told, for a view made later.
 #[derive(Default)]
 pub(crate) struct Lists {
-    pub terminals: Option<String>,
-    pub runaways: Option<String>,
+    pub terminals: Option<Vec<TermIn>>,
+    pub runaways: Option<Vec<RunawayIn>>,
 }
 impl Global for Lists {}
 
@@ -33,7 +36,7 @@ pub fn embedded(window: &mut Window, cx: &mut App) -> Entity<MapView> {
     if let Some(p) = cx.try_global::<Panel>() {
         return p.0.clone();
     }
-    let view = cx.new(|cx| MapView::new(Some(orbiterm_ui::hub::Hub::global(cx)), window, cx));
+    let view = cx.new(|cx| MapView::new(orbiterm_ui::hub::Hub::global(cx), window, cx));
     cx.set_global(Panel(view.clone()));
     view
 }
@@ -53,16 +56,17 @@ pub fn power_changed(cx: &mut App) {
     tell(cx, |v, cx| v.refresh_power(cx));
 }
 
-/// The terminals the app has open, for the map's cars: a JSON list of `{id, cwd, dir, cmd, running, cpu, left?, pid?, started?}`.
-pub fn set_terminals(json: &str, cx: &mut App) {
-    cx.default_global::<Lists>().terminals = Some(json.to_owned());
-    tell(cx, |v, _| v.set_terminals(json));
+/// The terminals the app has open, for the map's cars.
+pub fn set_terminals(list: Vec<TermIn>, cx: &mut App) {
+    cx.default_global::<Lists>().terminals = Some(list.clone());
+    tell(cx, |v, _| v.set_terminals(list));
 }
 
-/// The processes that burn a core with nobody to see it: the JSON list the engine's sampler made.
-pub fn set_runaways(json: &str, cx: &mut App) {
-    cx.default_global::<Lists>().runaways = Some(json.to_owned());
-    tell(cx, |v, _| v.set_runaways(json));
+/// The processes that burn a core with nobody to see it.
+pub fn set_runaways(found: &[Item], cx: &mut App) {
+    let list: Vec<RunawayIn> = found.iter().map(RunawayIn::from).collect();
+    cx.default_global::<Lists>().runaways = Some(list.clone());
+    tell(cx, |v, _| v.set_runaways(list));
 }
 
 /// A terminal was closed.

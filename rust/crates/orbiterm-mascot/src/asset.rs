@@ -5,7 +5,7 @@
 use gpui::*;
 use orbiterm_base::{paths, prefs};
 use orbiterm_ui::online::Online;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -100,16 +100,6 @@ pub fn state(cx: &App) -> Option<State> {
 
 pub fn is_ready(cx: &App) -> bool {
     state(cx) == Some(State::Ready)
-}
-
-/// The state as the pages take it: `{state, got, total, reason}`.
-pub fn json(cx: &App) -> Value {
-    match state(cx).unwrap_or(State::Missing) {
-        State::Missing => json!({ "state": "none" }),
-        State::Downloading { got, total } => json!({ "state": "downloading", "got": got, "total": total }),
-        State::Failed(reason) => json!({ "state": "failed", "reason": reason }),
-        State::Ready => json!({ "state": "ready" }),
-    }
 }
 
 /// Starts once: stray halves of a download go, and a pak from an earlier run is checked.

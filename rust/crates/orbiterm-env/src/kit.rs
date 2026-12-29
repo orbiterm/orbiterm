@@ -1,7 +1,8 @@
 //! Small rules of the env screens that are not drawing (mac `EnvKit`): the stable hash behind colours and tiles, initials, tags,
 //! roles, the avatar's rules.
 
-use crate::types::{EnvMember, EnvPerson, EnvShare};
+use crate::types::EnvShare;
+pub use orbiterm_base::dates::day_text;
 
 /// Orbit Bot, the staging API's test friend: drawn as a robot, never as initials.
 pub const BOT_ID: &str = "0b17b07b-0b17-4b07-8b17-0b17b07b0b17";
@@ -75,15 +76,17 @@ pub fn role_of(s: &EnvShare, id: &str) -> Role {
 /// An avatar picture may be fetched only when it is an image of at most 3 MB from a host the app trusts; a failed fetch is not
 /// tried again for 5 minutes. These are the limits (the fetch itself is the app's, through its own client).
 pub const AVATAR_MAX_BYTES: usize = 3 << 20;
-pub const AVATAR_RETRY_SECS: u64 = 300;
 
-/// Whether a content type may be an avatar.
-pub fn avatar_type_ok(content_type: &str) -> bool {
-    content_type.to_ascii_lowercase().starts_with("image/")
-}
-
-pub fn person_of(m: &EnvMember) -> EnvPerson {
-    m.person()
+/// The time of day in the app language's style, as the Mac app's formatter: "1:05 PM" in English, "13:05" in Turkish.
+pub fn time_text(d: &chrono::DateTime<chrono::Local>, seconds: bool) -> String {
+    let tr = orbiterm_base::i18n::lang() == "tr";
+    let pattern = match (tr, seconds) {
+        (true, false) => "%H:%M",
+        (true, true) => "%H:%M:%S",
+        (false, false) => "%-I:%M\u{202f}%p",
+        (false, true) => "%-I:%M:%S\u{202f}%p",
+    };
+    d.format(pattern).to_string()
 }
 
 /// "Today 13:05", "Yesterday 22:40", "3 days ago" (older: the generic `chats.ago.*` words; the system's own relative formatter
@@ -92,7 +95,7 @@ pub fn when_text(secs: i64) -> String {
     use chrono::{Local, TimeZone};
     let Some(d) = Local.timestamp_opt(secs, 0).single() else { return String::new() };
     let today = Local::now().date_naive();
-    let time = d.format("%H:%M").to_string();
+    let time = time_text(&d, false);
     if d.date_naive() == today {
         return orbiterm_base::i18n::tp("env.people.when.today", &[("time", &time)]);
     }
@@ -100,21 +103,6 @@ pub fn when_text(secs: i64) -> String {
         return orbiterm_base::i18n::tp("env.people.when.yesterday", &[("time", &time)]);
     }
     ago_text((Local::now().timestamp() - secs).max(0))
-}
-
-const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const MONTHS_TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
-
-/// "December 3, 2026" and "3 Aralık 2026", the year only when it is given.
-pub fn day_text(day: u32, month: u32, year: Option<i32>) -> String {
-    let tr = orbiterm_base::i18n::lang() == "tr";
-    let name = (if tr { MONTHS_TR } else { MONTHS_EN })[(month.clamp(1, 12) - 1) as usize];
-    let short = if tr { format!("{day} {name}") } else { format!("{name} {day}") };
-    match year {
-        Some(y) if tr => format!("{short} {y}"),
-        Some(y) => format!("{short}, {y}"),
-        None => short,
-    }
 }
 
 /// The key of a sentence that says "this Mac": its `.w` form ("this PC") on Windows.

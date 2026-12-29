@@ -35,6 +35,9 @@ pub enum WrappingIndent {
     /// Continuation lines keep the same indentation as the first line.
     #[default]
     Same,
+    /// ORBITERM: as a web page's text area: flush left, broken where the browser breaks, the spaces at a row's end hang over
+    /// it. What every field of several lines has that isn't a code editor.
+    TextArea,
 }
 
 /// Unmodified upstream character-first algorithm is the independent differential-test oracle.
@@ -200,11 +203,20 @@ fn measured_wrap_ranges(
     } = scratch;
     let ends = GraphemeEnds::new(text, ends);
     opportunities.clear();
-    opportunities.extend(
-        unicode_linebreak::linebreaks(text)
-            .map(|(ix, _)| ix)
-            .filter(|&ix| ends.contains(ix)),
-    );
+    let text_area = wrapping_indent == WrappingIndent::TextArea;
+    let mut slack = px(0.);
+    if text_area {
+        gpui::LineWrapper::break_indices(text, opportunities);
+        opportunities.retain(|&ix| ends.contains(ix));
+        opportunities.push(text.len());
+        slack = gpui::FIT_SLACK;
+    } else {
+        opportunities.extend(
+            unicode_linebreak::linebreaks(text)
+                .map(|(ix, _)| ix)
+                .filter(|&ix| ends.contains(ix)),
+        );
+    }
     let opportunities = opportunities.as_slice();
     let mut result = Vec::new();
     let mut first = 0;
@@ -229,8 +241,13 @@ fn measured_wrap_ranges(
             if limit.is_some_and(|limit| end > limit) {
                 return None;
             }
+            let end = if text_area {
+                start + text[start..end].trim_end_matches([' ', '\t']).len()
+            } else {
+                end
+            };
             Some(valid_widths.fits(
-                measure(start..end),
+                (measure(start..end) - slack).max(px(0.)),
                 available,
                 if start == 0 { px(0.) } else { indent_width },
             ))
@@ -1085,7 +1102,7 @@ impl TextWrapper {
             // If wrap_width is Pixels::MAX, skip wrapping to disable word wrap
             if let Some(wrap_width) = wrap_width {
                 match self.wrapping_indent {
-                    WrappingIndent::Same => {
+                    WrappingIndent::Same | WrappingIndent::TextArea => {
                         // Here only have wrapped line, if there is no wrap meet, the `line_wraps`
                         // result will empty.
                         let measured = wrap_line(&line_str, wrap_width, line_start);
@@ -1363,6 +1380,8 @@ pub(crate) struct LineLayout {
     /// Whether any run of this line carries a background color, so [`Self::paint_background`]
     /// can skip the glyph walk for the common case of a line without highlights.
     has_background: bool,
+    /// ORBITERM: the first row again, faint, and the blur of the glow it is laid out as.
+    glow: Option<(ShapedLine, f32)>,
 }
 
 impl LineLayout {
@@ -1376,7 +1395,13 @@ impl LineLayout {
             whitespace_chars: Vec::new(),
             whitespace_indicators: None,
             has_background: false,
+            glow: None,
         }
+    }
+
+    pub(crate) fn glow(mut self, glow: Option<(ShapedLine, f32)>) -> Self {
+        self.glow = glow;
+        self
     }
 
     /// Record whether any run of this line carries a background color.
@@ -1530,8 +1555,14 @@ impl LineLayout {
             };
 
             if matches {
-                let x = line.x_for_index(offset.saturating_sub(acc_len))
-                    + self.row_x(i, last_layout.content_width);
+                let mut x = line.x_for_index(offset.saturating_sub(acc_len));
+                // ORBITERM: among spaces that hang over the end the caret stays at the end, as in a browser.
+                if last_layout.wrapping_indent == WrappingIndent::TextArea
+                    && let Some(wrap_width) = last_layout.wrap_width
+                {
+                    x = x.min(wrap_width);
+                }
+                let x = x + self.row_x(i, last_layout.content_width);
                 return Some(point(x, offset_y));
             }
 
@@ -1701,6 +1732,9 @@ impl LineLayout {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some((line, blur)) = &self.glow {
+            crate::input::paint_glow(line, pos + point(self.row_x(0, content_width), px(0.)), *blur, line_height, window, cx);
+        }
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
             _ = line.paint(
                 pos + point(self.row_x(ix, content_width), ix * line_height),

@@ -226,6 +226,12 @@ pub fn ui_font() -> Option<SharedString> {
     matches!(pick.as_str(), "system" | "rounded").then(|| family_of(&pick))
 }
 
+/// The font of what is read as text (the pages' `--font-sans`): the interface font, and the system's where that is the
+/// monospaced one.
+pub fn sans() -> SharedString {
+    ui_font().unwrap_or_else(|| family_of("system"))
+}
+
 /// The theme's own font, if this computer has one of its families.
 pub fn theme_font() -> Option<SharedString> {
     current().font.iter().find(|f| has(f)).map(|f| SharedString::from(*f))
@@ -485,7 +491,7 @@ pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
     if s.tag_flat {
         base.px(cpx(10.0))
             .text_color(c("hi"))
-            .font_weight(FontWeight::SEMIBOLD)
+            .map(semibold)
             .text_size(size)
             .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), s.tag_spacing, size))))
             .child(name)

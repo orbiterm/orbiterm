@@ -5,7 +5,6 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::tp;
 use orbiterm_ui::controls::{Look, button};
-use orbiterm_ui::shape;
 use orbiterm_ui::{c, ca, em, mono};
 use std::ops::Range;
 
@@ -14,9 +13,7 @@ pub(crate) fn r(n: f32) -> Rems {
     em(n * 1.28)
 }
 
-pub(crate) fn sans() -> SharedString {
-    shape::ui_font().unwrap_or_else(|| shape::family_of("system"))
-}
+pub(crate) use orbiterm_ui::shape::sans;
 
 pub(crate) fn icon(svg: &'static str, size: f32, color: Hsla) -> Svg {
     orbiterm_ui::icon(svg, size * 1.28, color)

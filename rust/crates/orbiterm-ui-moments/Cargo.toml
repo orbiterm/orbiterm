@@ -11,7 +11,6 @@ orbiterm-cloud.workspace = true
 orbiterm-notes.workspace = true
 orbiterm-flame.workspace = true
 orbiterm-ui.workspace = true
-orbiterm-ui-messages.workspace = true
 orbiterm-gpu.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true

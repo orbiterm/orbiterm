@@ -113,7 +113,8 @@ pub(super) fn visit(
             let start = row
                 .checked_sub(1)
                 .map_or(Pixels::ZERO, |prev| x(&breaks[prev]));
-            let width = breaks.get(row).map_or(shaped.width, x) - start;
+            // ORBITERM: without the spaces that hang over the row's end.
+            let width = breaks.get(row).map_or(shaped.width, x) - start - line.hanging(row);
             let left = aligned_row_left(align, bounds.size.width, width);
             emit(base + row, left, left + width);
         }

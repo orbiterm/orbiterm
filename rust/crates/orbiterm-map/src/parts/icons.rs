@@ -1,7 +1,8 @@
 //! The session hexagon, its glow and the subagent drones, drawn into canvas textures.
-use super::util::{Fonts, Rgb8, TAU, hex8, paint8};
+use super::util::{Fonts, Rgb8, hex8, paint8, tex_opts};
+use crate::sim::base::TAU;
 use orbiterm_gpu::canvas::{Align, Baseline, Canvas, Cap, Composite, Join, Paint};
-use orbiterm_gpu::scene::{Texture, TextureOptions};
+use orbiterm_gpu::scene::Texture;
 
 pub const ICON_SIZE: u32 = 256;
 pub const ICON_HEX: f32 = 82.0;
@@ -36,10 +37,6 @@ fn hex_path(x: &mut Canvas, cx: f32, cy: f32, r: f32) {
         }
     }
     x.close_path();
-}
-
-fn tex_opts() -> TextureOptions {
-    TextureOptions { anisotropy: 4, flip_y: true, ..Default::default() }
 }
 
 pub struct SessionIcon {

@@ -65,7 +65,10 @@ pub fn listing(reach: &Reach) -> Listing {
     if !repos::git_found() {
         return Listing { repos: vec![], no_git: true };
     }
-    Listing { repos: repos::repos(&reach.sources()), no_git: false }
+    let t = now_ms();
+    let src = reach.sources();
+    tracing::info!(sources_ms = (now_ms() - t) as u64, sessions = src.sessions.len(), written = src.written.len(), shell = src.shell.len(), terminals = src.terminals.len(), "git sources");
+    Listing { repos: repos::repos(&src), no_git: false }
 }
 
 /// What the last look found: the number the icons' bar shows, and the repos for the sessions' cards. Watch it to draw

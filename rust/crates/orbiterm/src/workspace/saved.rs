@@ -1,7 +1,7 @@
 //! The tabs and splits as they are written down for the next launch, and how they come back from there.
 
 use super::{Workspace, WorkspaceEvent};
-use super::closed::{Folded, Shut};
+use super::closed::{Folded, Shut, next_number};
 use super::tree::Node;
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::session::Restored;
@@ -40,13 +40,16 @@ impl Workspace {
             .shut
             .iter()
             .filter_map(|(_, s)| match s {
-                Shut::Window(Folded { tabs, front, .. }) => Some(json!({
+                Shut::Window(Folded { tabs, front, own, number, .. }) => Some(json!({
+                    "own": own.as_ref().and_then(&name), "number": number,
                     "tabs": tabs.iter().enumerate().map(|(i, (root, active))| json!({ "root": node(root, &name), "active": name(active), "front": i == *front })).collect::<Vec<_>>(),
                 })),
                 _ => None,
             })
             .collect();
-        json!({ "tabs": tabs, "names": named, "parked": parked, "closed": closed })
+        // Which window the closed ones were closed out of, by its number.
+        let out_of: HashMap<String, u64> = self.parked.iter().filter_map(|p| Some((p.view.read(cx).session().name(), p.out_of?))).collect();
+        json!({ "tabs": tabs, "names": named, "parked": parked, "closed": closed, "own": self.own.as_ref().and_then(&name), "number": self.number, "out_of": out_of })
     }
 
     /// The terminals of the last run start again, as the Mac's and Windows' do: hidden, each window with the tabs and splits it had
@@ -94,7 +97,15 @@ impl Workspace {
         // The windows of the last run; the older runs kept their tabs in the dashboard's own, which is the file's top level.
         let windows: Vec<&Value> = layout["windows"].as_array().into_iter().flatten().chain(layout["closed"].as_array().into_iter().flatten()).chain(std::iter::once(&layout)).collect();
         let mut back = Vec::new();
+        // The windows' numbers of the last run, and their new ones.
+        let mut numbers: HashMap<u64, u64> = HashMap::new();
+        let mut number = |v: &Value| v.as_u64().map(|n| *numbers.entry(n).or_insert_with(next_number));
         for w in &windows {
+            for (name, of) in w["out_of"].as_object().into_iter().flatten() {
+                if let Some(p) = ids.get(name).and_then(|id| self.pane_mut(*id)) {
+                    p.out_of = number(of);
+                }
+            }
             for (name, given) in w["names"].as_object().into_iter().flatten() {
                 if let (Some(id), Some(given)) = (ids.get(name), given.as_str())
                     && let Some(p) = self.pane_mut(*id)
@@ -120,10 +131,16 @@ impl Workspace {
                 tabs.push((root, active));
             }
             if !tabs.is_empty() {
-                back.push(Folded { tabs, front: front.unwrap_or(0), ..Default::default() });
+                let mut all = Vec::new();
+                tabs.iter().for_each(|(root, _): &(Node, EntityId)| root.leaves(&mut all));
+                let own = w["own"].as_str().and_then(|n| ids.get(n)).copied().filter(|id| all.contains(id)).or(all.first().copied());
+                back.push(Folded { tabs, front: front.unwrap_or(0), own, number: number(&w["number"]).unwrap_or(0), ..Default::default() });
             }
         }
-        back.extend(order.into_iter().map(|id| Folded { tabs: vec![(Node::Leaf(id), id)], ..Default::default() }));
+        for id in order {
+            let own = self.any_pane(id).filter(|p| p.out_of.is_none()).map(|_| id);
+            back.push(Folded { tabs: vec![(Node::Leaf(id), id)], own, ..Default::default() });
+        }
         for p in std::mem::take(&mut self.panes) {
             p.view.clone().update(cx, |v, _| v.blur());
             self.parked.push(p);

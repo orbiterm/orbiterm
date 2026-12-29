@@ -138,19 +138,27 @@ impl NotePanel {
 
     fn marks(&mut self, cx: &mut Context<Self>) {
         let marks = match &self.bar.now {
-            Some(Now::Did(r)) => Some((r.ids.clone(), format!("{} · {}", r.by, clock(r.at)), r.at)),
-            Some(Now::FriendDid { edit, whose, .. }) => Some((edit.blocks.clone(), format!("{whose} · {}", clock(edit.at)), edit.at)),
+            Some(Now::Did(r)) => Some((r.ids.clone(), format!("{} · {}", r.by, clock(r.at)), r.at, tp("notes.ai.changedBy", &[("by", &r.by), ("time", &clock(r.at))]))),
+            Some(Now::FriendDid { edit, whose, .. }) => Some((edit.blocks.clone(), format!("{whose} · {}", clock(edit.at)), edit.at, tp("notes.ai.changedBy", &[("by", whose), ("time", &clock(edit.at))]))),
+            _ => None,
+        };
+        // An AI that waits for a pause in the typing outlines what it will change.
+        let soon = match &self.bar.now {
+            Some(Now::Works(a)) if a.waits.is_some_and(|u| u > Instant::now()) && !a.blocks.is_empty() => Some((a.blocks.clone(), tp("notes.ai.willEditHere", &[("by", &a.by)]))),
             _ => None,
         };
         // The light crosses a change once, when it lands.
-        let marks = marks.map(|(ids, label, at)| {
+        let marks = marks.map(|(ids, label, at, said)| {
             let new = self.bar.landed.is_none_or(|(a, _)| a != at as u64);
             if new {
+                // What main's pages put in `aria-description` of each changed block: said once, when the change lands.
+                orbiterm_ui::announce::announce(said, orbiterm_ui::announce::Weight::Soon, cx);
                 let old = Instant::now().checked_sub(Duration::from_secs(60)).filter(|_| now_ms() - at > 5000.0);
                 self.bar.landed = Some((at as u64, old.unwrap_or_else(Instant::now)));
             }
             AiMarks { ids, soon: false, label, landed: self.bar.landed.map_or_else(Instant::now, |l| l.1) }
         });
+        let marks = marks.or_else(|| soon.map(|(ids, label)| AiMarks { ids, soon: true, label, landed: Instant::now() }));
         let has = self.bar.now.is_some();
         if let Some(ed) = self.editor().cloned() {
             ed.update(cx, |e, cx| {

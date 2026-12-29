@@ -10,6 +10,7 @@ pub mod cursor_hooks;
 pub mod cursor_usage;
 pub mod ledger;
 pub mod limits;
+pub mod prices;
 pub mod savers;
 pub mod support;
 pub mod token_ledger;

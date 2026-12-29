@@ -34,9 +34,6 @@ impl Color {
     pub fn to_srgb(self) -> [f32; 3] {
         [linear_to_srgb(self.r), linear_to_srgb(self.g), linear_to_srgb(self.b)]
     }
-    pub fn to_vec3(self) -> Vec3 {
-        Vec3::new(self.r, self.g, self.b)
-    }
     pub fn scale(self, k: f32) -> Self {
         Self { r: self.r * k, g: self.g * k, b: self.b * k }
     }

@@ -11,16 +11,19 @@ never one above and never a neighbour that isn't listed here.
 | Layer | Crates | What belongs there | What never does |
 | --- | --- | --- | --- |
 | 5 App | `orbiterm` | starts everything, windows, tabs, keys, menus; implements the ports and plugs the parts together | rules of an area, drawing of a page |
-| 4 Screens | `orbiterm-ui-*`, `orbiterm-map`, `orbiterm-mascot` | one area's pages: they show state and pass on what the user does | HTTP, SQL, file formats, business rules, another screen's inside |
-| 3 Kit | `orbiterm-ui`, `orbiterm-gpu`, `orbiterm-flame` | colours, sizes, controls, sheets, menus, charts, 3D, card flames (`orbiterm-flame` sits on `orbiterm-gpu`); `Hub` and `Online`, which hand the logic's state to the screens | anything only one screen needs |
+| 4 Screens | `orbiterm-ui-*`, `orbiterm-map`, `orbiterm-mascot` | one area's pages: they show state and pass on what the user does | HTTP, SQL, file formats, business rules, another screen's inside (only `orbiterm-ui-profile` uses others: the pieces of messages, moments, community and settings it shows on its pages) |
+| 3 Kit | `orbiterm-ui`, `orbiterm-gpu`, `orbiterm-flame` | colours, sizes, controls, sheets, menus, charts, a person's plate and face, tagged texts, what a screen reader hears, 3D, card flames (`orbiterm-flame` sits on `orbiterm-gpu`); `Hub` and `Online`, which hand the logic's state to the screens | anything only one screen needs |
 | 2 Logic | `orbiterm-engine`, `orbiterm-usage`, `orbiterm-model`, `orbiterm-cloud`, `orbiterm-git`, `orbiterm-env`, `orbiterm-notes`; `orbiterm-term` (with its terminal view) | the rules, the services, storage, the server's API, the session host | GPUI (only `orbiterm-term`'s view has it), texts written in the code |
-| 1 Base | `orbiterm-base`, `ghostty-sys` | paths, settings, texts, themes, processes | anything about chats, accounts, notes |
+| 1 Base | `orbiterm-base`, `ghostty-sys` | paths, settings, texts, themes, processes, the shell and its quoting, masking of keys, streamer names | anything about chats, accounts, notes |
 
+- **Neighbours in layer 2:** the engine uses usage, the model uses engine and usage, git uses the model. Cloud, env, notes, term and
+  usage use the base alone.
 - **Ports:** a lower layer that needs something from above declares a small trait (`pub trait Host`) and the app implements it:
   `orbiterm_engine::Host`, `orbiterm_cloud::Host`, `orbiterm_ui_notes::host::Host`. Never a call upwards, a callback in a
   global, or a new dependency to get around it.
 - **Services:** an area's work is behind one type or a few functions of its logic crate (`Cloud`, `Library`, `Engine`,
   `SidebarModel`). A screen calls those. It doesn't know which file or address is behind them.
+- **HTTP** is in `orbiterm-cloud` only, and in `orbiterm-usage` for an AI's own usage. A `ureq` in another `Cargo.toml` is a mistake.
 - **State has one owner.** The engine's is in `Hub`, the server's in `Online`, an area's in its store. Screens read it and
   subscribe to its events; they keep no copy that can go stale.
 - **Where does my change go?** A rule or a calculation: logic. A call to the server: `orbiterm-cloud`. A look two screens

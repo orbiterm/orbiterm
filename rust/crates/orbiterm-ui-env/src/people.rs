@@ -12,7 +12,7 @@ use orbiterm_env::kit::{self as ek, Role as Part};
 use orbiterm_env::people::{AddCard, AddStage, Ask, Danger, PeopleModel, Who};
 use orbiterm_env::streamer;
 use orbiterm_env::types::OnlyMeFile;
-use orbiterm_ui::menu::Item;
+use orbiterm_ui::menu::{ButtonPlace, Item, Place};
 use orbiterm_ui::{c, ca, mono, one_line, shape, tip};
 use std::sync::Arc;
 
@@ -99,7 +99,7 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
     };
     let menu = |m: &Model, w: &Who| {
         let (m, w) = (m.clone(), w.clone());
-        move |page: &mut HubPage, at: Point<Pixels>, window: &mut Window, cx: &mut Context<HubPage>| page.popup(actions(&m, &w), at, window, cx)
+        move |page: &mut HubPage, at: Place, window: &mut Window, cx: &mut Context<HubPage>| page.popup(actions(&m, &w), at, window, cx)
     };
     let (dots, right) = (menu(m, w), menu(m, w));
     let retry = w.person.id.clone();
@@ -114,7 +114,7 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
         .pl(r(1.0))
         .pr(r(0.875))
         .when(busy.is_some(), |d| d.opacity(0.62))
-        .when(open, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |page, ev: &MouseDownEvent, window, cx| right(page, ev.position, window, cx))))
+        .when(open, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |page, ev: &MouseDownEvent, window, cx| right(page, ev.position.into(), window, cx))))
         .child(face)
         .child(
             div()
@@ -151,10 +151,13 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
         .map(|d| match busy {
             Some(words) => d.child(div().flex().flex_none().items_center().gap(r(0.5)).text_size(r(0.75)).text_color(c("txt2")).child(kit::spinner(("person-spin", i), 0.875, c("txt2"), cx)).child(words)),
             None if waits && w.can_remove => d.child(btn(("person-back", i), t("env.share.manage.takeBack"), Kind::Ghost, Size::Sm).icon(icons::UNDO).click(on(m, move |m| m.set_ask(Some(Ask::Cancel(cancel.clone())))))),
-            None if open => d.child(
-                round(("person-more", i), icons::DOTS, tp("env.kit.actions", &[("name", &w.person.name)]), Size::Sm)
-                    .click(cx.listener(move |page, ev: &ClickEvent, window, cx| dots(page, ev.position(), window, cx))),
-            ),
+            None if open => {
+                let place = ButtonPlace::default();
+                let more = place.clone();
+                let button = round(("person-more", i), icons::DOTS, tp("env.kit.actions", &[("name", &w.person.name)]), Size::Sm)
+                    .click(cx.listener(move |page, _, window, cx| dots(page, more.right_below(px(6.0)), window, cx)));
+                d.child(div().relative().flex_none().child(place.mark()).child(button))
+            }
             None => d,
         });
     let question = w.confirm.as_ref().map(|q| {
@@ -236,7 +239,9 @@ fn add_card(m: &Model, a: &AddCard, page: &HubPage, cx: &mut Context<HubPage>) -
 fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> AnyElement {
     let keep = (!f.others.is_empty()).then(|| {
         let (m, file) = (m.clone(), f.clone());
-        btn(("only-keep", i), t("env.people.onlyMe.keep"), Kind::Second, Size::Xs).icon(icons::PLUS).click(cx.listener(move |page, ev: &ClickEvent, window, cx| {
+        let place = ButtonPlace::default();
+        let under = place.clone();
+        let button = btn(("only-keep", i), t("env.people.onlyMe.keep"), Kind::Second, Size::Xs).icon(icons::PLUS).click(cx.listener(move |page, ev: &ClickEvent, window, cx| {
             let items = file
                 .others
                 .iter()
@@ -245,8 +250,10 @@ fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> An
                     Item::new(streamer::alias_name(&n), move |_, _| m.set_only_me(&path, &n, true))
                 })
                 .collect();
-            page.popup(items, ev.position(), window, cx);
-        }))
+            // The Mac's comes at the pointer.
+            page.popup(items, if cfg!(target_os = "macos") { ev.position().into() } else { under.right_below(px(6.0)) }, window, cx);
+        }));
+        div().relative().flex_none().child(place.mark()).child(button)
     });
     let names = f.mine.iter().enumerate().map(|(j, n)| {
         let (m, path, name) = (m.clone(), f.path.clone(), n.clone());

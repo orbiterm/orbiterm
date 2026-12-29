@@ -1,7 +1,7 @@
 //! Reads the authenticated account's current Codex limits from `codex app-server`.
 //! Rollout files remain useful for per-chat tokens, but they are not the source of truth for account limits.
 
-use crate::support::{find_program, hidden};
+use orbiterm_base::program::{self, no_window};
 use orbiterm_base::paths;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -25,7 +25,7 @@ pub fn read() -> Option<Value> {
         c
     };
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    hidden(&mut cmd);
+    no_window(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
@@ -106,12 +106,12 @@ fn normalize(result: &Value) -> Option<Value> {
 /// The `codex` program: the usual places, then the PATH's.
 pub fn executable() -> Option<PathBuf> {
     let home = paths::home();
-    let usual = [
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        home.join(".npm-global").join("bin"),
-        home.join(".local").join("bin"),
-    ];
-    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd"] } else { &["codex"] };
-    find_program(names, if cfg!(windows) { &[] } else { &usual })
+    let mut usual = vec![home.join(".npm-global").join("bin"), home.join(".local").join("bin")];
+    if cfg!(windows) {
+        // Where npm puts it: the app may have started before the install, with a PATH that doesn't have it yet.
+        usual.extend(std::env::var_os("APPDATA").map(|app| PathBuf::from(app).join("npm")));
+    } else {
+        usual.splice(..0, ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    program::find(&["codex"], &usual)
 }

@@ -52,10 +52,6 @@ impl Element for Picture {
         window: &mut Window,
         _: &mut App,
     ) {
-        let scale = window.scale_factor();
-        let w = (f32::from(bounds.size.width) * scale).round().max(1.0) as u32;
-        let h = (f32::from(bounds.size.height) * scale).round().max(1.0) as u32;
-        self.screen.set_wanted_size(w, h);
         let Some(native) = self.screen.acquire_for_paint() else { return };
         #[cfg(target_os = "macos")]
         window.paint_surface(bounds, native.0.clone());

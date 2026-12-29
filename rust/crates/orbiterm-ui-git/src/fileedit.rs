@@ -8,7 +8,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_git::editor::{CloseAnswer, Editor, Event, Next, Place};
 use orbiterm_git::files as disk;
-use orbiterm_ui::ask::{self, Kind};
+use orbiterm_ui::ask::{self, Kind, Look};
 use orbiterm_ui::layer;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -303,7 +303,7 @@ impl Files {
                 let dir = dir.strip_prefix(&*home).map_or(dir.to_string(), |rest| format!("~{rest}"));
                 let (title, text) = (tp("chat.file.save.title", &[("name", name)]), tp("chat.file.save.text", &[("from", &from), ("folder", &dir)]));
                 let this = cx.weak_entity();
-                ask::ask(title, text, vec![(t("common.cancel"), Kind::Plain), (t("editor.save"), Kind::Main)], window, cx, move |answer, _, cx| {
+                ask::system(Look::Plain).ask(title, text, vec![(t("common.cancel"), Kind::Plain), (t("editor.save"), Kind::Main)], window, cx, move |answer, _, cx| {
                     let _ = this.update(cx, |this, cx| {
                         let next = this.editor.confirmed(id, answer == Some(1));
                         this.run(next, win, cx);
@@ -315,7 +315,7 @@ impl Files {
                 let this = cx.weak_entity();
                 // Enter takes the first that isn't plain: Save.
                 let buttons = vec![(t("common.cancel"), Kind::Plain), (t("editor.dontSave"), Kind::Plain), (t("editor.save"), Kind::Main)];
-                ask::ask(tp("editor.saveAsk.title", &[("name", &name)]), t("editor.saveAsk.detail"), buttons, window, cx, move |answer, _, cx| {
+                ask::system(Look::Warning).sheet().ask(tp("editor.saveAsk.title", &[("name", &name)]), t("editor.saveAsk.detail"), buttons, window, cx, move |answer, _, cx| {
                     let answer = match answer {
                         Some(1) => CloseAnswer::DontSave,
                         Some(2) => CloseAnswer::Save,

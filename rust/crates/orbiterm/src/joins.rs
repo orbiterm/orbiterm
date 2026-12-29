@@ -61,7 +61,11 @@ impl settings::Host for ForSettings {
     fn sign_in(&self, account: &str, _: &mut Window, cx: &mut App) {
         let dir = ClaudeAccounts::account(Some(account)).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: orbiterm_base::paths::home().to_path_buf(), command: Some(["claude", "auth", "login"].map(str::to_owned).to_vec()), account_dir: dir };
-        cx.defer(|cx| _ = desk::start(launch, cx));
+        cx.defer(|cx| {
+            if let Some(session) = desk::start(launch, cx) {
+                desk::call(&session, orbiterm_base::t("dialog.signInClaude"), cx);
+            }
+        });
     }
 
     fn chats_running(&self, account: &str, cx: &App) -> usize {
@@ -181,7 +185,6 @@ pub fn feedback(window: &mut Window, cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     orbiterm_ui_settings::init(cx);
-    orbiterm_ui_community::init(cx);
     orbiterm_ui_profile::init(cx);
     orbiterm_ui_git::init(cx);
     if notes::init(cx).is_some()
@@ -279,10 +282,17 @@ pub fn online(window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     cx.subscribe(&messages, move |messages, event: &MessagesEvent, cx| match event {
         MessagesEvent::Friends => sound::set_quiet(messages.read(cx).dnd()),
+        MessagesEvent::NudgeCard => crate::nudge::outside(cx),
         MessagesEvent::Profile(id) => {
             let id = id.clone();
             cx.defer(move |cx| {
                 let _ = handle.update(cx, |_, window, cx| orbiterm_ui_profile::open_profile(&id, window, cx));
+            });
+        }
+        MessagesEvent::ProfileFrom(id, from) => {
+            let (id, from) = (id.clone(), from.to_string());
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, window, cx| orbiterm_ui_profile::open_profile_from(&id, &from, window, cx));
             });
         }
         _ => {}

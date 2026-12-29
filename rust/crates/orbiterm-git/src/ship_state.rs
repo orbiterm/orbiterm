@@ -7,8 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use async_channel::{Receiver, Sender};
-use orbiterm_base::{now_ms, prefs, t, tp};
-use orbiterm_model::streamer;
+use orbiterm_base::{now_ms, prefs, streamer, t, tp};
 use parking_lot::Mutex;
 use serde::Serialize;
 use serde_json::{json, Value};

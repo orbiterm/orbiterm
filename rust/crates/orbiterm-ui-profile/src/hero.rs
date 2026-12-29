@@ -4,6 +4,7 @@
 
 use crate::common::{self, b, int, opt, rich, round_button, s, sans, u};
 use crate::edit;
+use crate::glow::{self, Far};
 use crate::privacy::{self, Part};
 use crate::profile::{Person, ProfilePage};
 use crate::stats;
@@ -15,8 +16,7 @@ use orbiterm_cloud::xp;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, hair, icon, mono, tip};
-use orbiterm_ui_messages::data::presence_label;
-use orbiterm_ui_messages::parts;
+use orbiterm_ui::person::{self, admin_mark, presence_label};
 use orbiterm_ui_moments::attack::{Button, Why, mmss};
 use orbiterm_ui_moments::{Moments, World};
 use serde_json::Value;
@@ -155,7 +155,7 @@ impl ProfilePage {
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
-            .child(common::corner_glow(who.rc, 0.16, 0.9, 1.6, 0.62))
+            .child(glow::spot(who.rc.opacity(0.16), (0.0, 0.0), Far::Parts(0.9, 1.6), 0.62))
             .children(fire);
         let side = match room { Room::Wide => 112.0, Room::Banner => 128.0, Room::Small => 96.0 };
         let hit = orbiterm_ui_moments::strike(&self.id, (24.0, 24.0, side), cx);
@@ -214,7 +214,7 @@ impl ProfilePage {
         let ring = |color: Hsla, spread: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
         let letter = div().absolute().inset_0().flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(match size { s if s > 120.0 => 56.0, s if s > 100.0 => 50.0, _ => 44.0 })).child(who.name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string()));
         let dot = who.presence.as_ref().map(|p| {
-            div().id("pp-dot").absolute().right(u(-9.1)).bottom(u(-9.1)).p(u(4.0)).rounded_full().bg(c("panel")).tooltip(tip(presence_label(p, who.afk))).child(parts::dot(p, 15.0, c("panel")))
+            div().id("pp-dot").absolute().right(u(-9.1)).bottom(u(-9.1)).p(u(4.0)).rounded_full().bg(c("panel")).tooltip(tip(presence_label(p, who.afk))).child(person::dot(p, 15.0, c("panel")))
         });
         let mut pic = div()
             .id("pp-pic")
@@ -252,9 +252,9 @@ impl ProfilePage {
             .min_w_0()
             .child(div().id("pp-name").min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(size)).line_height(u(high)).when(who.name.chars().count() > 14, |d| d.tooltip(tip(who.name.clone()))).child(who.name.clone()))
             .child(div().relative().top(u(-3.0)).flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(15.0)).line_height(u(20.0)).child(common::tag(who.tag)));
-        let staff = who.admin.then(|| div().flex().items_center().gap(u(8.0)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(parts::admin_mark()).child(t("social.team")));
+        let staff = who.admin.then(|| div().flex().items_center().gap(u(8.0)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(admin_mark(person::Mark::Large).mr(u(2.0))).child(t("social.team")));
         let nick = who.nick.as_ref().map(|n| div().mt(u(2.0)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).child(rich(&tp("profile.nick.callThem", &[("nick", n)]), FontWeight::SEMIBOLD)));
-        let rank = stats::dots(vec![orbiterm_ui::shape::spaced(&xp::rank(who.level).name().to_uppercase(), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
+        let rank = stats::dots(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
         let bar = div()
             .id("pp-xp")
             .role(Role::ProgressIndicator)
@@ -423,7 +423,7 @@ impl ProfilePage {
         } else {
             day("friendsSince").map(|d| tp("profile.friendsSince", &[("date", &d)]))
         };
-        let line = div().flex().flex_wrap().gap_x(u(8.0)).child(div().flex().items_center().gap(u(6.0)).text_color(c("txt2")).when(!who.me, |d| d.child(parts::dot(presence, 8.0, c("panel")))).child(presence_label(presence, who.afk))).children(joined);
+        let line = div().flex().flex_wrap().gap_x(u(8.0)).child(div().flex().items_center().gap(u(6.0)).text_color(c("txt2")).when(!who.me, |d| d.child(person::dot(presence, 8.0, c("panel")))).child(presence_label(presence, who.afk))).children(joined);
         Some(div().flex().flex_col().gap(u(4.0)).text_color(c("txt3")).child(line).children(second.map(|s| div().text_color(c("accent-soft")).child(s))))
     }
 

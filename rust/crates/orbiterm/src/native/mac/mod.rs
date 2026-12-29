@@ -208,11 +208,18 @@ pub fn number(window: &Window) -> Option<isize> {
     unsafe { Some(msg_send![ns_window(window)?, windowNumber]) }
 }
 
-/// The number of the window seen at a place of the screen, ours or another app's, as if this one weren't there: a pinned
-/// one lies over it, not under.
-pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
+/// The number of the window seen at a place of the screen, ours or another app's. One of ours the pointer goes through doesn't
+/// count, nor does this one with `through`: a pinned one lies over it, not under.
+pub fn seen(window: &Window, at: Point<Pixels>, through: bool) -> Option<isize> {
     let (own, at) = (number(window)?, Pair(f64::from(at.x), high()? - f64::from(at.y)));
-    let seen = |under: isize| -> isize { unsafe { msg_send![class!(NSWindow), windowNumberAtPoint: at, belowWindowWithWindowNumber: under] } };
-    let first = seen(0);
-    Some(if first == own { seen(own) } else { first }).filter(|n| *n > 0)
+    let below = |n: isize| -> isize { unsafe { msg_send![class!(NSWindow), windowNumberAtPoint: at, belowWindowWithWindowNumber: n] } };
+    let passes = |n: isize| unsafe {
+        let w: *mut AnyObject = msg_send![app(), windowWithWindowNumber: n];
+        !w.is_null() && msg_send![w, ignoresMouseEvents]
+    };
+    let mut first = below(0);
+    while first > 0 && (through && first == own || passes(first)) {
+        first = below(first);
+    }
+    Some(first).filter(|n| *n > 0)
 }

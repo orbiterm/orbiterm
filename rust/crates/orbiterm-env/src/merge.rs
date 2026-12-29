@@ -159,13 +159,6 @@ pub fn effective_one(lines: &[Line], name: &str, synced: Option<&str>, memo: &Me
     Some(EffItem { value: files::canonical(&lines[pick]), enabled: false, index: pick, ambiguous })
 }
 
-/// A share id as the API writes it: nothing else may go into a path.
-pub fn is_uuid(s: &str) -> bool {
-    let b = s.as_bytes();
-    s.len() == 36
-        && b.iter().enumerate().all(|(i, &c)| if [8, 13, 18, 23].contains(&i) { c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(&c) })
-}
-
 /// Seconds since 1970 of an API time (ISO 8601, with or without fractions of a second).
 pub fn iso_secs(s: &str) -> Option<f64> {
     chrono::DateTime::parse_from_rfc3339(s).ok().map(|d| d.timestamp_millis() as f64 / 1000.0)

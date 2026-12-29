@@ -4,7 +4,7 @@
 use crate::common::{self, b, int, list, n, s, sans, u};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{t, tp};
+use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::{c, ca, fmt, mono, tip};
 use serde_json::Value;
@@ -55,12 +55,6 @@ fn add_days(day: &str, k: i64) -> String {
 
 fn short(day: &str) -> String {
     day_ms(day).map(fmt::day).unwrap_or_default()
-}
-
-fn dow(i: usize) -> &'static str {
-    const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
-    if common::lang() == "tr" { TR[i] } else { EN[i] }
 }
 
 /// "Fri 5 Nov"
@@ -391,10 +385,10 @@ fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
     let weekdays: Vec<i64> = list(data, "weekdays").iter().take(7).map(|v| v.as_f64().unwrap_or(0.0) as i64).collect();
     let most = weekdays.iter().copied().max().unwrap_or(0);
     if let Some(top) = weekdays.iter().position(|v| *v == most).filter(|_| most > 0) {
-        part(tp("profile.stats.busiest", &[("day", dow(top))]));
+        part(tp("profile.stats.busiest", &[("day", dates::weekday(top))]));
         let joined = s(data, "joined");
         let span = if !joined.is_empty() && joined > add_days(&s(&data["days"], "end"), -56) { if is_self { "profile.stats.sinceYouJoined" } else { "profile.stats.sinceTheyJoined" } } else { "profile.stats.last8Weeks" };
-        let said = tp("profile.stats.busiestTip", &[("dur", &dur(most)), ("day", dow(top)), ("span", &t(span))]);
+        let said = tp("profile.stats.busiestTip", &[("dur", &dur(most)), ("day", dates::weekday(top)), ("span", &t(span))]);
         if let Some(last) = parts.pop() {
             parts.push(last.tooltip(tip(said)));
         }

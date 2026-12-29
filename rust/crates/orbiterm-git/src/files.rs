@@ -1,16 +1,13 @@
 //! The file side of Source Control's editor (FileEditor.swift, windows/src/files.js): which files the editor may read and
-//! write, their text (UTF-8, BOM kept aside), time stamps, writes in place, pictures for Markdown, and what a path a
-//! terminal printed names.
+//! write, their text (UTF-8, BOM kept aside), time stamps, writes in place and pictures for Markdown.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 use std::time::UNIX_EPOCH;
 
 use base64::Engine as _;
 use orbiterm_base::{t, tp};
-use regex::Regex;
 use serde::Serialize;
 
 use crate::fsx;
@@ -218,155 +215,6 @@ pub fn linkable(p: &str, from: &str, home: &str) -> bool {
 pub fn inside(p: &str, roots: &[String]) -> bool {
     let Some(target) = real(p) else { return false };
     roots.iter().any(|r| !r.is_empty() && !is_unc(r) && real(r).is_some_and(|d| under(&target, &d)))
-}
-
-// ---------- a path clicked in a terminal ----------
-
-/// A file a piece of terminal text names, with the line and column it names with it.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Target {
-    pub path: String,
-    pub line: Option<u32>,
-    pub column: Option<u32>,
-}
-
-/// The file `text` names (from the terminal's folder when relative), also as "file.js:12" or "file.js:12:4".
-pub fn existing_file(text: &str, cwd: &str, home: &str) -> Option<Target> {
-    static NUMBERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":(\d+)(?::(\d+))?$").expect("a fixed pattern"));
-    let mut p = text.to_string();
-    if p == "~" || p.starts_with("~/") || (cfg!(windows) && p.starts_with("~\\")) {
-        p = format!("{home}{}", &p[1..]);
-    } else if cfg!(windows) && matches!(p.as_bytes(), [b'/', d, b'/', ..] if d.is_ascii_alphabetic()) {
-        // Git Bash's way of writing C:\...: /c/...
-        p = format!("{}:{}", &p[1..2], &p[2..]);
-    }
-    if is_unc(&p) {
-        return None;
-    }
-    if !Path::new(&p).is_absolute() {
-        if cwd.is_empty() {
-            return None;
-        }
-        p = Path::new(cwd).join(&p).to_string_lossy().into_owned();
-        if is_unc(&p) {
-            return None;
-        }
-    }
-    let mut p = tidy(&p);
-    let (mut line, mut column) = (None, None);
-    if let Some(m) = NUMBERS.captures(&p).filter(|_| !Path::new(&p).exists()) {
-        // Lines and columns count from 1.
-        let number = |i| m.get(i).and_then(|x| x.as_str().parse::<u32>().ok()).filter(|n| *n > 0);
-        (line, column) = (number(1), number(2));
-        let at = m.get(0).map_or(p.len(), |x| x.start());
-        p.truncate(at);
-    }
-    (!p.is_empty() && Path::new(&p).exists()).then_some(Target { path: p, line, column })
-}
-
-/// ...or followed by a sentence's full stop or a closing bracket (the link takes those in).
-pub fn file_target(text: &str, cwd: &str, home: &str) -> Option<Target> {
-    let trimmed = text.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"', '`']);
-    existing_file(text, cwd, home).or_else(|| if trimmed == text || trimmed.is_empty() { None } else { existing_file(trimmed, cwd, home) })
-}
-
-/// What a piece of a terminal's text and the lines around it name. Claude wraps its own text, so a long path can sit on two
-/// or three lines the terminal doesn't know belong together: a piece that isn't a file is joined with the path text ending
-/// the line above or starting the line below, and the longest that's a file wins.
-pub fn whole_path(piece: &str, start: usize, rows: &[String], at: usize, cwd: &str, home: &str) -> Option<Target> {
-    let row = rows.get(at)?;
-    let chars: Vec<char> = row.chars().collect();
-    let n = piece.chars().count();
-    if chars.get(start..start.saturating_add(n)).map(|c| c.iter().collect::<String>()).as_deref() != Some(piece) {
-        return None;
-    }
-    let tail = |s: &str| s.rsplit(char::is_whitespace).next().unwrap_or("").to_string();
-    let head = |s: &str| s.trim_start().split(char::is_whitespace).next().unwrap_or("").to_string();
-    let alone = |s: &str| !s.is_empty() && !s.trim().contains(' ');
-    let mut above = vec![String::new()];
-    let mut below = vec![String::new()];
-    if chars[..start].iter().collect::<String>().trim().is_empty() && at > 0 {
-        above.push(tail(&rows[at - 1]));
-        if alone(&rows[at - 1]) && at > 1 {
-            above.push(format!("{}{}", tail(&rows[at - 2]), head(&rows[at - 1])));
-        }
-    }
-    if chars[(start + n).min(chars.len())..].iter().collect::<String>().trim().is_empty() && at + 1 < rows.len() {
-        below.push(head(&rows[at + 1]));
-        if alone(&rows[at + 1]) && at + 2 < rows.len() {
-            below.push(format!("{}{}", head(&rows[at + 1]), head(&rows[at + 2])));
-        }
-    }
-    let mut best: Option<Target> = None;
-    for a in &above {
-        for b in &below {
-            if a.is_empty() && b.is_empty() {
-                continue;
-            }
-            if let Some(t) = file_target(&format!("{a}{piece}{b}"), cwd, home)
-                && t.path.len() > best.as_ref().map_or(0, |x| x.path.len())
-            {
-                best = Some(t);
-            }
-        }
-    }
-    best
-}
-
-/// A piece of a terminal's text, where it starts in its line (in characters), and the lines around it.
-#[derive(Debug, Clone)]
-pub struct LinkQuery {
-    pub text: String,
-    pub start: Option<usize>,
-    pub rows: Vec<String>,
-    pub at: Option<usize>,
-}
-
-/// What a piece of a terminal's text names, or None.
-pub fn link_target(q: &LinkQuery, cwd: &str, home: &str) -> Option<Target> {
-    if q.text.is_empty() || q.text.chars().count() > 1024 {
-        return None;
-    }
-    let rows: Vec<String> = q.rows.iter().take(5).map(|r| r.chars().take(2000).collect()).collect();
-    file_target(&q.text, cwd, home).or_else(|| match (q.at, q.start) {
-        (Some(at), Some(start)) => whole_path(&q.text, start, &rows, at, cwd, home),
-        _ => None,
-    })
-}
-
-/// A file:// link a program printed (OSC 8) as the local file it names, if there is one; never a share's.
-pub fn file_from_url(url: &str) -> Option<String> {
-    let rest = url.get(..7).filter(|s| s.eq_ignore_ascii_case("file://")).map(|_| &url[7..])?;
-    let rest = rest.split(['?', '#']).next().unwrap_or("");
-    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
-        return None;
-    }
-    let mut p = percent_decode(path);
-    if cfg!(windows) {
-        // /C:/x: anything without a drive is a share or no file at all.
-        p = p.strip_prefix('/').filter(|r| matches!(r.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic()))?.to_string();
-    }
-    (!p.is_empty() && Path::new(&p).exists()).then(|| tidy(&p))
-}
-
-pub fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if let [b'%', h, l, ..] = b[i..]
-            && let (Some(h), Some(l)) = (hex(h), hex(l))
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-        } else {
-            out.push(b[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------- which files the page may read and write ----------

@@ -1,6 +1,7 @@
 //! What every screen is drawn with: the theme's colours by the names the pages use, sizes in em of the app's text, the
 //! icons, the buttons and the menus.
 
+pub mod announce;
 pub mod ask;
 pub mod backdrop;
 pub mod caption;
@@ -9,6 +10,7 @@ pub mod chrome;
 pub mod code;
 pub mod controls;
 pub mod display;
+pub mod ease;
 pub mod edge;
 pub mod fmt;
 pub mod glow;
@@ -17,16 +19,22 @@ pub mod hub;
 pub mod icons;
 pub mod layer;
 pub mod menu;
+pub mod moderation;
 pub mod modes;
 pub mod motion;
+pub mod notice;
 pub mod online;
 pub mod pages;
 pub mod party;
+pub mod person;
 pub mod pictures;
 pub mod scope;
 pub mod screen;
 pub mod shape;
 pub mod sound;
+mod system;
+pub mod tagged;
+pub mod textmenu;
 
 use gpui::prelude::*;
 use gpui::*;
@@ -37,6 +45,9 @@ use orbiterm_base::themes;
 pub fn init(cx: &mut App) {
     ask::init(cx);
     layer::init(cx);
+    textmenu::init(cx);
+    #[cfg(windows)]
+    system::dark_menus();
     cx.background_executor().spawn(async { pictures::clean() }).detach();
 }
 
@@ -51,12 +62,30 @@ pub fn ca(token: &str, alpha: f32) -> Hsla {
     c(token).opacity(alpha)
 }
 
+/// A colour under css's `filter: brightness(k)`: channel by channel.
+pub fn lit(color: Hsla, k: f32) -> Hsla {
+    let c = Rgba::from(color);
+    Rgba { r: (c.r * k).min(1.0), g: (c.g * k).min(1.0), b: (c.b * k).min(1.0), a: c.a }.into()
+}
+
+/// One colour on its way to another.
+pub fn mix(a: Hsla, b: Hsla, k: f32) -> Hsla {
+    let (a, b) = (Rgba::from(a), Rgba::from(b));
+    let m = |a: f32, b: f32| a + (b - a) * k;
+    Rgba { r: m(a.r, b.r), g: m(a.g, b.g), b: m(a.b, b.b), a: m(a.a, b.a) }.into()
+}
+
 /// The app's text size in points, before the user's text-size setting.
 pub const TEXT: f32 = 12.5;
 
 /// Sizes follow the text: 1 em is the app's text size.
 pub fn em(n: f32) -> Rems {
     rems(n)
+}
+
+/// A size given in points of a page whose text is `TEXT`.
+pub fn pt(points: f32) -> Rems {
+    em(points / TEXT)
 }
 
 /// The font of names, numbers and code. "SF Mono" only where the user installed it.
@@ -84,6 +113,11 @@ pub fn icon(svg_text: &'static str, size: f32, color: Hsla) -> Svg {
 
 /// A square button with only an icon. `label` is its tooltip and its name for VoiceOver.
 pub fn icon_button(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
+    icon_button_in(id, svg_text, label, c("txt3"))
+}
+
+/// `icon_button` with its own colour for the picture (a folder's "+" is in the accent).
+pub fn icon_button_in(id: impl Into<ElementId>, svg_text: &'static str, label: String, tint: Hsla) -> Stateful<Div> {
     let label = SharedString::from(label);
     div()
         .id(id)
@@ -94,15 +128,15 @@ pub fn icon_button(id: impl Into<ElementId>, svg_text: &'static str, label: Stri
         .size(em(2.0))
         .rounded(em(0.3))
         .map(|d| d.cursor(shape::pointer()))
-        .text_color(c("txt3"))
+        .text_color(tint)
         .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
         .aria_label(label.clone())
         .tooltip(tip(label))
-        .child(icon(svg_text, 1.1, c("txt3")))
+        .child(icon(svg_text, 1.1, tint))
 }
 
-/// The same for the one thing to do here: filled with the accent.
-pub fn icon_main(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
+/// An icon button that is switched on: amber, and it stays amber under the pointer (a favourite's star).
+pub fn icon_button_on(id: impl Into<ElementId>, svg_text: &'static str, label: String) -> Stateful<Div> {
     let label = SharedString::from(label);
     div()
         .id(id)
@@ -113,11 +147,10 @@ pub fn icon_main(id: impl Into<ElementId>, svg_text: &'static str, label: String
         .size(em(2.0))
         .rounded(em(0.3))
         .map(|d| d.cursor(shape::pointer()))
-        .bg(c("accent"))
-        .hover(|s| s.bg(c("accent-soft")))
+        .hover(|s| s.bg(ca("accent", 0.16)))
         .aria_label(label.clone())
         .tooltip(tip(label))
-        .child(icon(svg_text, 1.1, c("ink")))
+        .child(icon(svg_text, 1.1, c("amber")))
 }
 
 /// The one-line note under the pointer.

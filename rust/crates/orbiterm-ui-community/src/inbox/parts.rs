@@ -9,11 +9,11 @@ use orbiterm_ui::{c, ca, em, icon, icons, mono, pictures};
 use std::time::Duration;
 
 /// The developer's avatar: the app's logo in a dark round tile (`.nf-ic-dev`). `img` is the logo's side in em.
-pub fn dev_avatar(size: f32, img_side: f32, cx: &mut App) -> Div {
+pub fn dev_avatar(size: f32, img_side: f32) -> Div {
     tile(size, size / 2.0, rgb(0x3a1d08).into(), rgb(0x140a03).into())
         .border_1()
         .border_color(ca("accent", 0.45))
-        .children(crate::chrome::logo(cx).map(|l| img(l).size(em(img_side)).flex_none()))
+        .children(orbiterm_ui::pictures::logo().map(|l| img(l).size(em(img_side)).flex_none()))
 }
 
 /// A tile with a gradient of one colour: the avatars, the level, the version.
@@ -197,7 +197,7 @@ pub fn hero(id: &str, k: Hsla, what: impl IntoElement) -> Div {
                 .top_0()
                 .bottom_0()
                 .w(relative(0.3))
-                .bg(linear_gradient(100.0, linear_color_stop(transparent_black(), 0.0), linear_color_stop(hsla(0.12, 1.0, 0.96, 0.14), 1.0)))
+                .bg(linear_gradient(105.0, linear_color_stop(transparent_black(), 0.0), linear_color_stop(hsla(0.12, 1.0, 0.96, 0.14), 1.0)))
                 .with_animation(play("shine"), Animation::new(Duration::from_millis(900)).with_easing(ease_in_out), |d, t| d.left(relative(-0.3 + 1.6 * t)).opacity(if t < 1.0 { 1.0 } else { 0.0 })),
         )
         .child(div().absolute().inset_0().rounded(em(1.25)).border_1().border_color(k.opacity(0.45)))
@@ -216,11 +216,6 @@ pub fn orbit(offline: bool) -> Img {
     ))
     .w(em(16.0))
     .h(em(11.2))
-}
-
-/// The plate the server marks an admin with.
-pub fn admin_mark() -> Div {
-    div().flex_none().px(em(0.35)).rounded(em(0.2)).bg(ca("red", 0.18)).border_1().border_color(ca("red", 0.5)).text_color(c("red")).font_family(mono()).text_size(em(0.65)).font_weight(FontWeight::BOLD).child("root #")
 }
 
 /// A shared env's project tile, in one of its five looks (EnvKit): dashed and hollow while it isn't yours yet.

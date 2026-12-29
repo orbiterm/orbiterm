@@ -267,11 +267,6 @@ pub fn accounts_popover(window: &mut Window, cx: &mut App) -> Entity<AccountsPop
     cx.new(|cx| AccountsPopover::new(window, cx))
 }
 
-/// Opens the archived chats (or the deleted ones) as a sheet.
-pub fn open_archive(deleted: bool, window: &mut Window, cx: &mut App) {
-    archive::open(if deleted { archive::Tab::Deleted } else { archive::Tab::Archived }, window, cx);
-}
-
 /// Opens the update sheet.
 pub fn open_update(window: &mut Window, cx: &mut App) {
     update::open(window, cx);

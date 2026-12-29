@@ -3,7 +3,8 @@
 use super::Workspace;
 use crate::head;
 use crate::reader::{self, Reader};
-use orbiterm_base::tp;
+use orbiterm_base::{t, tp};
+use orbiterm_ui::announce::{Weight, announce};
 use orbiterm_ui_env::{self as env};
 use std::time::Duration;
 use gpui::prelude::*;
@@ -108,6 +109,7 @@ impl Workspace {
         if let Some(p) = self.pane_mut(id) {
             p.env = Some((editor, closed));
         }
+        announce(t("chat.env.announce"), Weight::Soon, cx);
         cx.notify();
     }
 

@@ -189,26 +189,42 @@ pub(super) fn row_decorations(row: &[vt::Cell], ops: &mut Vec<RowOp>) {
     }
 }
 
-pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
-    #[derive(PartialEq)]
-    enum ImageLayer {
-        BelowBackground,
-        BelowText,
-        AboveText,
+/// Where the grid is painted: its corner, the size of a cell, and how many pixels of the screen a point has.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub(super) origin: Point<Pixels>,
+    pub(super) cell: Size<Pixels>,
+    pub(super) scale: f32,
+}
+
+impl Place {
+    fn snap(&self, v: Pixels) -> Pixels {
+        px((f32::from(v) * self.scale).round() / self.scale)
     }
 
-    let mut g = grid.borrow_mut();
-    let cell = g.cell;
-    let metrics = cell_metrics(window);
-    let (pad_x, pad_y) = pad();
-    // Rows rarely fill the height exactly: split what's left above and below.
-    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
-    let scale = window.scale_factor();
-    let frame = g.vt.frame();
-    let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
-    let origin = point(snap(origin.x), snap(origin.y));
-    g.origin = origin;
+    /// A cell's corner.
+    pub(super) fn at(&self, x: usize, y: usize) -> Point<Pixels> {
+        self.origin + point(self.cell.width * x as f32, self.cell.height * y as f32)
+    }
+
+    /// Edges round to device pixels, so cells side by side meet without seams.
+    pub(super) fn snap_box(&self, b: Bounds<Pixels>) -> Bounds<Pixels> {
+        let (x0, x1) = (self.snap(b.origin.x), self.snap(b.origin.x + b.size.width));
+        let (y0, y1) = (self.snap(b.origin.y), self.snap(b.origin.y + b.size.height));
+        Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
+    }
+}
+
+/// Where a program's picture lies.
+#[derive(PartialEq)]
+enum ImageLayer {
+    BelowBackground,
+    BelowText,
+    AboveText,
+}
+
+/// The pictures on the screen now, uploaded once for as long as they show.
+fn grid_images(g: &mut Grid, place: Place) -> Vec<(ImageLayer, Bounds<Pixels>, Arc<RenderImage>)> {
     let held = g.vt.render_hold_deadline().is_some();
     let placements = g.vt.placements_for_paint().to_vec();
     let mut images = Vec::new();
@@ -224,8 +240,8 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
             g.images.insert(key, Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])));
         }
         if let Some(img) = g.images.get(&key) {
-            let [x, y, width, height] = p.pixel_geometry(f32::from(cell.width), f32::from(cell.height), scale);
-            let pos = origin + point(px(x), px(y));
+            let [x, y, width, height] = p.pixel_geometry(f32::from(place.cell.width), f32::from(place.cell.height), place.scale);
+            let pos = place.origin + point(px(x), px(y));
             // Placeholder runs contain no text and keep their fixed layer.
             let layer = if p.cell_pixels.is_some() || p.z >= 0 {
                 ImageLayer::AboveText
@@ -238,6 +254,33 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
         }
     }
     g.images.retain(|k, _| keep.contains(k));
+    images
+}
+
+/// Cells and columns in the frame are logical; a right-to-left row shows them reordered.
+pub(super) fn visual_row(frame: &vt::Frame, y: usize) -> Option<BidiRow> {
+    if crate::settings::get().terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
+}
+
+fn visual_column(frame: &vt::Frame, x: u16, y: u16) -> usize {
+    visual_row(frame, y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize)
+}
+
+pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, window: &mut Window, cx: &mut App) {
+    let mut g = grid.borrow_mut();
+    let cell = g.cell;
+    let metrics = cell_metrics(window);
+    let (pad_x, pad_y) = pad();
+    // Rows rarely fill the height exactly: split what's left above and below.
+    let spare = (f32::from(bounds.size.height) - 2.0 * pad_y - f32::from(cell.height) * g.vt.rows as f32).max(0.0);
+    let scale = window.scale_factor();
+    let frame = g.vt.frame();
+    let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
+    let place = Place { origin, cell, scale };
+    let origin = point(place.snap(origin.x), place.snap(origin.y));
+    let place = Place { origin, ..place };
+    g.origin = origin;
+    let images = grid_images(&mut g, place);
     let link_spans = g.link_spans.clone();
     let marked = g.marked.clone();
     drop(g);
@@ -246,13 +289,6 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     if frame.bg != vt::theme().bg || !see_through(window, cx) {
         window.paint_quad(fill(bounds, hsla(frame.bg)));
     }
-    let at = |x: usize, y: usize| origin + point(cell.width * x as f32, cell.height * y as f32);
-    // Edges round to device pixels, so cells side by side meet without seams.
-    let snap_box = |b: Bounds<Pixels>| {
-        let (x0, x1) = (snap(b.origin.x), snap(b.origin.x + b.size.width));
-        let (y0, y1) = (snap(b.origin.y), snap(b.origin.y + b.size.height));
-        Bounds::new(point(x0, y0), size(x1 - x0, y1 - y0))
-    };
     let paint_images = |layer: ImageLayer, window: &mut Window| {
         for (image_layer, b, img) in &images {
             if *image_layer == layer {
@@ -280,8 +316,8 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     for (y, row) in painted.iter().enumerate() {
         for op in row.ops.iter() {
             if let RowOp::Bg { from, to, color, selected } = op {
-                let b = Bounds::new(at(*from, y), size(cell.width * (to - from) as f32, cell.height));
-                let quad = fill(snap_box(b), *color);
+                let b = Bounds::new(place.at(*from, y), size(cell.width * (to - from) as f32, cell.height));
+                let quad = fill(place.snap_box(b), *color);
                 if *selected {
                     selection.push(quad);
                 } else {
@@ -296,11 +332,6 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
     for quad in selection {
         window.paint_quad(quad);
     }
-    // Cells and columns in the frame are logical; a right-to-left row shows them reordered.
-    let visual_row = |y: usize| {
-        if settings.terminal_rtl { frame.rows.get(y).and_then(|row| bidi_row(row)) } else { None }
-    };
-    let visual_column = |x: u16, y: u16| visual_row(y as usize).and_then(|visual| visual.map.iter().position(|&l| l == x as usize)).unwrap_or(x as usize);
     for selected in [false, true] {
         for span in frame.search_spans.iter().filter(|span| span.selected == selected) {
             let y = span.row as usize;
@@ -312,73 +343,14 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
             }
             let opacity = if selected { 0.55 } else { 0.28 };
             let highlight = crate::settings::color("accent").opacity(opacity);
-            let runs = visual_row(y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
+            let runs = visual_row(&frame, y).map(|visual| bidi_visual_runs(&visual.map, start, end - 1));
             for &(from, to) in runs.as_deref().unwrap_or(&[(start, end - 1)]) {
-                let b = Bounds::new(at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
-                window.paint_quad(fill(snap_box(b), highlight));
+                let b = Bounds::new(place.at(from, y), size(cell.width * (to + 1 - from) as f32, cell.height));
+                window.paint_quad(fill(place.snap_box(b), highlight));
             }
         }
     }
-    for (y, row) in painted.iter().enumerate() {
-        for op in row.ops.iter() {
-            match op {
-                RowOp::Bg { .. } => {}
-                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(at(*x, y), cell), *color, window),
-                RowOp::Icon { x, offset, font, glyph, size, color } => {
-                    let _ = window.paint_glyph(at(*x, y) + *offset, *font, *glyph, *size, *color);
-                }
-                RowOp::Text { x, line } => {
-                    paint_cell_text(line, at(*x, y), metrics, window, cx);
-                }
-                RowOp::Decoration { from, to, underline, strike } => {
-                    let width = cell.width * (to - from) as f32;
-                    let line = |offset: Pixels, thickness: Pixels| snap_box(Bounds::new(at(*from, y) + point(px(0.0), offset), size(width, thickness)));
-                    let (top, thick) = (metrics.underline, metrics.underline_thickness);
-                    match *underline {
-                        None => {}
-                        Some((vt::Underline::Single, color)) => window.paint_quad(fill(line(top, thick), color)),
-                        Some((vt::Underline::Double, color)) => {
-                            // A line above and a line below where the single one is, as Ghostty draws it.
-                            let top = top.min(cell.height - thick * 2.0);
-                            window.paint_quad(fill(line(top - thick, thick), color));
-                            window.paint_quad(fill(line(top + thick, thick), color));
-                        }
-                        Some((vt::Underline::Curly, color)) => {
-                            // GPUI's wave is three thicknesses tall, around its middle.
-                            let offset = (top - thick).min(cell.height - thick * 3.0);
-                            let style = UnderlineStyle { thickness: thick, color: Some(color), wavy: true };
-                            window.paint_underline(at(*from, y) + point(px(0.0), offset), width, &style);
-                        }
-                        Some((vt::Underline::Dotted, color)) => {
-                            // Dots wider than the line and about a dot apart, at least one a cell, as Ghostty draws them.
-                            let (width, radius) = (f32::from(cell.width) * scale, std::f32::consts::FRAC_1_SQRT_2 * f32::from(thick) * scale);
-                            let count = (width / (4.0 * radius)).ceil().min((width / (3.0 * radius)).floor()).min((width / (2.0 * radius + 1.0)).floor()).max(1.0);
-                            let (step, dot) = (cell.width / count, px(2.0 * radius / scale));
-                            let offset = (top + (thick - dot) / 2.0).min(cell.height - dot);
-                            for i in 0..(to - from) * count as usize {
-                                let b = Bounds::new(at(*from, y) + point(step * (i as f32 + 0.5) - dot / 2.0, offset), size(dot, dot));
-                                window.paint_quad(fill(b, color).corner_radii(dot / 2.0));
-                            }
-                        }
-                        Some((vt::Underline::Dashed, color)) => {
-                            // In every cell a dash, a gap, and the start of the next dash, as Ghostty draws it.
-                            let width = f32::from(cell.width) * scale;
-                            let dash = (width / 3.0).floor() + 1.0;
-                            for x in *from..*to {
-                                for (start, len) in [(0.0, dash.min(width)), (2.0 * dash, (width - 2.0 * dash).max(0.0))] {
-                                    let b = Bounds::new(at(x, y) + point(px(start / scale), top), size(px(len / scale), thick));
-                                    window.paint_quad(fill(snap_box(b), color));
-                                }
-                            }
-                        }
-                    }
-                    if let Some(color) = *strike {
-                        window.paint_quad(fill(line(metrics.strike, metrics.strike_thickness), color));
-                    }
-                }
-            }
-        }
-    }
+    paint_rows(&painted, place, metrics, window, cx);
     {
         let mut g = grid.borrow_mut();
         (g.painted, g.painted_with) = (painted, with);
@@ -391,10 +363,10 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
         if x0 >= x1 {
             continue;
         }
-        let runs = visual_row(y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
+        let runs = visual_row(&frame, y as usize).map(|visual| bidi_visual_runs(&visual.map, x0, x1 - 1));
         for &(from, to) in runs.as_deref().unwrap_or(&[(x0, x1 - 1)]) {
-            let line = Bounds::new(at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
-            window.paint_quad(fill(snap_box(line), color));
+            let line = Bounds::new(place.at(from, y as usize) + point(px(0.0), metrics.underline), size(cell.width * (to + 1 - from) as f32, metrics.underline_thickness));
+            window.paint_quad(fill(place.snap_box(line), color));
         }
     }
 
@@ -406,84 +378,36 @@ pub(super) fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focus
         focused && g.blinks && g.dark
     };
     if let Some(cur) = frame.cursor.filter(|_| !dark) {
-        let (x, y) = (cur.x as usize, cur.y as usize);
-        // The cursor stays on its logical cell, wherever that shows.
-        let shown = visual_row(y);
-        let (x, row) = match &shown {
-            Some(BidiRow { cells, map, .. }) => (map.iter().position(|&l| l == x).unwrap_or(x), Some(cells.as_slice())),
-            None => (x, frame.rows.get(y).map(|r| r.as_slice())),
-        };
-        let wide = row.and_then(|r| r.get(x)).is_some_and(|c| c.wide);
-        let w = cell.width * if wide { 2.0 } else { 1.0 };
-        let color = hsla(cur.color);
-        let p = at(x, y);
-        match (focused, cur.shape) {
-            (true, CursorShape::Block) => {
-                window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));
-                if let Some(c) = row.and_then(|r| r.get(x)).filter(|c| !c.text.is_empty()) {
-                    let run = TextRun {
-                        len: c.text.len(),
-                        font: cell_font(c.bold, c.italic),
-                        color: hsla(frame.bg),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let line = window.text_system().shape_line(c.text.clone().into(), px(crate::settings::font_size()), &[run], None);
-                    paint_cell_text(&line, p, metrics, window, cx);
-                }
-            }
-            (true, CursorShape::Bar) => window.paint_quad(fill(snap_box(Bounds::new(p, size(px(2.0), cell.height))), color)),
-            (true, CursorShape::Underline) => window.paint_quad(fill(
-                snap_box(Bounds::new(p + point(px(0.0), cell.height - px(2.0)), size(w, px(2.0)))),
-                color,
-            )),
-            _ => window.paint_quad(outline(snap_box(Bounds::new(p, size(w, cell.height))), color, BorderStyle::Solid)),
-        }
+        paint_cursor(cur, &frame, place, focused, metrics, window, cx);
     }
-    // What an input method is composing, at the cursor (hidden or not):
-    // underlined, on the terminal's background so the cells under it don't
-    // show through.
+    // What an input method is composing, at the cursor (hidden or not).
     if let (Some((cx_, cy_)), Some(text)) = (frame.cursor_cell, marked.filter(|t| !t.is_empty())) {
-        let p = at(visual_column(cx_, cy_), cy_ as usize);
-        let fg = hsla(vt::theme().fg);
-        let run = TextRun {
-            len: text.len(),
-            font: cell_font(false, false),
-            color: fg,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let line = window.text_system().shape_line(text.into(), px(crate::settings::font_size()), &[run], None);
-        window.paint_quad(fill(snap_box(Bounds::new(p, size(line.width, cell.height))), hsla(frame.bg)));
-        paint_cell_text(&line, p, metrics, window, cx);
-        let underline = Bounds::new(p + point(px(0.0), metrics.underline), size(line.width, metrics.underline_thickness));
-        window.paint_quad(fill(snap_box(underline), fg));
+        paint_composed(&text, place.at(visual_column(&frame, cx_, cy_), cy_ as usize), hsla(frame.bg), place, metrics, window, cx);
     }
     {
         let mut g = grid.borrow_mut();
-        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(at(visual_column(x, y), y as usize), cell));
-        // As in Herdr, hide on the alternate screen and below five columns.
-        g.thumb = None;
-        g.track = None;
-        let sb = g.vt.scrollbar();
-        let track = f32::from(cell.height) * f32::from(g.vt.rows);
-        if crate::settings::get().pane_scrollbars
-            && !g.vt.alt_screen()
-            && g.vt.cols > 4
-            && let Some((top, len)) = scrollbar_thumb(sb.total, sb.offset, sb.len, track, f32::from(cell.height))
-        {
-            let lane = scrollbar_lane(bounds, origin, cell.width * f32::from(g.vt.cols), px(track));
-            let w = px(4.0);
-            let x = lane.origin.x + lane.size.width - w - px(2.0);
-            let color = crate::settings::color("muted");
-            let rail = Bounds::new(point(x + w / 2.0 - px(0.5), origin.y), size(px(1.0), px(track)));
-            window.paint_quad(fill(snap_box(rail), color.opacity(0.35)));
-            let thumb = Bounds::new(point(x, origin.y + px(top)), size(w, px(len)));
-            window.paint_quad(fill(snap_box(thumb), color).corner_radii(w / 2.0));
-            g.thumb = Some(Bounds::new(point(lane.origin.x, thumb.origin.y), size(lane.size.width, thumb.size.height)));
-            g.track = Some(lane);
+        g.cursor_at = frame.cursor_cell.map(|(x, y)| Bounds::new(place.at(visual_column(&frame, x, y), y as usize), cell));
+        paint_scrollbar(&mut g, bounds, place, window);
+    }
+}
+
+/// The rows' text, icons and lines, over their backgrounds.
+fn paint_rows(painted: &[PaintedRow], place: Place, metrics: CellMetrics, window: &mut Window, cx: &mut App) {
+    for (y, row) in painted.iter().enumerate() {
+        for op in row.ops.iter() {
+            match op {
+                RowOp::Bg { .. } => {}
+                RowOp::Sprite { x, text, color } => crate::sprites::paint(text, Bounds::new(place.at(*x, y), place.cell), *color, window),
+                RowOp::Icon { x, offset, font, glyph, size, color } => {
+                    let _ = window.paint_glyph(place.at(*x, y) + *offset, *font, *glyph, *size, *color);
+                }
+                RowOp::Text { x, line } => {
+                    paint_cell_text(line, place.at(*x, y), metrics, window, cx);
+                }
+                RowOp::Decoration { from, to, underline, strike } => {
+                    underline::paint((*from, *to), y, *underline, *strike, place, metrics, window);
+                }
+            }
         }
     }
 }

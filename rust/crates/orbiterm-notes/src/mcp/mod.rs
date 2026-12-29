@@ -17,6 +17,7 @@ pub mod reply;
 pub mod send;
 pub mod server;
 pub mod tools;
+mod wrap;
 
 use crate::library::Library;
 use parking_lot::Mutex;
@@ -122,28 +123,14 @@ pub trait Host: Send + Sync {
     /// The log or transcript the engine matched to an AI session other than Claude.
     fn log_path(&self, session_id: &str) -> Option<String>;
     /// What a waiting Codex asks to run, by its conversation (its hook's), when the engine has no words for it.
-    fn codex_asks(&self, _conv_id: &str) -> Option<String> {
-        None
-    }
-    /// The folders the live terminals are in (for "move to project").
-    fn live_folders(&self) -> Vec<String> {
-        vec![]
-    }
-    /// A note's own window: where each is (onTop, visible), by note id.
-    fn note_windows(&self) -> HashMap<String, (bool, bool)> {
-        HashMap::new()
-    }
-    fn dashboard_visible(&self) -> bool {
-        false
-    }
+    fn codex_asks(&self, conv_id: &str) -> Option<String>;
+    /// The notes in windows of their own: (on top, visible) by note id.
+    fn note_windows(&self) -> HashMap<String, (bool, bool)>;
+    fn dashboard_visible(&self) -> bool;
     /// Opens a note's window without taking the keyboard (`keep_on_top` None keeps the last setting), or closes it.
-    fn present_note(&self, _id: &str, _keep_on_top: Option<bool>) {}
-    fn close_note(&self, _id: &str) {}
-    /// A note's live document is being written in a window of its own now (the typing pause is that window's to wait for).
-    fn note_live_in_window(&self, _id: &str) -> bool {
-        false
-    }
-    /// The name of the app's terminal session prefix check: whether a session name is one of Orbiterm's own.
+    fn present_note(&self, id: &str, keep_on_top: Option<bool>);
+    fn close_note(&self, id: &str);
+    /// Whether a terminal session's name is one of Orbiterm's own.
     fn is_own_session(&self, session: &str) -> bool;
 }
 
@@ -157,11 +144,13 @@ struct SharedInner {
     stamps: HashMap<String, Vec<Instant>>,
     sent: HashMap<String, Instant>,
     worked: HashSet<String>,
+    /// The AIs' processes at work, as last told.
+    busy: HashSet<i32>,
 }
 
 impl Shared {
     fn new() -> Self {
-        Self { inner: Mutex::new(SharedInner { mode: "off".into(), stamps: HashMap::new(), sent: HashMap::new(), worked: HashSet::new() }) }
+        Self { inner: Mutex::new(SharedInner { mode: "off".into(), stamps: HashMap::new(), sent: HashMap::new(), worked: HashSet::new(), busy: HashSet::new() }) }
     }
 
     /// The Claude access: "off", "watch" or "write".
@@ -173,13 +162,20 @@ impl Shared {
         self.inner.lock().mode = m.to_owned();
     }
 
-    /// The engine's sessions changed: a session that took a prompt of ours and worked on it since (busy) is noted.
-    pub fn note_briefs(&self, briefs: &[Brief]) {
+    /// The engine's sessions changed: a session that took a prompt of ours and worked on it since (busy) is noted, and an AI
+    /// that is done leaves the note it worked in.
+    pub fn note_briefs(&self, briefs: &[Brief], library: &Library) {
         let mut g = self.inner.lock();
         for b in briefs.iter().filter(|b| b.status == "busy") {
             if g.sent.contains_key(&b.id) {
                 g.worked.insert(b.id.clone());
             }
+        }
+        let busy: HashSet<i32> = briefs.iter().filter(|b| b.status == "busy").filter_map(|b| b.pid).collect();
+        let was = std::mem::replace(&mut g.busy, busy.clone());
+        drop(g);
+        for pid in was.difference(&busy) {
+            notes_tools::session_idle(library, *pid);
         }
     }
 
@@ -231,7 +227,6 @@ pub struct Context {
 
 /// Rotating log of 1 MB: `file`, and `file.1` the one before.
 pub(crate) fn append_log(path: &std::path::Path, mut row: serde_json::Map<String, serde_json::Value>) {
-    use std::io::Write;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
         orbiterm_base::paths::make_private(dir);
@@ -245,18 +240,8 @@ pub(crate) fn append_log(path: &std::path::Path, mut row: serde_json::Map<String
     row.insert("t".into(), ((orbiterm_base::now_ms() / 1000.0) as i64).into());
     let mut line = crate::util::sorted_compact(&serde_json::Value::Object(row));
     line.push('\n');
-    let mut opts = std::fs::OpenOptions::new();
-    opts.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    match opts.open(path) {
-        Ok(mut f) => {
-            let _ = f.write_all(line.as_bytes());
-        }
-        Err(e) => tracing::debug!("audit log not written: {e}"),
+    if let Err(e) = orbiterm_base::paths::append_private(path, line.as_bytes()) {
+        tracing::debug!("audit log not written: {e}");
     }
 }
 

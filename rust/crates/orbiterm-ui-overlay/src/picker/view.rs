@@ -1,6 +1,7 @@
 //! The picker's keys, lists and the way it draws its parts: the second half of `Picker`.
 
 use super::*;
+use orbiterm_base::paths;
 
 impl Picker {
     pub(super) fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -12,12 +13,15 @@ impl Picker {
         let cmd = m.platform || m.control;
         match ev.keystroke.key.as_str() {
             "escape" => self.cancel(false, window, cx),
-            "down" if cmd => {
-                if let Some(e) = self.sel.and_then(|v| self.entry(v)) {
-                    let p = e.path.clone();
-                    self.go(p, None, window, cx);
+            // Tab stays among the picker's own controls; the page behind has no part in it.
+            "tab" => {
+                if m.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+                if !self.root.contains_focused(window, cx) {
+                    let filter = self.filter.read(cx).focus_handle(cx);
+                    window.focus(&filter, cx);
                 }
             }
+            // As main has it: with a list, even Cmd+Down only moves the selection (its Cmd+Down "go in" is never reached).
             "down" if n > 0 => self.select(self.sel.map_or(0, |s| (s + 1).min(n - 1)), window, cx),
             "up" if cmd => self.up(window, cx),
             "up" if n > 0 => self.select(self.sel.map_or(0, |s| s.saturating_sub(1)), window, cx),
@@ -375,7 +379,7 @@ impl Picker {
             .px(px(8.0))
             .rounded(px(4.0))
             .opacity(come * if e.hidden { 0.55 } else { 1.0 })
-            .when(on, |d| d.bg(ca("accent", 0.22)).border_l_4().border_color(c("accent")))
+            .when(on, |d| d.bg(ca("accent", 0.22)).shadow(vec![BoxShadow { color: c("accent"), offset: point(px(3.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true }]))
             .hover(|d| d.bg(ca("accent", 0.08)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 if ev.click_count() >= 2 {
@@ -416,7 +420,7 @@ impl Picker {
         let account = self.account.as_ref().filter(|_| assign.is_none() && ClaudeAccounts::multiple()).and_then(|id| ClaudeAccounts::account(Some(id)));
         let key = if cfg!(windows) { "Alt+↩" } else { "⌥↩" };
 
-        let mut sel = div().flex().flex_1().min_w_0().gap(cpx(5.4)).overflow_hidden().whitespace_nowrap().text_color(c("accent-soft")).child(div().flex_none().text_color(c("dim")).child(label)).child(one_line(tail(&tild(&target), 70)));
+        let mut sel = div().flex().flex_1().min_w_0().gap(cpx(5.4)).overflow_hidden().whitespace_nowrap().text_color(c("accent-soft")).child(div().flex_none().text_color(c("dim")).child(label)).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(tild(&target)));
         if let Some(g) = git {
             sel = sel.child(if g.repo { div().flex_none().text_color(c("txt3")).child(format!("⎇ {}", g.branch)) } else { div().flex_none().text_color(c("dim")).child(t("picker.nogit")) });
         }
@@ -455,7 +459,7 @@ impl Picker {
         });
         let cancel_label = if assign.is_some() { t("common.back") } else { t("common.cancel") };
         let use_label = assign.map_or_else(|| t("picker.use"), |i| tp("picker.assign.save", &[("n", &(i + 1).to_string())]));
-        let wt = button("pk-wt", t("picker.worktree.btn"), if wt_main { Look::Main } else { Look::Plain }).h(px(24.0)).tooltip(orbiterm_ui::tip(if repo { tp("picker.worktree.title", &[("key", key)]) } else { t("picker.worktree.only") })).child(icon(crate::icons::BRANCH_SMALL, 0.0, if wt_main { c("ink") } else { c("accent-soft") }).size(px(13.0)));
+        let wt = button("pk-wt", t("picker.worktree.btn"), if wt_main { Look::Main } else { Look::Plain }).flex_row_reverse().h(px(24.0)).tooltip(orbiterm_ui::tip(if repo { tp("picker.worktree.title", &[("key", key)]) } else { t("picker.worktree.only") })).child(icon(crate::icons::BRANCH_SMALL, 0.0, if wt_main { c("ink") } else { c("accent-soft") }).size(px(13.0)));
         let wt = if repo { wt.on_click(cx.listener(|this, _, window, cx| this.open_worktree(None, window, cx))) } else { off(wt) };
         div()
             .flex()

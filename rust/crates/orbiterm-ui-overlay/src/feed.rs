@@ -1,15 +1,16 @@
-//! The engine's `CleanupHost::push(name, json)` comes from any thread; the open page takes it here.
+//! The engine's `CleanupHost::tell` comes from any thread; the open page takes it here.
 
 use crate::cleanup_page::CleanupPage;
 use gpui::{App, AsyncApp, Entity};
+use orbiterm_engine::cleanup::News;
 use parking_lot::Mutex;
 
-static OPEN: Mutex<Option<async_channel::Sender<(String, String)>>> = Mutex::new(None);
+static OPEN: Mutex<Option<async_channel::Sender<News>>> = Mutex::new(None);
 
-/// What the app's `CleanupHost::push` calls ("cleanup", "cleanupStep"; other names are ignored). Cheap when no page is open.
-pub fn push(name: &str, json: &str) {
+/// What the app's `CleanupHost::tell` calls. Cheap when no page is open.
+pub fn push(news: News) {
     if let Some(tx) = OPEN.lock().as_ref() {
-        let _ = tx.try_send((name.to_owned(), json.to_owned()));
+        let _ = tx.try_send(news);
     }
 }
 
@@ -20,11 +21,11 @@ pub(crate) fn attach(page: &Entity<CleanupPage>, cx: &mut App) {
     drop(tx);
     let page = page.downgrade();
     cx.spawn(async move |cx: &mut AsyncApp| {
-        while let Ok((name, json)) = rx.recv().await {
-            let alive = page.update(cx, |p, cx| match name.as_str() {
-                "cleanup" => p.update(&json, cx),
-                "cleanupStep" => p.step(&json, cx),
-                _ => {}
+        while let Ok(news) = rx.recv().await {
+            let alive = page.update(cx, |p, cx| match news {
+                News::List(list) => p.update(list, cx),
+                News::Step(step) => p.step(step, cx),
+                News::Done { freed, trashed } => p.done(freed, trashed, cx),
             });
             if alive.is_err() {
                 break;

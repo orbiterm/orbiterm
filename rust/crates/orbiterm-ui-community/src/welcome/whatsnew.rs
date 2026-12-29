@@ -123,7 +123,7 @@ impl Render for WhatsNewDialog {
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(tp("cloud.update.whatsNew", &[("version", &r.version)]))
-            .child(pk_title("ORBITERM", r.version.clone(), Some(c("green")), cx))
+            .child(pk_title("ORBITERM", r.version.clone(), Some(c("green"))))
             .child(
                 pk_body()
                     .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(tp("cloud.update.whatsNew", &[("version", &r.version)])))
@@ -194,13 +194,13 @@ impl Focusable for TipsDialog {
 }
 
 impl Render for TipsDialog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         pk(36.8)
             .id("tips")
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(t("cloud.tips.title"))
-            .child(pk_title(t("cloud.tips.title"), "", None, cx))
+            .child(pk_title(t("cloud.tips.title"), "", None))
             .child(
                 pk_body()
                     .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(t("cloud.tips.head")))

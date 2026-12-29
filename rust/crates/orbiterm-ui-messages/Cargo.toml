@@ -9,7 +9,6 @@ publish.workspace = true
 orbiterm-base.workspace = true
 orbiterm-cloud.workspace = true
 orbiterm-ui.workspace = true
-orbiterm-ui-community.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 serde_json.workspace = true
@@ -17,7 +16,6 @@ tracing.workspace = true
 chrono.workspace = true
 regex.workspace = true
 uuid.workspace = true
-parking_lot.workspace = true
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 

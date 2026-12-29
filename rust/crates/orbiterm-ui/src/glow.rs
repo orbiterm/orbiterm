@@ -2,6 +2,7 @@
 //! many times around the real one, each copy faint, spread as the blur spreads it.
 
 use gpui::*;
+use gpui_base::input::{glow_copies, paint_glow};
 
 /// `text` in the current text style with a glow of `blur` px (CSS blur radius) in `glow`, whose alpha is the shadow's.
 pub fn glow(text: impl Into<SharedString>, blur: f32, glow: Hsla) -> Glow {
@@ -66,20 +67,8 @@ impl Element for Glow {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
         let style = window.text_style();
         let height = style.line_height_in_pixels(window.rem_size());
-        // The blur is a Gaussian, its sigma half the CSS radius: equal copies, closer together the nearer they are.
-        // A wide blur needs more copies to be smooth (the gaps between them show); each stays above one level of the 8-bit target.
-        let copies = ((self.blur * 6.0) as usize).clamp(48, 144);
-        // Whole pixels of the screen apart, so that every copy of a letter is the same picture and it is drawn once, not four times.
-        let scale = window.scale_factor();
-        let whole = |v: f32| px((v * scale).round() / scale);
-        let faint = self.lines(window, Hsla { a: self.glow.a / copies as f32, ..self.glow }).0;
-        for i in 0..copies {
-            let r = self.blur * 0.5 * (-2.0 * ((i as f32 + 0.5) / copies as f32).ln()).sqrt();
-            let turn = i as f32 * 2.399_963;
-            let at = bounds.origin + point(whole(r * turn.cos()), whole(r * turn.sin()));
-            for (x, line) in &faint {
-                let _ = line.paint(at + point(*x, px(0.0)), height, TextAlign::Left, None, window, cx);
-            }
+        for (x, line) in self.lines(window, self.glow.opacity(1.0 / glow_copies(self.blur) as f32)).0 {
+            paint_glow(&line, bounds.origin + point(x, px(0.0)), self.blur, height, window, cx);
         }
         for (x, line) in self.lines(window, style.color).0 {
             let _ = line.paint(bounds.origin + point(x, px(0.0)), height, TextAlign::Left, None, window, cx);

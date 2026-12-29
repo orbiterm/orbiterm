@@ -302,12 +302,7 @@ pub fn run(program: &str, args: &[String], cwd: Option<&str>, env: &[(String, St
     base_env(&mut cmd);
     cmd.envs(env.iter().map(|(k, v)| (k, v)));
     cmd.stdin(if opts.input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: no console window flashes up.
-        cmd.creation_flags(0x0800_0000);
-    }
+    orbiterm_base::program::no_window(&mut cmd);
     #[cfg(not(windows))]
     {
         use std::os::unix::process::CommandExt;
@@ -623,8 +618,22 @@ pub fn without_password(s: &str) -> String {
     R.replace_all(s, "://").into_owned()
 }
 
-/// Git's last words after a failure, for the screen: its reason ("fatal: ..."), or the last lines it wrote.
+/// Git's last words after a failure in a worktree or a Ship step. Without a reason of git's each system's app has its own.
 pub fn said(r: Option<&Out>) -> String {
+    if cfg!(windows) {
+        last_words(r, 2, if r.is_some_and(|r| r.status == -1) { "gitNative.git.tookTooLong" } else { "gitNative.git.itFailed" })
+    } else {
+        page_said(r)
+    }
+}
+
+/// The same after a failure in the git page.
+pub fn page_said(r: Option<&Out>) -> String {
+    last_words(r, 3, "gitNative.git.failed")
+}
+
+/// Git's reason ("fatal: ..."), or the last `most` lines it wrote, or `none`.
+fn last_words(r: Option<&Out>, most: usize, none: &str) -> String {
     let Some(r) = r else { return t("gitNative.git.didntStart") };
     let raw = without_password(&String::from_utf8_lossy(if r.err.is_empty() { &r.out } else { &r.err }));
     let lines: Vec<&str> = raw.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
@@ -632,16 +641,16 @@ pub fn said(r: Option<&Out>) -> String {
         return reason.to_string();
     }
     if lines.is_empty() {
-        return t(if r.status == -1 { "gitNative.git.tookTooLong" } else { "gitNative.git.failed" });
+        return t(none);
     }
-    lines[lines.len().saturating_sub(3)..].join(" ")
+    lines[lines.len().saturating_sub(most)..].join(" ")
 }
 
 /// A change to the repo; when it fails, git's last words.
 pub fn change(dir: &str, args: &[String]) -> Result<(), String> {
     match exec(dir, args, &Opts::change(60)) {
         Some(r) if r.ok() => Ok(()),
-        r => Err(said(r.as_ref())),
+        r => Err(page_said(r.as_ref())),
     }
 }
 

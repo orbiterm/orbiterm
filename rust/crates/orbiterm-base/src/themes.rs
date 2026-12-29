@@ -102,11 +102,6 @@ pub fn choose(id: &str) -> bool {
     true
 }
 
-/// Back from a preview to the theme the user keeps.
-pub fn revert() {
-    *CURRENT.write() = chosen();
-}
-
 /// Every token from the palette: the surfaces are the terminal's background darkened, the text's shades lie between its
 /// text and background, the meaning colours are its ANSI colours, and the lines, highlights and buttons are the accent.
 fn derive(s: &ThemeSpec) -> BTreeMap<String, String> {

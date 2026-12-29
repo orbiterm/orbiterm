@@ -8,18 +8,21 @@ mod clipboard;
 mod font;
 mod keys;
 mod mouse;
+mod overlay;
 mod paint;
 mod scroll;
 mod search;
 mod select;
+mod underline;
 mod view;
 
 pub use font::cell_size;
-pub use scroll::{ScrollMetrics, ScrollTarget};
+pub use scroll::ScrollTarget;
 use bidi::*;
 use font::*;
 use keys::*;
 use mouse::*;
+use overlay::*;
 use paint::*;
 use scroll::*;
 use crate::session::{Output, Session};
@@ -164,8 +167,6 @@ pub struct TerminalView {
     /// A drag that an AI's full-screen view has, held past the top or bottom edge: where the pointer is, and what turns the
     /// view under it meanwhile.
     edge_drag: Option<(Point<Pixels>, Task<()>)>,
-    /// The terminal's folder, for links to relative paths.
-    pub cwd: Option<PathBuf>,
     /// Antigravity is the AI running here (the app knows): its own keys then win over the app's (Ctrl+K).
     pub agy: bool,
     /// The link under the pointer while the link modifier is held.
@@ -289,7 +290,6 @@ impl TerminalView {
             selection_scroll: None,
             edge_drag: None,
             agy: false,
-            cwd: Some(session.cwd()),
             link: None,
             right_click_to_program: false,
             grid: Rc::new(RefCell::new(Grid {
@@ -336,11 +336,6 @@ impl TerminalView {
         self.grid.borrow().session.clone()
     }
 
-    /// Takes the theme's colours, drawn or not.
-    pub fn refresh_theme(&self) {
-        self.grid.borrow_mut().vt.set_theme(vt::theme());
-    }
-
     /// Its title as shown (see `shown_title`); news only when that changed.
     fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
         let shown = shown_title(title);
@@ -352,21 +347,6 @@ impl TerminalView {
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
-    }
-
-    /// The focused terminal remains the action target while its local find
-    /// input owns keyboard focus (notably for search, copy and paste commands).
-    pub fn owns_keyboard_focus(&self, window: &Window, cx: &App) -> bool {
-        self.focus.is_focused(window) || self.find_field_focused(window, cx)
-    }
-
-    pub fn focus_target(&self, cx: &App) -> FocusHandle {
-        if self.search_open && self.search_keys
-            && let Some(input) = &self.search_input
-        {
-            return input.read(cx).focus_handle(cx);
-        }
-        self.focus.clone()
     }
 
     /// A quiet line under what the program left, once it has ended.

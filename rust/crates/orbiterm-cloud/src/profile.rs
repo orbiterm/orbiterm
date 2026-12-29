@@ -59,13 +59,3 @@ pub fn of(c: &Client, id: &str) -> ApiResult<Value> {
 pub fn screen(c: &Client, id: &str) -> ApiResult<Value> {
     c.get(&format!("v1/screens/profile/{}", enc(id)))
 }
-
-/// A link a profile may show: http or https only, with a host, at most `MAX_URL` characters.
-pub fn safe_link(s: &str) -> Option<String> {
-    let t = s.trim();
-    if t.len() > MAX_URL {
-        return None;
-    }
-    let u = url::Url::parse(t).ok()?;
-    (matches!(u.scheme(), "http" | "https") && u.host_str().is_some()).then(|| u.to_string())
-}

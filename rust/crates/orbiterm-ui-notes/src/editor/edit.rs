@@ -52,7 +52,7 @@ impl NoteEditor {
         self.place_others();
         self.files_changed(cx);
         cx.emit(EditorEvent::Edited);
-        cx.emit(EditorEvent::Caret);
+        self.caret_moved(cx);
         cx.notify();
     }
 

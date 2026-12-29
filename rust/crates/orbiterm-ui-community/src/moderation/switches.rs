@@ -1,12 +1,13 @@
 //! The two controls a profile page wears for an admin: the mode's switch and their own shield.
 
-use super::mode::Mode;
+use super::Mode;
 use super::parts::*;
 use super::words::text;
 use crate::common::{self, read_font};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_cloud::social;
+use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::{c, ca, icon, layer, online, tip};
 
 /// The mode's switch, for the top row of a profile page: the plate, "Moderation", and the toggle. After the idle limit closed
@@ -45,7 +46,7 @@ pub fn mode_switch(mode: &Entity<Mode>, cx: &App) -> Div {
                         d.bg(ca("accent", 0.1)).text_color(c("txt2")).border_1().border_color(orbiterm_ui::hair()).hover(|s| s.text_color(c("hi")))
                     }
                 })
-                .child(plate(0.875, 9.0))
+                .child(admin_mark(Mark::Small).mx_0())
                 .child(label)
                 .child(toggle(on))
                 .on_click(move |_, _, cx| {

@@ -118,6 +118,11 @@ pub fn section(ms: f64) -> &'static str {
     }
 }
 
+/// `{ hour: '2-digit', minute: '2-digit' }`: "11:30 PM" in English, "23:30" in Turkish.
+fn hm(ms: f64) -> String {
+    if orbiterm_base::i18n::lang() == "tr" { fmt::hour(ms) } else { local(ms).format("%I:%M %p").to_string() }
+}
+
 /// A row's time: 12m, 3h today; the clock yesterday; the weekday this week; the date before.
 pub fn row_time(ms: f64) -> String {
     if ms <= 0.0 {
@@ -134,7 +139,7 @@ pub fn row_time(ms: f64) -> String {
             tp("inbox.time.h", &[("n", &(s / 3600).to_string())])
         }
     } else if n == 1 {
-        fmt::hour(ms)
+        hm(ms)
     } else if n < 7 {
         fmt::weekday(ms).to_owned()
     } else {
@@ -150,7 +155,7 @@ pub fn full_time(ms: f64) -> String {
         1 => t("common.time.yesterday"),
         _ => format!("{} {}", fmt::weekday(ms), fmt::date(ms)),
     };
-    format!("{day}, {}", fmt::hour(ms))
+    format!("{day}, {}", hm(ms))
 }
 
 pub fn ago_short(ms: f64) -> String {
@@ -201,10 +206,7 @@ pub fn warm() -> Hsla {
     rgb(0xffb057).into()
 }
 
-pub fn rank_color(level: i64) -> Hsla {
-    let (r, g, b) = xp::rank(level.max(1)).color;
-    rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
-}
+pub use orbiterm_ui::person::rank_color;
 
 /// Who a moment is about: what is known of them (their picture, level, presence), else the line's name.
 pub fn who(m: &Model, w: &Value) -> Who {

@@ -1,7 +1,7 @@
 //! Numbers and times as the app writes them.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
-use orbiterm_base::{i18n, now_ms, t, tp};
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
+use orbiterm_base::{dates, i18n, now_ms, t, tp};
 
 pub fn tokens(n: f64) -> String {
     if n >= 1e9 {
@@ -111,18 +111,35 @@ pub fn hour(ms: f64) -> String {
     local(ms).format("%H:%M").to_string()
 }
 
-const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTHS_TR: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
-const DAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const DAYS_TR: [&str; 7] = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"];
+/// "3:45 PM", in Turkish "15:45".
+pub fn time_of_day(ms: f64) -> String {
+    let d = local(ms);
+    if i18n::lang() == "tr" {
+        return format!("{:02}:{:02}", d.hour(), d.minute());
+    }
+    let (pm, h) = d.hour12();
+    format!("{h}:{:02} {}", d.minute(), if pm { "PM" } else { "AM" })
+}
+
+/// "just now", "3 min ago", "2 h ago", "5 days ago", however long ago it was (the notices of messages and attacks).
+pub fn passed(ms: f64) -> String {
+    let m = ((now_ms() - ms) / 60_000.0).max(0.0) as i64;
+    let count = |k: &str, n: i64| tp(k, &[("count", &n.to_string())]);
+    match m {
+        0 => t("common.time.now"),
+        1..60 => count("common.time.min", m),
+        60..1440 => count("common.time.hour", m / 60),
+        _ => count("common.time.day", m / 1440),
+    }
+}
 
 pub fn month(d: NaiveDate) -> &'static str {
-    (if i18n::lang() == "tr" { MONTHS_TR } else { MONTHS_EN })[d.month0() as usize]
+    dates::month_short(d.month0())
 }
 
 /// "Fri", "Cum".
 pub fn weekday(ms: f64) -> &'static str {
-    (if i18n::lang() == "tr" { DAYS_TR } else { DAYS_EN })[local(ms).weekday().num_days_from_monday() as usize]
+    dates::weekday_short(local(ms).weekday().num_days_from_monday() as usize)
 }
 
 /// "Nov 5", "5 Kas".

@@ -302,6 +302,11 @@ pub fn rejoin(cx: &mut App) {
     }
 }
 
+/// Whether this window stepped aside for a menu of the dashboard and is not on the screen now.
+pub fn is_away(handle: AnyWindowHandle, cx: &App) -> bool {
+    cx.try_global::<Riders>().is_some_and(|r| r.away.contains(&handle))
+}
+
 fn put_away(handle: AnyWindowHandle, cx: &mut App) {
     let shown = !pinned(handle, cx) && handle.update(cx, |_, w, _| w.is_visible() && !native::minimized(w)).unwrap_or(false);
     if shown {

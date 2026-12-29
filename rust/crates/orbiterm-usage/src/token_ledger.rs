@@ -9,17 +9,24 @@
 //! Kept on this computer, like the spend ledger, in the Swift app's own layout. Each day that changed goes to the API
 //! whole, and the API keeps the larger of each number, so a day sent again never counts twice.
 
+mod lines;
+mod names;
+
+pub use names::{effort, from_label, model, split_effort};
+use lines::*;
+use names::*;
+
 use crate::cursor_hooks;
-use crate::ledger::{self, DayKeys};
+use crate::ledger::DayKeys;
 use crate::support::{installed_data, int, low_priority, parse_iso, sqlite_uri};
 use crate::transcript::{Lines, lines_with, reply};
 use memchr::memmem::Finder;
 use orbiterm_base::paths;
+use orbiterm_base::text::fnv;
 use regex::Regex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -399,13 +406,6 @@ impl TokenLedger {
         self.state.lock().book.days.clone()
     }
 
-    /// The local day after today, as the days are keyed ("2026-11-22"): the first one that may go out once "share my token
-    /// counts" is turned back on.
-    pub fn day_after_today() -> String {
-        let today = ledger::date_of_ms(orbiterm_base::now_ms());
-        ledger::key_of_date(today.succ_opt().unwrap_or(today))
-    }
-
     // MARK: the files
 
     fn claude_files(&self) -> Vec<PathBuf> {
@@ -538,7 +538,7 @@ impl TokenLedger {
         static BRAIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\\/]brain[\\/]").expect("a fixed pattern"));
         let tail = BRAIN.split(&full).last().unwrap_or("");
         let cid = tail.split(['/', '\\']).next().unwrap_or("").to_owned();
-        let h = hash(&format!("a:{cid}:{}", int(j.get("step_index"))));
+        let h = fnv(&format!("a:{cid}:{}", int(j.get("step_index"))));
         if st.seen.contains(&h) {
             return;
         }
@@ -570,14 +570,7 @@ impl TokenLedger {
             for h in &st.unsaved {
                 bytes.extend_from_slice(&h.to_le_bytes());
             }
-            let mut options = std::fs::OpenOptions::new();
-            options.create(true).append(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            if let Err(e) = options.open(&self.seen_file).and_then(|mut f| f.write_all(&bytes)) {
+            if let Err(e) = paths::append_private(&self.seen_file, &bytes) {
                 tracing::warn!("tokens: cannot write {}: {e}", self.seen_file.display());
                 return;
             }
@@ -644,187 +637,6 @@ impl State {
 
 // MARK: the tools' lines
 
-/// A Claude reply: counted the first time its id comes; a later line of the same reply (the one just counted) adds
-/// what it has more of.
-fn claude_line(st: &mut State, line: &[u8], mark: &mut Mark, keys: &mut DayKeys) {
-    let Some(rec) = reply(line).filter(|r| r.kind.get() == Some("assistant") && r.api_error != Some(true)) else { return };
-    let Some(m) = &rec.message else { return };
-    let (Some(u), Some(mid)) = (&m.usage, m.id.get()) else { return };
-    if m.model.get() == Some("<synthetic>") {
-        return;
-    }
-    let c = Counts {
-        i: u.input_tokens.0,
-        o: u.output_tokens.0,
-        r: u.cache_read_input_tokens.0,
-        w: u.cache_creation_input_tokens.0,
-        t: u.output_tokens_details.as_ref().map_or(0, |d| d.thinking_tokens.0),
-        n: 1,
-    };
-    let h = hash(&format!("c:{mid}"));
-    if mark.last == Some(h)
-        && let (Some(had), Some(key), Some(day)) = (mark.last_c.clone(), mark.last_key.clone(), mark.last_day.clone()) {
-            let more = Counts {
-                i: (c.i - had.i).max(0),
-                o: (c.o - had.o).max(0),
-                r: (c.r - had.r).max(0),
-                w: (c.w - had.w).max(0),
-                t: (c.t - had.t).max(0),
-                n: 0,
-            };
-            if more.is_empty() && more.t <= 0 {
-                return;
-            }
-            st.add(&day, &key, &more);
-            mark.last_c = Some(Counts { i: c.i.max(had.i), o: c.o.max(had.o), r: c.r.max(had.r), w: c.w.max(had.w), t: c.t.max(had.t), n: 1 });
-            return;
-        }
-    if st.seen.contains(&h) {
-        return;
-    }
-    let ts = parse_iso(rec.timestamp.get());
-    if ts <= 0.0 {
-        return;
-    }
-    st.remember(h);
-    let day = keys.key(ts);
-    let key = key_name("claude", &model(m.model.get()), rec.turn_effort.get().or(rec.effort.get()));
-    st.add(&day, &key, &c);
-    mark.last = Some(h);
-    mark.last_c = Some(c);
-    mark.last_key = Some(key);
-    mark.last_day = Some(day);
-}
-
-/// Codex: each response's own record where its version writes them; before that, its running total's steps.
-fn codex_line(st: &mut State, line: &[u8], mark: &mut Mark, path: &Path, keys: &mut DayKeys) {
-    let Some(j) = parse(line) else { return };
-    let empty = Value::Null;
-    let p = j.get("payload").filter(|p| p.is_object()).unwrap_or(&empty);
-    let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
-    let mut count = |st: &mut State, mark: &Mark, u: &Value| {
-        let cached = int(u.get("cached_input_tokens"));
-        let c = Counts {
-            i: (int(u.get("input_tokens")) - cached).max(0),
-            o: int(u.get("output_tokens")),
-            r: cached,
-            w: int(u.get("cache_write_input_tokens")),
-            t: int(u.get("reasoning_output_tokens")),
-            n: 1,
-        };
-        if ts <= 0.0 || c.is_empty() {
-            return;
-        }
-        st.add(&keys.key(ts), &key_name("codex", &model(mark.model.as_deref()), mark.effort.as_deref()), &c);
-    };
-    fn s(v: Option<&Value>) -> Option<&str> {
-        v.and_then(Value::as_str)
-    }
-    match (s(j.get("type")), s(p.get("type"))) {
-        (Some("session_meta"), _) => {
-            if let Some(id) = s(p.get("id")) {
-                mark.sid = Some(id.to_owned());
-            }
-        }
-        (Some("turn_context"), _) => {
-            if let Some(m) = s(p.get("model")).filter(|m| !m.is_empty()) {
-                mark.model = Some(m.to_owned());
-            }
-            let settings = p.get("collaboration_mode").and_then(|c| c.get("settings"));
-            let e = s(p.get("effort")).or_else(|| s(settings.and_then(|x| x.get("reasoning_effort")))).or_else(|| s(p.get("reasoning_effort")));
-            if let Some(e) = e {
-                mark.effort = Some(e.to_owned());
-            }
-        }
-        (Some("event_msg"), Some("thread_settings_applied")) => {
-            let settings = p.get("thread_settings");
-            if let Some(m) = s(settings.and_then(|x| x.get("model"))).filter(|m| !m.is_empty()) {
-                mark.model = Some(m.to_owned());
-            }
-            if let Some(e) = s(settings.and_then(|x| x.get("reasoning_effort"))) {
-                mark.effort = Some(e.to_owned());
-            }
-        }
-        (Some("token_usage_record"), _) => {
-            mark.rec = Some(true);
-            let (Some(rid), Some(u)) = (s(p.get("response_id")), p.get("usage").filter(|u| u.is_object())) else { return };
-            let h = hash(&format!("x:{rid}"));
-            if st.seen.contains(&h) {
-                return;
-            }
-            st.remember(h);
-            count(st, mark, u);
-        }
-        (Some("event_msg"), Some("token_count")) => {
-            // A log that has records counts them instead.
-            if mark.rec == Some(true) {
-                return;
-            }
-            let Some(info) = p.get("info").filter(|i| i.is_object()) else { return };
-            let Some(last) = info.get("last_token_usage").filter(|l| l.is_object()) else { return };
-            let totals = info.get("total_token_usage").and_then(Value::as_object);
-            let total = totals.map(|t| {
-                let mut names: Vec<&String> = t.keys().collect();
-                names.sort();
-                names.iter().map(|k| format!("{k}={}", int(t.get(*k)))).collect::<Vec<_>>().join(";")
-            });
-            if total.is_some() && total == mark.total {
-                return;
-            }
-            mark.total = total;
-            let sid = mark.sid.clone().unwrap_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-            let stamp = s(j.get("timestamp")).unwrap_or("");
-            let all = int(info.get("total_token_usage").and_then(|t| t.get("total_tokens")));
-            let h = hash(&format!("x:{sid}:{stamp}:{all}"));
-            if st.seen.contains(&h) {
-                return;
-            }
-            st.remember(h);
-            count(st, mark, last);
-        }
-        _ => {}
-    }
-}
-
-/// Cursor: a turn's `stop` event, its input (cache writes apart), output and cache reads; once per generation.
-fn cursor_line(st: &mut State, line: &[u8], keys: &mut DayKeys) {
-    let Some(j) = parse(line) else { return };
-    if j.get("e").and_then(Value::as_str) != Some("stop") {
-        return;
-    }
-    let (Some(p), Some(at)) = (j.get("p").filter(|p| p.is_object()), j.get("t").and_then(Value::as_f64).filter(|t| *t > 0.0)) else { return };
-    // Its input counts the cache reads and writes too (its own price list takes them off): the rest is what was new.
-    let cr = int(p.get("cache_read_tokens"));
-    let cw = int(p.get("cache_write_tokens"));
-    let c = Counts { i: (int(p.get("input_tokens")) - cr - cw).max(0), o: int(p.get("output_tokens")), r: cr, w: cw, t: 0, n: 1 };
-    if c.is_empty() {
-        return;
-    }
-    let id = match p.get("generation_id").and_then(Value::as_str).filter(|g| !g.is_empty()) {
-        Some(g) => g.to_owned(),
-        None => format!("{}:{}", p.get("conversation_id").and_then(Value::as_str).unwrap_or(""), at as i64),
-    };
-    let h = hash(&format!("u:{id}"));
-    if st.seen.contains(&h) {
-        return;
-    }
-    st.remember(h);
-    let m = p.get("model").and_then(Value::as_str);
-    let m = if m == Some("default") { Some("auto") } else { m };
-    st.add(&keys.key(at), &key_name("cursor", &model(m), None), &c);
-}
-
-// What a line that counts has in it: the others aren't parsed.
-static ASSISTANT: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"type\":\"assistant\""));
-static PLANNER: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"PLANNER_RESPONSE\""));
-static STOP: LazyLock<Finder> = LazyLock::new(|| Finder::new(b"\"e\":\"stop\""));
-static CODEX_KEYS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
-    regex::bytes::Regex::new(r#""(?:token_usage_record|token_count|turn_context|thread_settings_applied|session_meta)""#).expect("a fixed pattern")
-});
-
-static LABEL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:Gemini|Claude|GPT|Gemma)[A-Za-z0-9 .\-]{0,40}\([A-Za-z ]{2,20}\)").expect("a fixed pattern"));
-
 /// Each generation's model as Antigravity shows it ("Gemini 4 Argon (Medium)"), in order, from the conversation's own
 /// database (read as it is on disk: these are the older, finished ones).
 pub fn generations(db: &Path) -> Vec<String> {
@@ -858,80 +670,6 @@ pub fn generations(db: &Path) -> Vec<String> {
 }
 
 // MARK: names
-
-static DATE_TAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-\d{8}$").expect("a fixed pattern"));
-static ODD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9._-]+").expect("a fixed pattern"));
-static ODD_LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9.]+").expect("a fixed pattern"));
-
-fn trim_start_odd(s: &str) -> &str {
-    s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
-}
-
-/// A model as the API keeps it: lower case, Claude's without "claude-" and a date ("opus-5-5"), only the characters it
-/// takes.
-pub fn model(s: Option<&str>) -> String {
-    let lower = s.unwrap_or("").to_lowercase();
-    let m = lower.trim_matches(|c: char| c.is_whitespace() && (c == ' ' || c == '\t' || c == '\u{a0}'));
-    let m = m.strip_prefix("claude-").unwrap_or(m);
-    let m = DATE_TAIL.replace(m, "");
-    let m = ODD.replace_all(&m, "-");
-    let m = trim_start_odd(&m);
-    let m: String = m.chars().take(48).collect();
-    if m.is_empty() { "unknown".into() } else { m }
-}
-
-pub fn effort(s: Option<&str>) -> String {
-    let e = ODD.replace_all(&s.unwrap_or("").to_lowercase(), "-").into_owned();
-    trim_start_odd(&e).chars().take(16).collect()
-}
-
-fn key_name(tool: &str, model: &str, effort_name: Option<&str>) -> String {
-    format!("{tool}|{model}|{}", effort(effort_name))
-}
-
-/// "gemini-4-argon-medium" -> ("gemini-4-argon", "medium"); a name without an effort at its end stays whole.
-pub fn split_effort(s: &str) -> (String, String) {
-    let m = model(Some(s));
-    match m.rfind('-') {
-        Some(dash) if EFFORTS.contains(&&m[dash + 1..]) => (m[..dash].to_owned(), m[dash + 1..].to_owned()),
-        _ => (m, String::new()),
-    }
-}
-
-/// "Gemini 4 Argon (Medium)" -> ("gemini-4-argon", "medium"); "Claude Opus 5.5 (High)" -> ("opus-5-5", "high"), as Claude
-/// names its models.
-pub fn from_label(label: &str) -> (String, String) {
-    let (mut name, mut effort) = (label, String::new());
-    if let (Some(open), Some(close)) = (label.rfind('('), label.rfind(')'))
-        && open < close {
-            name = &label[..open];
-            effort = label[open + 1..close].trim().to_lowercase();
-        }
-    let lower = name.to_lowercase();
-    let mut m = ODD_LABEL.replace_all(&lower, "-").trim_matches('-').to_owned();
-    if let Some(rest) = m.strip_prefix("claude-") {
-        m = rest.replace('.', "-");
-    }
-    let known = EFFORTS.contains(&effort.as_str());
-    (m, if known { effort } else { String::new() })
-}
-
-/// FNV-1a: the same on every run.
-pub fn hash(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-    }
-    h
-}
-
-/// A name as the API keeps one: lower-case letters, digits, ".", "_" and "-", a letter or digit first, `max` long at most.
-fn fits(s: &str, max: usize, empty: bool) -> bool {
-    let b = s.as_bytes();
-    let Some(&f) = b.first() else { return empty };
-    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-    b.len() <= max && alnum(f) && b.iter().all(|&c| alnum(c) || c == b'.' || c == b'_' || c == b'-')
-}
 
 /// A count within what the API takes.
 fn clamp(n: i64, top: i64) -> i64 {

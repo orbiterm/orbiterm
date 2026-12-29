@@ -91,11 +91,6 @@ fn set_line(link: Option<Arc<Link>>) {
     }
 }
 
-/// Uses this line as the host's (for a host that isn't Windows' own, such as a check's).
-pub fn use_link(link: Arc<Link>) {
-    set_line(Some(link));
-}
-
 /// The line to the host for a terminal that starts now. One that went away took its terminals with it: another is started.
 pub fn link() -> Option<Arc<Link>> {
     link_within(SOON)

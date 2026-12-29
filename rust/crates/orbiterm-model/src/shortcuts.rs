@@ -384,7 +384,7 @@ impl Shortcuts {
                 return Some(tp("shortcuts.err.reserved", &[("key", &self.label(combo)), ("what", &what)]));
             }
             if let Some(other) = self.actions().iter().find(|x| x.id != id && self.combo(x.id) == combo) {
-                return Some(tp("shortcuts.err.taken", &[("key", &self.label(combo)), ("what", &crate::util::lower(&other.title()))]));
+                return Some(tp("shortcuts.err.taken", &[("key", &self.label(combo)), ("what", &orbiterm_base::i18n::lower(&other.title()))]));
             }
         }
         let mut all = Self::saved();
@@ -563,39 +563,6 @@ impl Shortcuts {
         }
     }
 
-    /// Windows' menu accelerator for a combo ("Ctrl+Shift+N"), None for no keys.
-    pub fn accelerator(combo: &str) -> Option<String> {
-        if combo.is_empty() {
-            return None;
-        }
-        let (mods, key) = split(combo);
-        let names = [("ctrl", "Ctrl"), ("alt", "Alt"), ("shift", "Shift")];
-        let mut out: Vec<String> = names.iter().filter(|(k, _)| mods.contains(k)).map(|(_, n)| (*n).to_owned()).collect();
-        out.push(
-            match key {
-                "up" => "Up",
-                "down" => "Down",
-                "left" => "Left",
-                "right" => "Right",
-                "pageup" => "PageUp",
-                "pagedown" => "PageDown",
-                "home" => "Home",
-                "end" => "End",
-                "return" => "Return",
-                "tab" => "Tab",
-                "space" => "Space",
-                "insert" => "Insert",
-                "delete" => "Delete",
-                "plus" => "numadd",
-                "numsub" => "numsub",
-                "esc" => "Escape",
-                k => return Some(format!("{}{}{}", out.join("+"), if out.is_empty() { "" } else { "+" }, k.to_uppercase())),
-            }
-            .to_owned(),
-        );
-        Some(out.join("+"))
-    }
-
     /// The combo a key press makes, or None when it can't be a shortcut: on the Mac none without Cmd, Ctrl or Opt (the F keys
     /// excepted); on Windows none with the Windows key and none without Ctrl or Alt (the F keys excepted).
     pub fn combo_of(&self, p: &KeyPress) -> Option<String> {
@@ -662,37 +629,6 @@ impl Shortcuts {
     }
 
     // ---------- what the windows need (Windows) ----------
-
-    /// A tab or pane key for a terminal window: (action id, needs two tabs rather than a split tab). Ctrl+1 to Ctrl+9 are a window's
-    /// tabs ("tab3") and Ctrl+Tab and Ctrl+Shift+Tab the next and the previous one, with the tab keys' rule.
-    pub fn window_key(&self, combo: &str) -> Option<(String, bool)> {
-        if combo.is_empty() || self.platform != Platform::Windows {
-            return None;
-        }
-        match combo {
-            "ctrl+tab" => return Some(("nextTab".into(), true)),
-            "ctrl+shift+tab" => return Some(("previousTab".into(), true)),
-            _ => {}
-        }
-        if let Some(n) = combo.strip_prefix("ctrl+").filter(|n| n.len() == 1 && matches!(n.as_bytes()[0], b'1'..=b'9')) {
-            return Some((format!("tab{n}"), true));
-        }
-        self.actions().iter().find(|a| (TAB_ACTIONS.contains(&a.id) || PANE_ACTIONS.contains(&a.id)) && self.combo(a.id) == combo).map(|a| (a.id.to_owned(), TAB_ACTIONS.contains(&a.id)))
-    }
-
-    /// What a terminal page needs: the combos the app takes there (not the tab and pane keys: the app takes those before the page when
-    /// the window has something for them), the Ring's, the close key's, the Esc swap, and the speed reader's key as the user reads it.
-    pub fn for_terminal(&self) -> Value {
-        let app: Vec<String> = self
-            .actions()
-            .iter()
-            .filter(|a| !DASHBOARD_ONLY.contains(&a.id) && !TAB_ACTIONS.contains(&a.id) && !PANE_ACTIONS.contains(&a.id))
-            .map(|a| self.combo(a.id))
-            .filter(|c| !c.is_empty())
-            .collect();
-        json!({"app": app, "ring": self.combo("shortcutsWheel"), "closePane": self.combo("closePane"), "escClose": Self::esc_closes(),
-               "readLabel": self.label(&self.combo("speedRead"))})
-    }
 }
 
 const WIN_KEYS: [&str; 22] = [

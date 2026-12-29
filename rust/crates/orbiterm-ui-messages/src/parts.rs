@@ -1,7 +1,7 @@
 //! Small drawn parts the friends page, the chat and the notices share: a picture with its presence, chips, the person's
 //! menu and its dialogs.
 
-use crate::data::{self, Tone, Who};
+use crate::data::Who;
 use crate::store::{Messages, MessagesEvent, Place};
 use crate::{hooks, sans, u};
 use gpui::prelude::*;
@@ -11,10 +11,10 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::controls::{Look, button};
 use orbiterm_ui::menu::{Item, Menu};
-use orbiterm_ui::{self as ui, c, ca, layer, mono, pictures};
+use orbiterm_ui::person::{face, presence_color, rank_color};
+use orbiterm_ui::{self as ui, c, ca, layer, mono};
 use std::ops::Range;
 use std::time::Duration;
-use unicode_segmentation::UnicodeSegmentation;
 
 /// The nudge's drawing (messages.js GLYPH), a tick, and the "#" of an admin's plate.
 /// The chat box's and a line's tools, drawn as messages.js draws them.
@@ -29,55 +29,10 @@ tool_icon!(SEND, "1.8", r#"<path d="M2.6 8h9.6M8.4 4.1 12.3 8l-3.9 3.9"/>"#);
 tool_icon!(REPLY, "1.4", r#"<path d="M6.2 4 2.6 7.5 6.2 11M2.8 7.5h6.4c2.4 0 4.2 1.7 4.2 4.3"/>"#);
 tool_icon!(COPY, "1.4", r#"<rect x="5.3" y="5.3" width="8" height="8.6" rx="1.4"/><path d="M10.6 3.4V3a1.2 1.2 0 0 0-1.2-1.2H3.9A1.2 1.2 0 0 0 2.7 3v6.5a1.2 1.2 0 0 0 1.2 1.2h.4"/>"#);
 
+const MENU_PERSON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="6.3" r="2.1"/><path d="M3.7 12.7c.9-2 2.4-2.9 4.3-2.9s3.4.9 4.3 2.9"/></svg>"#;
+const MENU_BUBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H7.2L4.4 13.75v-2.5h-.9A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z"/></svg>"#;
 pub const NUDGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/></svg>"#;
 pub const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.4l2.9 2.9 6.1-6.6"/></svg>"#;
-const HASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 10" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"><path d="M2.75 .7v8.6M5.25 .7v8.6M.7 3.55h6.6M.7 6.45h6.6"/></svg>"#;
-
-pub fn rank_color(level: i64) -> Hsla {
-    let (r, g, b) = xp::rank(level.max(1)).color;
-    rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
-}
-
-/// The colour of a presence.
-pub fn presence_color(p: &str) -> Hsla {
-    c(data::presence_token(p))
-}
-
-/// social.js's dot: online filled, idle with a hole, do not disturb with a bar, offline a ring.
-pub fn dot(presence: &str, size: f32, ground: Hsla) -> Div {
-    let col = presence_color(presence);
-    let base = div().relative().flex_none().size(u(size)).rounded_full();
-    match presence {
-        "online" => base.bg(col).shadow(vec![BoxShadow { color: ca(data::presence_token(presence), 0.75), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]),
-        "idle" => base.bg(col).child(div().absolute().top(u(size * -0.1)).left(u(size * -0.1)).size(u(size * 0.65)).rounded_full().bg(ground)),
-        "dnd" => base.bg(col).child(div().absolute().left(u(size * 0.2)).top(u(size * 0.4)).w(u(size * 0.6)).h(u(size * 0.2)).rounded_full().bg(ground)),
-        _ => base.border_1().border_color(col),
-    }
-}
-
-/// A person's picture with slightly round corners, or their first letter in their rank's colour (`.fc-pic`).
-pub fn face(url: Option<&str>, name: &str, level: i64, side: f32, corner: f32, cx: &mut App) -> Div {
-    let tint = if level > 0 { rank_color(level) } else { c("accent") };
-    let picture = url.and_then(|a| pictures::picture(a, (side * 2.6) as u32, cx));
-    let letter = name.graphemes(true).next().map(str::to_uppercase).unwrap_or_default();
-    div()
-        .relative()
-        .flex_none()
-        .size(u(side))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(u(corner))
-        .overflow_hidden()
-        .bg(tint.opacity(0.2))
-        .text_color(tint)
-        .font_family(mono())
-        .font_weight(FontWeight::BOLD)
-        .text_size(u(side * 0.46))
-        .line_height(relative(1.0))
-        .child(letter)
-        .when_some(picture, |d, p| d.child(img(p).absolute().inset_0().size_full().rounded(u(corner)).object_fit(ObjectFit::Cover)))
-}
 
 /// The same with the narrow bar of their state at its right (`.fc-bar`).
 pub fn pic(who: &Who, side: f32, cx: &mut App) -> Div {
@@ -90,24 +45,6 @@ pub fn pic(who: &Who, side: f32, cx: &mut App) -> Div {
         bar.bg(if col == c("dim") { col.opacity(0.7) } else { col })
     };
     div().relative().flex_none().size(u(side)).child(face(who.avatar.as_deref(), &who.short, who.xp.as_ref().map_or(0, |x| x.level), side, 2.0, cx)).child(bar)
-}
-
-/// "LV 34" in the rank's colour.
-pub fn level_chip(level: i64) -> Div {
-    let col = rank_color(level);
-    div()
-        .flex_none()
-        .px(u(5.0))
-        .rounded(u(3.0))
-        .border_1()
-        .border_color(col.opacity(0.55))
-        .bg(col.opacity(0.1))
-        .text_color(col)
-        .font_family(mono())
-        .text_size(u(10.0))
-        .line_height(u(14.0))
-        .font_weight(FontWeight::BOLD)
-        .child(tp("xp.level.short", &[("level", &level.to_string())]))
 }
 
 /// The unread count on a card.
@@ -129,74 +66,6 @@ pub fn count_chip(n: i64) -> Div {
         .line_height(relative(1.0))
         .font_weight(FontWeight::BOLD)
         .child(n.to_string())
-}
-
-/// The plate an admin carries by their name: "root" on black with an orange "#" cell, both slanted. Fixed colours.
-pub fn admin_mark() -> Stateful<Div> {
-    const HEIGHT: f32 = 14.0;
-    const CELL: f32 = 9.5;
-    let slanted = |color: Hsla, grow: f32| {
-        canvas(|_, _, _| {}, move |b, _, window, _| {
-            let b = Bounds::new(b.origin + point(px(grow), px(grow)), size(b.size.width - px(2.0 * grow), b.size.height - px(2.0 * grow)));
-            // CSS's skewX(-12deg) about the middle.
-            let dx = b.size.height * 0.2126 / 2.0;
-            let mut path = PathBuilder::fill();
-            path.move_to(b.origin + point(dx, px(0.0)));
-            path.line_to(b.top_right() + point(dx, px(0.0)));
-            path.line_to(b.bottom_right() - point(dx, px(0.0)));
-            path.line_to(b.bottom_left() - point(dx, px(0.0)));
-            path.close();
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        })
-        .absolute()
-        .inset_0()
-        .size_full()
-    };
-    let label = t("social.adminAria");
-    div()
-        .id("admin")
-        .relative()
-        .flex()
-        .flex_none()
-        .h(u(HEIGHT))
-        .ml(u(5.0))
-        .mr(u(3.0))
-        .items_center()
-        .font_family(mono())
-        .text_size(u(9.0))
-        .line_height(relative(1.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(rgb(0xfff1de))
-        .aria_label(label.clone())
-        .tooltip(ui::tip(label))
-        .child(slanted(rgba(0xfff1de42).into(), 0.0))
-        .child(slanted(rgb(0x0f0907).into(), 1.0))
-        .child(div().pl(u(5.0)).pr(u(4.0)).child("root"))
-        .child(div().relative().h_full().w(u(CELL)).flex().items_center().justify_center().child(slanted(rgb(0xff8a1a).into(), 0.0)).child(div().relative().child(svg().data(HASH.as_bytes()).w(u(6.4)).h(u(8.0)).text_color(rgb(0x1a0d00)))))
-}
-
-/// A catalog text with its tags and values as one text: the bold in `hi`, the quoted in the quiet colour.
-pub fn rich(src: &str, values: &[(&str, &str)]) -> StyledText {
-    rich_as(src, values, c("hi"), FontWeight::BOLD)
-}
-
-/// `rich` with the bold words in another colour and weight.
-pub fn rich_as(src: &str, values: &[(&str, &str)], bold: Hsla, weight: FontWeight) -> StyledText {
-    let mut text = String::new();
-    let mut marks = Vec::new();
-    for (s, tone) in data::rich(src, values) {
-        let from = text.len();
-        text.push_str(&s);
-        let style = match tone {
-            Tone::Plain => continue,
-            Tone::Bold => HighlightStyle { color: Some(bold), font_weight: Some(weight), ..Default::default() },
-            Tone::Quote => HighlightStyle { color: Some(c("txt2")), ..Default::default() },
-        };
-        marks.push((from..text.len(), style));
-    }
-    StyledText::new(text).with_highlights(marks)
 }
 
 /// Letters as they are compared in a search: no case, no accents, ı as i.
@@ -309,6 +178,32 @@ pub fn level_and_rank(level: i64, size: f32) -> Vec<AnyElement> {
 /// How far a nudge pushes what it shakes, in points, this long after it began: one jolt in two directions, dying out. None
 /// once it is over (WindowShake, and messages.css `ndg-jolt`).
 pub fn jolt(after: Duration) -> Option<(f32, f32)> {
+    jolt_eased(after, |t| (1.0 - (std::f32::consts::PI * t).cos()) / 2.0)
+}
+
+/// `ndg-ring` (Reduce Motion): a soft ring of this spread (px) and this opacity, swelling to 4 px at 35 % of 0.9 s and fading, `ease-out`
+/// between the stops. None once it is over.
+pub fn ring(after: Duration) -> Option<(f32, f32)> {
+    let t = after.as_secs_f32() / 0.9;
+    if t >= 1.0 {
+        return None;
+    }
+    let (from, to, p) = if t < 0.35 { ((0.0, 0.0), (4.0, 0.38), t / 0.35) } else { ((4.0, 0.38), (0.0, 0.0), (t - 0.35) / 0.65) };
+    let k = orbiterm_ui::ease::ease_out(p);
+    Some((from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k))
+}
+
+/// The ring's box-shadow at `k` (spread in the page's px, which follow the text size, and opacity).
+pub fn ring_shadow(k: (f32, f32), rem: Pixels) -> BoxShadow {
+    BoxShadow { color: ca("accent-soft", k.1), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: u(k.0).to_pixels(rem), inset: false }
+}
+
+/// The same jolt as a css animation runs it: `ease-in-out` between each two stops (the native windows' shake uses a plain cosine).
+pub fn jolt_css(after: Duration) -> Option<(f32, f32)> {
+    jolt_eased(after, orbiterm_ui::ease::ease_in_out)
+}
+
+fn jolt_eased(after: Duration, ease: fn(f32) -> f32) -> Option<(f32, f32)> {
     #[rustfmt::skip]
     const STOPS: [(f32, f32, f32); 22] = [
         (0.0, 0.0, 0.0), (45.0, 7.7, -4.8), (92.0, -7.3, -3.7), (140.0, 7.0, 4.4), (191.0, -6.6, 2.5), (243.0, 6.2, -3.1), (298.0, -5.9, -2.2), (355.0, 5.5, 1.4),
@@ -318,7 +213,7 @@ pub fn jolt(after: Duration) -> Option<(f32, f32)> {
     let ms = after.as_secs_f32() * 1000.0;
     let i = STOPS.iter().position(|s| s.0 > ms)?;
     let (a, b) = (STOPS[i - 1], STOPS[i]);
-    let k = (1.0 - (std::f32::consts::PI * (ms - a.0) / (b.0 - a.0)).cos()) / 2.0;
+    let k = ease((ms - a.0) / (b.0 - a.0));
     Some((a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k))
 }
 
@@ -337,23 +232,25 @@ pub fn person_menu(store: &Entity<Messages>, id: &str, place: Place, at: Point<P
     };
     // The same items in each place's own words.
     let word = |chat_key: &str, page_key: &str| t(&if chat { format!("messages.menu.{chat_key}") } else { format!("cloud.ctx.{page_key}") });
+    // The page's menu puts a sign before these (cloud.js friendMenu).
+    let mark = |sign: &str, text: String| if chat { text } else { format!("{sign} {text}") };
     let mut items: Vec<Item> = Vec::new();
     if who.me {
         items.push(Item::new(word("viewYours", "profile"), with(profile)));
     } else if !who.gone {
-        items.push(Item::new(word("send", "message"), with(|st, id, _, cx| st.update(cx, |m, cx| _ = m.open(Some(id), cx)))));
-        items.push(Item::new(word("view", "profile"), with(profile)));
+        items.push(Item::new(word("send", "message"), with(|st, id, _, cx| st.update(cx, |m, cx| _ = m.open(Some(id), cx)))).icon(MENU_BUBBLE));
+        items.push(Item::new(word("view", "profile"), with(if chat { profile } else { profile_from_friends })).icon(MENU_PERSON));
         if !chat {
             items.extend(hooks(cx).attack_item.and_then(|f| f(id, cx)));
         }
         let ask: fn(&Entity<Messages>, &str, &mut Window, &mut App) = if chat { |st, id, w, cx| nick_dialog(st, id, Place::Chat, w, cx) } else { |st, id, w, cx| nick_dialog(st, id, Place::Friends, w, cx) };
-        items.push(Item::new(if who.nick { word("nick.change", "nickChange") } else { word("nick.add", "nickAdd") }, with(ask)));
+        items.push(Item::new(mark("✎", if who.nick { word("nick.change", "nickChange") } else { word("nick.add", "nickAdd") }), with(ask)));
         if who.nick {
             let (st, id) = (store.clone(), id.to_owned());
-            items.push(Item::new(word("nick.remove", "nickRemove"), move |_, cx| st.update(cx, |m, cx| m.nickname(&id, "", place, cx))));
+            items.push(Item::new(mark("⌫", word("nick.remove", "nickRemove")), move |_, cx| st.update(cx, |m, cx| m.nickname(&id, "", place, cx))));
         }
         let h = who.handle.clone();
-        items.push(Item::new(word("copyTag", "copy"), move |_, cx| {
+        items.push(Item::new(mark("⧉", word("copyTag", "copy")), move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(h.clone()));
             layer::toast(if chat { tp("messages.copiedTag", &[("name", &h)]) } else { tp("cloud.nick.copied", &[("handle", &h)]) }, cx);
         }));
@@ -364,9 +261,14 @@ pub fn person_menu(store: &Entity<Messages>, id: &str, place: Place, at: Point<P
     if !who.gone && !who.me {
         items.push(Item::Separator);
         let (st, id) = (store.clone(), id.to_owned());
-        items.push(Item::danger(word("remove", "remove"), move |window, cx| remove_dialog(&st, &id, place, window, cx)));
+        items.push(Item::danger(mark("✕", word("remove", "remove")), move |window, cx| remove_dialog(&st, &id, place, window, cx)));
     }
     Menu::open(items, at, window, cx)
+}
+
+fn profile_from_friends(store: &Entity<Messages>, id: &str, _: &mut Window, cx: &mut App) {
+    let id = id.to_owned();
+    store.update(cx, |_, cx| cx.emit(MessagesEvent::ProfileFrom(id, "friends")));
 }
 
 fn profile(store: &Entity<Messages>, id: &str, _: &mut Window, cx: &mut App) {
@@ -375,6 +277,9 @@ fn profile(store: &Entity<Messages>, id: &str, _: &mut Window, cx: &mut App) {
 }
 
 pub fn remove_dialog(store: &Entity<Messages>, id: &str, place: Place, window: &mut Window, cx: &mut App) {
+    if place != Place::Chat {
+        return crate::friends::ask::remove_box(store, id, place, window, cx);
+    }
     let Some(name) = store.read(cx).friend(id).map(|f| f.handle()) else { return };
     let (st, id) = (store.clone(), id.to_owned());
     let (title, text) = if place == Place::Chat { (tp("messages.remove.title", &[("name", &name)]), t("messages.remove.text")) } else { (tp("cloud.remove.title", &[("handle", &name)]), t("cloud.remove.body")) };
@@ -409,6 +314,9 @@ impl NickDialog {
 }
 
 pub fn nick_dialog(store: &Entity<Messages>, id: &str, place: Place, window: &mut Window, cx: &mut App) {
+    if place != Place::Chat {
+        return crate::friends::ask::nick_box(store, id, place, window, cx);
+    }
     let Some((name, nick)) = store.read(cx).friend(id).map(|f| (f.handle(), f.nick.clone())) else { return };
     let title = match (place == Place::Chat, nick.is_some()) {
         (true, had) => tp(if had { "messages.nick.change" } else { "messages.nick.add" }, &[("name", &name)]),
@@ -416,7 +324,7 @@ pub fn nick_dialog(store: &Entity<Messages>, id: &str, place: Place, window: &mu
     };
     let (store, id) = (store.clone(), id.to_owned());
     let view = cx.new(|cx| {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.nick.placeholder")).default_value(nick.unwrap_or_default()));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(t(if place == Place::Chat { "messages.nick.placeholder" } else { "cloud.nick.placeholder" })).default_value(nick.unwrap_or_default()));
         let sub = cx.subscribe_in(&input, window, |this: &mut NickDialog, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.save(window, cx),
             InputEvent::Change => {

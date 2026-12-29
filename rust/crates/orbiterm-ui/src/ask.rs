@@ -1,8 +1,19 @@
-//! A question over the window: a title, a text and its buttons.
+//! A question: a title, a text and its buttons. In the system's own box where today's app asks with one (`system`), else over the
+//! window, drawn as its pages draw it.
 
-use super::{backdrop::BackdropExt, c, ca, em, mono};
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as native;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows as native;
+
+use super::{backdrop::BackdropExt, c, ca, em, mono, system::may_show};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_base::t;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -29,7 +40,11 @@ struct Question {
 
 /// The questions waiting for an answer, the newest on top.
 #[derive(Default)]
-pub struct Questions(Vec<Question>);
+pub struct Questions {
+    drawn: Vec<Question>,
+    /// The windows the system's boxes hang on; None: it stands before the whole app.
+    boxes: Vec<Option<WindowId>>,
+}
 
 struct Global_(Entity<Questions>);
 impl Global for Global_ {}
@@ -75,7 +90,7 @@ pub fn ask_picking(
     };
     let all = cx.global::<Global_>().0.clone();
     all.update(cx, |q, cx| {
-        q.0.push(question);
+        q.drawn.push(question);
         cx.notify();
     });
     window.focus(&focus, cx);
@@ -84,24 +99,177 @@ pub fn ask_picking(
 
 /// Yes or no: `run` runs on yes.
 pub fn confirm(title: impl Into<String>, text: impl Into<String>, yes: String, window: &mut Window, cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
-    let buttons = vec![(orbiterm_base::t("common.cancel"), Kind::Plain), (yes, Kind::Danger)];
-    ask(title, text, buttons, window, cx, move |answer, window, cx| {
+    ask(title, text, yes_no(yes), window, cx, on_yes(run));
+}
+
+fn yes_no(yes: String) -> Vec<(String, Kind)> {
+    vec![(t("common.cancel"), Kind::Plain), (yes, Kind::Danger)]
+}
+
+fn on_yes(run: impl FnOnce(&mut Window, &mut App) + 'static) -> impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static {
+    move |answer, window, cx| {
         if answer == Some(1) {
             run(window, cx);
         }
-    });
+    }
 }
 
 /// Something to know, with nothing to choose.
 pub fn say(title: impl Into<String>, text: impl Into<String>, window: &mut Window, cx: &mut App) {
-    ask(title, text, vec![(orbiterm_base::t("common.ok"), Kind::Main)], window, cx, |_, _, _| {});
+    ask(title, text, vec![(t("common.ok"), Kind::Main)], window, cx, |_, _, _| {});
+}
+
+/// The system's box: AppKit's style and Windows' sign.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Look {
+    Warning,
+    Info,
+    /// An alert nobody gave a style, which is a warning on the Mac; the i on Windows.
+    Plain,
+}
+
+/// A question in the system's own box, asked like a drawn one: `ask::system(Look::Warning).confirm(…)`. A hidden run draws it.
+pub fn system(look: Look) -> System {
+    System { look, sheet: false, careful: false, red: false, free: false, mac_only: false }
+}
+
+pub struct System {
+    look: Look,
+    sheet: bool,
+    careful: bool,
+    red: bool,
+    free: bool,
+    mac_only: bool,
+}
+
+/// What the system's box shows. Its buttons begin with the one the Mac puts first (at the right, on top) and gives Return.
+struct Asked {
+    look: Look,
+    title: String,
+    text: String,
+    buttons: Vec<String>,
+    /// Windows': the one Enter takes.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    enter: usize,
+    #[cfg_attr(windows, allow(dead_code))]
+    esc: Option<usize>,
+    #[cfg_attr(windows, allow(dead_code))]
+    sheet: bool,
+    #[cfg_attr(windows, allow(dead_code))]
+    red: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    free: bool,
+}
+
+impl System {
+    /// The Mac's hangs on the window; else it stands before the whole app.
+    pub fn sheet(mut self) -> System {
+        self.sheet = true;
+        self
+    }
+
+    /// Enter takes Cancel on Windows.
+    pub fn careful(mut self) -> System {
+        self.careful = true;
+        self
+    }
+
+    /// The Mac's marks the first button as one that destroys.
+    pub fn red(mut self) -> System {
+        self.red = true;
+        self
+    }
+
+    /// Windows' belongs to no window.
+    pub fn free(mut self) -> System {
+        self.free = true;
+        self
+    }
+
+    /// Windows' page draws this one itself.
+    pub fn mac_only(mut self) -> System {
+        self.mac_only = true;
+        self
+    }
+
+    /// `ask`. A drawn box has its main button at the right end, the system's list begins with it: such a row is turned round.
+    pub fn ask(
+        self,
+        title: impl Into<String>,
+        text: impl Into<String>,
+        buttons: Vec<(String, Kind)>,
+        window: &mut Window,
+        cx: &mut App,
+        answer: impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static,
+    ) {
+        let turned = buttons.len() > 1 && buttons.last().is_some_and(|b| b.1 != Kind::Plain);
+        let cancel = buttons.iter().position(|b| b.0 == t("common.cancel"));
+        let mut enter = if turned { buttons.len() - 1 } else { buttons.iter().position(|b| b.1 != Kind::Plain).unwrap_or(0) };
+        if cfg!(windows) && self.careful {
+            enter = cancel.unwrap_or(enter);
+        }
+        if !may_show() || (cfg!(windows) && self.mac_only) {
+            return ask_picking(title, text, buttons, enter, window, cx, answer);
+        }
+        let mut order: Vec<usize> = (0..buttons.len()).collect();
+        if turned {
+            order.reverse();
+        }
+        let place = |button: usize| order.iter().position(|o| *o == button);
+        let asked = Asked {
+            look: self.look,
+            title: title.into(),
+            text: text.into(),
+            enter: place(enter).unwrap_or(0),
+            esc: cancel.and_then(place),
+            sheet: self.sheet,
+            red: self.red,
+            free: self.free,
+            buttons: order.iter().map(|i| buttons[*i].0.clone()).collect(),
+        };
+        // The Mac's free box holds the whole app; a sheet and Windows' their window.
+        let holds = (cfg!(windows) || self.sheet).then(|| window.window_handle().window_id());
+        let all = cx.global::<Global_>().0.clone();
+        all.update(cx, |q, _| q.boxes.push(holds));
+        let (tell, told) = async_channel::bounded(1);
+        native::show(asked, window, tell);
+        window
+            .spawn(cx, async move |cx| {
+                let picked = told.recv().await.ok().flatten().and_then(|n| order.get(n).copied());
+                all.update(cx, |q, _| {
+                    if let Some(i) = q.boxes.iter().position(|b| *b == holds) {
+                        q.boxes.remove(i);
+                    }
+                });
+                // An error: the window closed while the box was open.
+                let _ = cx.update(|window, cx| answer(picked, window, cx));
+            })
+            .detach();
+    }
+
+    /// `confirm`.
+    pub fn confirm(self, title: impl Into<String>, text: impl Into<String>, yes: String, window: &mut Window, cx: &mut App, run: impl FnOnce(&mut Window, &mut App) + 'static) {
+        self.ask(title, text, yes_no(yes), window, cx, on_yes(run));
+    }
+
+    /// `say`.
+    pub fn say(self, title: impl Into<String>, text: impl Into<String>, window: &mut Window, cx: &mut App) {
+        self.ask(title, text, vec![(t("common.ok"), Kind::Main)], window, cx, |_, _, _| {});
+    }
+}
+
+/// A question waits for its answer over this window, drawn or the system's.
+pub fn is_open(window: &Window, cx: &App) -> bool {
+    let id = window.window_handle().window_id();
+    let all = cx.global::<Global_>().0.read(cx);
+    all.drawn.iter().any(|q| q.window == id) || all.boxes.iter().any(|b| b.is_none_or(|b| b == id))
 }
 
 /// The question to draw over this window, if there is one.
 pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
     let all = cx.global::<Global_>().0.clone();
     let id = window.window_handle().window_id();
-    let q = all.read(cx).0.iter().rfind(|q| q.window == id)?;
+    let q = all.read(cx).drawn.iter().rfind(|q| q.window == id)?;
     let buttons = q.buttons.iter().enumerate().map(|(i, (label, kind))| {
         let all = all.clone();
         div()
@@ -145,7 +313,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                             let by = match ev.keystroke.key.as_str() {
                                 "escape" => return finish(&keys, id, None, window, cx),
                                 "enter" | "space" => {
-                                    let picked = keys.read(cx).0.iter().rfind(|q| q.window == id).map(|q| q.picked);
+                                    let picked = keys.read(cx).drawn.iter().rfind(|q| q.window == id).map(|q| q.picked);
                                     return finish(&keys, id, picked, window, cx);
                                 }
                                 "left" => -1,
@@ -154,7 +322,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                                 _ => return,
                             };
                             keys.update(cx, |all, cx| {
-                                if let Some(q) = all.0.iter_mut().rfind(|q| q.window == id) {
+                                if let Some(q) = all.drawn.iter_mut().rfind(|q| q.window == id) {
                                     q.picked = (q.picked as isize + by).rem_euclid(q.buttons.len() as isize) as usize;
                                     cx.notify();
                                 }
@@ -186,8 +354,8 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
 fn finish(all: &Entity<Questions>, id: WindowId, answer: Option<usize>, window: &mut Window, cx: &mut App) {
     let question = all.update(cx, |all, cx| {
         cx.notify();
-        let at = all.0.iter().rposition(|q| q.window == id)?;
-        Some(all.0.remove(at))
+        let at = all.drawn.iter().rposition(|q| q.window == id)?;
+        Some(all.drawn.remove(at))
     });
     let Some(q) = question else { return };
     if let Some(before) = q.before {

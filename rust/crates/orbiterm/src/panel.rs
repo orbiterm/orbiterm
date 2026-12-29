@@ -182,6 +182,27 @@ mod system {
             }
         }
 
+        /// Exactly there on the screen (its points as GPUI counts them), over the pinned windows too, the keyboard staying where it is.
+        pub fn over(&self, b: Bounds<Pixels>, _scale: f32) {
+            unsafe {
+                let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+                let first: *mut AnyObject = msg_send![screens, firstObject];
+                if first.is_null() {
+                    return;
+                }
+                // The Mac's places count up from the bottom of the first display.
+                let whole: Rect = msg_send![first, frame];
+                let of = |v: Pixels| f64::from(f32::from(v));
+                let frame = Rect(Pair(of(b.origin.x), whole.1.1 - of(b.origin.y) - of(b.size.height)), Extent(of(b.size.width), of(b.size.height)));
+                let _: () = msg_send![&*self.0, setLevel: FLOATING + 1];
+                let _: () = msg_send![&*self.0, setHasShadow: false];
+                let _: () = msg_send![&*self.0, setFrame: frame, display: true];
+                if !hidden() {
+                    let _: () = msg_send![&*self.0, orderFrontRegardless];
+                }
+            }
+        }
+
         pub fn hide(&self) {
             unsafe {
                 let _: () = msg_send![&*self.0, orderOut: std::ptr::null::<AnyObject>()];
@@ -236,6 +257,16 @@ mod system {
                 let (x, y) = spot_in(spot, (w, h), (width, height), MARGIN * scale);
                 let show = if hidden() { 0 } else { SWP_SHOWWINDOW };
                 SetWindowPos(self.0, HWND_TOPMOST, area.left + x as i32, area.top + y as i32, width as i32, height as i32, SWP_NOACTIVATE | show);
+            }
+        }
+
+        /// Exactly there on the screen (in the points of a window with this scale), over the pinned windows too, the keyboard staying where
+        /// it is.
+        pub fn over(&self, b: Bounds<Pixels>, scale: f32) {
+            let of = |v: Pixels| (f32::from(v) * scale).round() as i32;
+            let show = if hidden() { 0 } else { SWP_SHOWWINDOW };
+            unsafe {
+                SetWindowPos(self.0, HWND_TOPMOST, of(b.origin.x), of(b.origin.y), of(b.size.width), of(b.size.height), SWP_NOACTIVATE | show);
             }
         }
 

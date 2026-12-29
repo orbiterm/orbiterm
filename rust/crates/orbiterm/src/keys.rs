@@ -48,10 +48,6 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &CreatePr, cx| in_main(cx, |window, cx| worktrees::ship_front("create", window, cx)));
     cx.on_action(|_: &MergeWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("merge", window, cx)));
     cx.on_action(|_: &DeleteWorktree, cx| in_main(cx, |window, cx| worktrees::ship_front("delete", window, cx)));
-    // The Edit menu's own, where a text field or a note has the keyboard: a terminal takes them itself.
-    cx.on_action(|_: &Copy, cx| to_text(gpui_base::input::Copy.boxed_clone(), cx));
-    cx.on_action(|_: &Paste, cx| to_text(gpui_base::input::Paste.boxed_clone(), cx));
-    cx.on_action(|_: &SelectAll, cx| to_text(gpui_base::input::SelectAll.boxed_clone(), cx));
     cx.on_action(|_: &Find, cx| {
         if !crate::window::find(cx) {
             cx.propagate();
@@ -72,7 +68,14 @@ pub fn init(cx: &mut App) {
     };
     cx.on_action(move |_: &Minimize, cx| on_window(cx, |w, _| native::minimize(w)));
     cx.on_action(move |_: &Zoom, cx| on_window(cx, |w, _| w.zoom_window()));
-    cx.on_action(move |_: &ToggleFullScreen, cx| on_window(cx, |w, _| w.toggle_fullscreen()));
+    cx.on_action(move |_: &ToggleFullScreen, cx| {
+        // A hidden run (pictures, checks) never takes a real display.
+        if std::env::var_os("ORBITERM_HIDDEN").is_some() {
+            tracing::warn!("full screen asked (hidden run: not done)");
+        } else {
+            on_window(cx, |w, _| w.toggle_fullscreen());
+        }
+    });
     cx.on_action(move |_: &CloseWindow, cx| on_window(cx, desk::close_window));
     cx.on_action(move |_: &ClaudeAccount, cx| on_window(cx, accounts::menu_of_front));
     cx.on_action(move |_: &ShortcutsWheel, cx| on_window(cx, |window, cx| orbiterm_ui_overlay::open_ring(window.mouse_position(), window, cx)));
@@ -91,10 +94,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(move |_: &KeyboardShortcuts, cx| on_window(cx, orbiterm_ui_settings::open_cheatsheet));
     #[cfg(target_os = "macos")]
     cx.on_action(|_: &About, _| native::about());
-    // A box of the system's would hold the whole app up while it is open.
+    // Electron's panel: the system's box with the name and the version under each other.
     #[cfg(not(target_os = "macos"))]
     cx.on_action(move |_: &About, cx| {
-        on_window(cx, |window, cx| ui::ask::say("Orbiterm", tp("messages.updated.on", &[("version", crate::server::VERSION)]), window, cx));
+        on_window(cx, |window, cx| ui::ask::system(ui::ask::Look::Info).free().say(format!("Orbiterm\r\n{}", crate::server::VERSION), "", window, cx));
     });
     cx.on_action(|_: &BringAllToFront, cx| cx.defer(bring_all_to_front));
     cx.on_action(move |_: &EndTerminal, cx| {
@@ -139,18 +142,10 @@ fn to_tabs(action: Box<dyn Action>, cx: &mut App) {
         let Some(active) = in_front(cx) else { return };
         let Some(tabs) = desk::Desk::global(cx).read(cx).in_window(active) else { return };
         let _ = active.update(cx, |_, window, cx| {
-            if !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
+            if !ui::layer::has_sheet(window, cx) && !ui::ask::is_open(window, cx) {
                 tabs.focus_handle(cx).dispatch_action(action.as_ref(), window, cx);
             }
         });
-    });
-}
-
-fn to_text(action: Box<dyn Action>, cx: &mut App) {
-    cx.defer(move |cx| {
-        if let Some(active) = in_front(cx) {
-            let _ = active.update(cx, |_, window, cx| window.dispatch_action(action, cx));
-        }
     });
 }
 
@@ -234,7 +229,11 @@ fn keystroke(combo: &str) -> Option<String> {
 /// nothing to do with it.
 fn context(id: &str) -> Option<&'static str> {
     if cfg!(target_os = "macos") {
-        None
+        // A key without a context outranks a field's own (it counts as the deepest): a text field that takes Cmd+Return (the
+        // commit box, a ship sheet's description) would never see it. As in the web page: the field first, else the menu.
+        // In the main window the key counts at the window's own depth, so a field's Return binding comes first and the
+        // full screen only when the field lets it pass; elsewhere it counts outside fields.
+        if id == "fullScreen" { Some("Main || !Input") } else { None }
     } else if id == "shortcutsWheel" {
         // Antigravity approves its subagents' steps with Ctrl+K: while it runs in a terminal that key is its own (the Ring is
         // still the middle mouse button away).

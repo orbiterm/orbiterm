@@ -1,6 +1,6 @@
 //! The mouse on the page: placing the caret, selecting, picking blocks up, the wheel.
 
-use super::{files, geom, Drag, EditorEvent, NoteEditor, Pos, STEP};
+use super::{files, geom, Drag, NoteEditor, Pos, STEP};
 use gpui::*;
 use orbiterm_notes::document::Block;
 use orbiterm_notes::util::len16;
@@ -110,7 +110,7 @@ impl NoteEditor {
             _ => self.set_caret(p, ev.modifiers.shift),
         }
         self.drag = Some(Drag::Text { from: self.anchor.unwrap_or(p) });
-        cx.emit(EditorEvent::Caret);
+        self.caret_moved(cx);
         cx.notify();
     }
 
@@ -152,7 +152,7 @@ impl NoteEditor {
                 self.set_caret(to, false);
                 self.anchor = (to != from).then_some(from);
                 self.link_down = self.link_down.take().filter(|l| (self.pointer - l.at).magnitude() <= STILL as f64);
-                cx.emit(EditorEvent::Caret);
+                self.caret_moved(cx);
             }
             Some(Drag::Blocks { from }) => {
                 let i = self.block_at_y(y.clamp(0.0, end));
@@ -171,7 +171,7 @@ impl NoteEditor {
                 let to = self.text_near(x, y.clamp(-1.0, end), window);
                 self.set_caret(to, false);
                 self.anchor = (to != from).then_some(from);
-                cx.emit(EditorEvent::Caret);
+                self.caret_moved(cx);
             }
             Some(Drag::Grip { unit, at, .. }) => {
                 if !self.moved(at) {

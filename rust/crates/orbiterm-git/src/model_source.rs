@@ -105,6 +105,10 @@ impl model::WorktreeSource for GitWorktrees {
         Some(model::WorktreeInfo { main: i.main, top: i.top, branch: i.branch, sub: i.sub, linked: i.linked })
     }
 
+    fn linked_root(&self, dir: &str) -> bool {
+        worktrees::is_linked_root(dir)
+    }
+
     fn real(&self, cwd: &str) -> String {
         worktrees::real(cwd)
     }

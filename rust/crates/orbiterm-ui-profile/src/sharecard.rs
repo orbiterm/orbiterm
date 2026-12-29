@@ -440,11 +440,15 @@ impl ShareCard {
     // ---------- how it looks ----------
 
     fn picture(&self, width: f32, cx: &App) -> Stateful<Div> {
-        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(c("bg")).border_1().border_color(ca("accent", 0.24));
+        let mut lights = vec![BoxShadow { offset: point(px(0.0), px(16.0)), ..ui::notice::light(black().opacity(0.55), 40.0) }];
+        if self.inbox {
+            lights.push(ui::notice::light(ca("accent", 0.1), 48.0));
+        }
+        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(c("bg")).border_1().border_color(ca("accent", if self.inbox { 0.35 } else { 0.24 })).shadow(lights);
         match &self.made {
             Load::Ready(m) => {
                 let light = svg().data(LIGHT.as_bytes()).absolute().top_0().w_full().h_full().text_color(rgb(0xfff4e6));
-                let sweep = Animation::new(Duration::from_millis(900)).with_easing(ease_out_quint());
+                let sweep = Animation::new(Duration::from_millis(1150)).with_easing(|k| ui::ease::ease_out(((k * 1150.0 - 250.0) / 900.0).max(0.0)));
                 frame
                     .role(Role::Image)
                     .aria_label(t("profile.share.title"))
@@ -667,7 +671,7 @@ pub fn week_card(start: &str, window: &mut Window, cx: &mut App) -> AnyElement {
     window.use_keyed_state(key, cx, |_, cx| ShareCard::new(Some(start.to_owned()), true, cx)).into_any_element()
 }
 
-const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 440" preserveAspectRatio="none"><defs><linearGradient id="l" gradientUnits="userSpaceOnUse" x1="0" y1="180" x2="352" y2="270"><stop offset=".38" stop-opacity="0"/><stop offset=".5" stop-opacity=".16"/><stop offset=".62" stop-opacity="0"/></linearGradient></defs><rect width="352" height="440" fill="url(#l)"/></svg>"##;
+const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 440" preserveAspectRatio="none"><defs><linearGradient id="l" gradientUnits="userSpaceOnUse" x1="-43.2" y1="161.3" x2="395.2" y2="278.7"><stop offset=".38" stop-opacity="0"/><stop offset=".5" stop-opacity=".16"/><stop offset=".62" stop-opacity="0"/></linearGradient></defs><rect width="352" height="440" fill="url(#l)"/></svg>"##;
 pub const SHARE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.25V1.75M5.25 4.5 8 1.75l2.75 2.75"/><path d="M5.75 6.75H4.5a1.25 1.25 0 0 0-1.25 1.25v5a1.25 1.25 0 0 0 1.25 1.25h7a1.25 1.25 0 0 0 1.25-1.25V8a1.25 1.25 0 0 0-1.25-1.25h-1.25"/></svg>"##;
 const COPY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></svg>"##;
 const CHECK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3.25 8.5 3 3 6.5-7"/></svg>"##;

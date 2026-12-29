@@ -87,16 +87,6 @@ impl Vt {
         (col, row)
     }
 
-    pub(super) fn cursor_position(&self) -> CellPosition {
-        let (mut col, mut row) = (0u16, 0u16);
-        unsafe {
-            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_X, &mut col as *mut _ as *mut c_void);
-            ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &mut row as *mut _ as *mut c_void);
-        }
-        let reference = self.grid_ref(GHOSTTY_POINT_TAG_ACTIVE, col, row as u32).expect("cursor is in the active screen");
-        self.cell_position(&reference).expect("cursor is in the screen")
-    }
-
     pub(super) fn cell_position(&self, reference: &GhosttyGridRef) -> Option<CellPosition> {
         let mut point = GhosttyPointCoordinate::default();
         (unsafe { ghostty_terminal_point_from_grid_ref(self.term, reference, GHOSTTY_POINT_TAG_SCREEN, &mut point) } == GHOSTTY_SUCCESS)
@@ -112,50 +102,6 @@ impl Vt {
     pub fn selection_positions(&self) -> Option<SelectionPositions> {
         let selection = self.selection()?;
         Some(SelectionPositions { start: self.cell_position(&selection.start)?, end: self.cell_position(&selection.end)? })
-    }
-
-    pub fn select_at(&mut self, at: Option<CellPosition>, to: Option<CellPosition>, mode: &str) -> Result<(), String> {
-        if !matches!(mode, "cell" | "word" | "line") {
-            return Err("terminal.select mode is cell, word or line".into());
-        }
-        let at = at.unwrap_or_else(|| self.cursor_position());
-        let reference = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, at.col, at.row).ok_or("terminal.select at is outside the screen and history")?;
-        let mut selection = GhosttySelection {
-            size: std::mem::size_of::<GhosttySelection>(), start: reference, end: reference, ..Default::default()
-        };
-        let result = if let Some(to) = to {
-            selection.end = self.grid_ref(GHOSTTY_POINT_TAG_SCREEN, to.col, to.row)
-                .ok_or("terminal.select to is outside the screen and history")?;
-            if mode == "line" {
-                let last_col = self.cols.saturating_sub(1);
-                (selection.start.x, selection.end.x) = if at.row <= to.row { (0, last_col) } else { (last_col, 0) };
-            }
-            GHOSTTY_SUCCESS
-        } else {
-            match mode {
-                "word" => {
-                    let options = GhosttyTerminalSelectWordOptions { size: std::mem::size_of::<GhosttyTerminalSelectWordOptions>(), ref_: reference, ..Default::default() };
-                    unsafe { ghostty_terminal_select_word(self.term, &options, &mut selection) }
-                }
-                "line" => {
-                    let options = GhosttyTerminalSelectLineOptions { size: std::mem::size_of::<GhosttyTerminalSelectLineOptions>(), ref_: reference, semantic_prompt_boundary: true, ..Default::default() };
-                    unsafe { ghostty_terminal_select_line(self.term, &options, &mut selection) }
-                }
-                _ => GHOSTTY_SUCCESS,
-            }
-        };
-        if result == GHOSTTY_NO_VALUE {
-            self.clear_selection();
-            return Ok(());
-        }
-        if result != GHOSTTY_SUCCESS {
-            return Err("terminal.select could not select that cell".into());
-        }
-        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void); }
-        if let Some(to) = to {
-            self.follow_selection_row(to.row);
-        }
-        Ok(())
     }
 
     pub fn reset_selection_gesture(&mut self) {
@@ -175,41 +121,6 @@ impl Vt {
         selection.end = end;
         unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void) };
         true
-    }
-
-    pub fn adjust_selection(&mut self, direction: &str) -> Result<(), String> {
-        let adjustment = match direction {
-            "left" => GHOSTTY_SELECTION_ADJUST_LEFT,
-            "right" => GHOSTTY_SELECTION_ADJUST_RIGHT,
-            "up" => GHOSTTY_SELECTION_ADJUST_UP,
-            "down" => GHOSTTY_SELECTION_ADJUST_DOWN,
-            "page_up" => GHOSTTY_SELECTION_ADJUST_PAGE_UP,
-            "page_down" => GHOSTTY_SELECTION_ADJUST_PAGE_DOWN,
-            "home" => GHOSTTY_SELECTION_ADJUST_HOME,
-            "end" => GHOSTTY_SELECTION_ADJUST_END,
-            "line_start" => GHOSTTY_SELECTION_ADJUST_BEGINNING_OF_LINE,
-            "line_end" => GHOSTTY_SELECTION_ADJUST_END_OF_LINE,
-            _ => return Err("terminal.adjust_selection direction is left, right, up, down, page_up, page_down, home, end, line_start or line_end".into()),
-        };
-        let mut selection = self.selection().ok_or("terminal.adjust_selection needs a selection")?;
-        if unsafe { ghostty_terminal_selection_adjust(self.term, &mut selection, adjustment) } != GHOSTTY_SUCCESS {
-            return Err("terminal.adjust_selection could not move the selection".into());
-        }
-        // Convert before installing the snapshot: any mutating call invalidates its refs.
-        let end = self.cell_position(&selection.end).ok_or("selection end is outside the screen")?;
-        unsafe { ghostty_terminal_set(self.term, GHOSTTY_TERMINAL_OPT_SELECTION, &selection as *const _ as *const c_void); }
-        self.follow_selection_row(end.row);
-        Ok(())
-    }
-
-    pub(super) fn follow_selection_row(&mut self, row: u32) {
-        let scrollbar = self.scrollbar();
-        let row = u64::from(row);
-        if row < scrollbar.offset {
-            self.scroll_to_row(row as usize);
-        } else if row >= scrollbar.offset.saturating_add(scrollbar.len) {
-            self.scroll_to_row(row.saturating_sub(scrollbar.len.saturating_sub(1)) as usize);
-        }
     }
 
     /// Select the active screen and its history without formatting or copying text.

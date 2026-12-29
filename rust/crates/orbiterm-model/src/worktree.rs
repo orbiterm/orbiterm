@@ -41,6 +41,10 @@ pub struct ShipView {
 pub trait WorktreeSource: Send + Sync {
     /// What `cwd` is, by its `.git` (None: not in a repo, or not an absolute path).
     fn info(&self, cwd: &str) -> Option<WorktreeInfo>;
+    /// Whether `dir` is the root of a linked worktree: one look at its `.git`, for a list of many folders.
+    fn linked_root(&self, _dir: &str) -> bool {
+        false
+    }
     /// The path with links resolved (as given when it doesn't exist).
     fn real(&self, cwd: &str) -> String {
         cwd.to_owned()

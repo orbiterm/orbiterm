@@ -4,18 +4,15 @@ use crate::ui::online::{Online, OnlineEvent};
 use anyhow::{Result, anyhow};
 use gpui::*;
 use orbiterm_cloud::Client;
-use orbiterm_cloud::client::{NotesTicket, sha256_hex};
+use orbiterm_cloud::attachments as server_files;
+use orbiterm_cloud::client::NotesTicket;
 use orbiterm_cloud::notesocket::{NoteSocket, Said};
 use orbiterm_notes::attachments;
 use orbiterm_notes::line::{LineEvents, NotesServer, Socket, SocketEvent, Ticket};
 use orbiterm_notes::sync::Sharing;
 use orbiterm_ui_notes as notes;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// The API's own limit for a file.
-const MAX_FILE: u64 = 20 << 20;
 
 struct Server(Client);
 
@@ -65,71 +62,17 @@ impl NotesServer for Server {
 struct Files(Client);
 
 impl notes::transfer::Files for Files {
-    /// The API checks and signs, the bytes go straight to the storage with the headers it signed, the API looks at what
-    /// arrived. The attachment's id, or the API's code.
     fn upload(&self, data: &[u8], sha: &str, note: &str, name: &str, mime: &str) -> Result<String, String> {
-        if sha256_hex(data) != sha {
-            return Err("changed".into());
-        }
-        let ask = json!({ "name": name, "size": data.len(), "mime": mime, "sha256": sha });
-        let made = self.0.call("POST", &format!("v1/notes/{note}/attachments"), Some(&ask)).map_err(|e| e.code)?;
-        let id = made["id"].as_str().ok_or("bad_answer")?.to_owned();
-        // The same file is in this note already: nothing to send.
-        if made["done"] == true {
-            return Ok(id);
-        }
-        let (url, headers) = made["url"].as_str().zip(made["headers"].as_object()).ok_or("bad_answer")?;
-        let mut put = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(300)).build().put(url);
-        for (k, v) in headers.iter().filter(|(k, _)| !k.eq_ignore_ascii_case("content-length")) {
-            put = put.set(k, v.as_str().ok_or("bad_answer")?);
-        }
-        match put.send_bytes(data) {
-            Ok(_) => {}
-            Err(ureq::Error::Status(status, _)) => return Err(format!("put_{status}")),
-            Err(_) => return Err("offline".into()),
-        }
-        self.0.call("POST", &format!("v1/attachments/{id}/done"), Some(&json!({}))).map_err(|e| e.code)?;
-        Ok(id)
+        server_files::upload(&self.0, data, sha, note, name, mime)
     }
 
-    /// The bytes with their SHA-256 and the server's name for the file, checked against what the API says it has.
     fn download(&self, att: &str) -> Result<(Vec<u8>, String, Option<String>), String> {
-        let path = format!("v1/attachments/{att}/file");
-        let mut tries = 0;
-        let (data, headers) = loop {
-            match self.0.file_data(&path, MAX_FILE) {
-                Ok(got) => break got,
-                // Another computer of the account has both places.
-                Err(e) if e.code == "too_many_downloads" && tries < 40 => {
-                    tries += 1;
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-                Err(e) => return Err(e.code),
-            }
-        };
-        let header = |k: &str| headers.get(k).map(String::as_str);
-        let sha = header("x-attachment-sha256").filter(|s| s.len() == 64).ok_or("bad_answer")?.to_owned();
-        let size: usize = header("x-attachment-size").and_then(|s| s.parse().ok()).ok_or("bad_answer")?;
-        if data.len() != size || sha256_hex(&data) != sha {
-            return Err("damaged".into());
-        }
-        if attachments::looks_like_program(&data) {
+        let got = server_files::download(&self.0, att)?;
+        if attachments::looks_like_program(&got.data) {
             return Err("blocked_type".into());
         }
-        let name = header("x-attachment-name").map(|n| attachments::clean_name(&percent_decoded(n)));
-        Ok((data, sha, name))
+        Ok((got.data, got.sha, got.name.as_deref().map(attachments::clean_name)))
     }
-}
-
-fn percent_decoded(s: &str) -> String {
-    let mut out = Vec::with_capacity(s.len());
-    let mut rest = s.as_bytes();
-    while let [first, tail @ ..] = rest {
-        let hex = tail.get(..2).filter(|_| *first == b'%').and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-        out.push(hex.unwrap_or(*first));
-        rest = if hex.is_some() { &tail[2..] } else { tail };
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 struct Shared(Arc<Sharing>);

@@ -1,11 +1,11 @@
 //! Quitting: asked about while terminals run, then every one of them ends with all it started. On Windows they live in the
 //! session host and go on, unless the user wants them ended with the app.
 
-use crate::ui::ask::{self, Kind};
+use crate::ui::ask::{self, Kind, Look};
 use crate::ui::layer;
 use crate::restore::Back;
 use crate::window::{self, MainWindow};
-use crate::{mcp, server};
+use crate::{cleanup, mcp, server};
 use gpui::*;
 use crate::hub::Hub;
 use orbiterm_base::{prefs, t, tp};
@@ -28,6 +28,8 @@ static ASKED: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 
 /// The Dock's Quit, a logout and the like come here as well as ⌘Q.
 pub fn init(cx: &mut App) {
+    // Once everybody who hears of the end has set what it wants kept.
+    cx.on_app_quit(|_| async { prefs::flush() }).detach();
     let (tx, asked) = async_channel::bounded(1);
     if ASKED.set(tx).is_err() {
         return;
@@ -155,9 +157,7 @@ async fn agreed(for_update: bool, cx: &mut AsyncApp) -> bool {
         };
         window::come_up(window, false, cx);
         let buttons = vec![(yes, Kind::Danger), (t("common.cancel"), Kind::Plain)];
-        // Windows' own box takes Cancel on Enter, the Mac's takes the first button.
-        let enter = if cfg!(windows) { 1 } else { 0 };
-        ask::ask_picking(title, text, buttons, enter, window, cx, move |answer, _, _| _ = tx.try_send(answer == Some(0)));
+        ask::system(Look::Warning).careful().ask(title, text, buttons, window, cx, move |answer, _, _| _ = tx.try_send(answer == Some(0)));
         true
     });
     if asked == Some(true) { answer.recv().await.unwrap_or(false) } else { true }
@@ -172,6 +172,7 @@ fn leave(for_update: bool, cx: &mut App) {
     };
     window::with_main_app(cx, |main: &mut MainWindow, cx| main.leave(back, cx));
     mcp::stop(cx);
+    cleanup::quit(cx);
     orbiterm_ui_notes::close(cx);
     // Gone from the screen at once: ending everything takes up to three seconds.
     cx.hide();

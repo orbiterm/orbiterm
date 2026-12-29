@@ -20,6 +20,7 @@ use crate::state;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Copy, Cut, Paste, SelectAll};
+pub(crate) use orbiterm_base::json::text as str_in;
 use orbiterm_notes::document::Block;
 use orbiterm_notes::library::Library;
 use orbiterm_notes::util::len16;
@@ -115,6 +116,15 @@ pub enum EditorEvent {
     Leave,
 }
 
+/// The caret and the far end of a selection as places that stay with their letters, as of the last time they moved: what somebody
+/// else writes in the block (before them, after them, or both at once) leaves them where the letters are.
+pub(crate) struct Held {
+    caret: Pos,
+    anchor: Option<Pos>,
+    at: Value,
+    from: Option<Value>,
+}
+
 /// What the pressed button is doing.
 pub(crate) enum Drag {
     /// Selecting text, from the place it began at.
@@ -144,6 +154,7 @@ pub struct NoteEditor {
     tops_dirty: bool,
     pub caret: Pos,
     pub anchor: Option<Pos>,
+    held: Option<Held>,
     /// Whole blocks selected (first and last), as they light up.
     pub bsel: Option<(usize, usize)>,
     /// The block a first ⌘A selected the text of: the next one takes every block.
@@ -252,6 +263,7 @@ impl NoteEditor {
             tops: vec![0.0],
             tops_dirty: false,
             caret: Pos::default(),
+            held: None,
             anchor: None,
             bsel: None,
             first_a: None,
@@ -357,6 +369,7 @@ impl NoteEditor {
 
     /// Reads the blocks again from the document. The caret and the selection stay in their blocks.
     pub fn reload(&mut self) {
+        let held = self.held.take().filter(|h| h.caret == self.caret && h.anchor == self.anchor);
         let (list, waiting) = self.lib.with_doc(&self.id, |d| (d.list(), d.waiting())).unwrap_or_default();
         let was = std::mem::replace(&mut self.blocks, list);
         self.waiting = waiting;
@@ -402,11 +415,33 @@ impl NoteEditor {
             };
             Pos { b, at: at.min(len16(now)) }
         };
-        let (caret, anchor) = (follow(self.caret), self.anchor.map(follow));
+        // The places the caret and the anchor were held at, where the letters are now; else the change is read from the text.
+        let sticky = held.and_then(|h| self.lib.with_doc(&self.id, |d| Some((d.abs_pos(&h.at)?, match &h.from { Some(f) => Some(d.abs_pos(f)?), None => None }))).flatten());
+        let place = |(id, at): (String, usize)| self.index.get(&id).map(|b| Pos { b: *b, at: at.min(len16(&self.blocks[*b].text)) });
+        let held_at = sticky.and_then(|(c, a)| Some((place(c)?, a.map(place).map_or(Some(None), |p| p.map(Some))?)));
+        let (caret, anchor) = held_at.unwrap_or_else(|| (follow(self.caret), self.anchor.map(follow)));
         let marked = self.marked.clone().map(|m| follow(Pos { b: self.caret.b, at: m.start }).at..follow(Pos { b: self.caret.b, at: m.end }).at);
         let bsel = self.bsel.map(|(a, z)| (follow(Pos { b: a, at: 0 }).b, follow(Pos { b: z, at: 0 }).b)).map(|(a, z)| (a.min(z), a.max(z)));
         (self.caret, self.anchor, self.bsel, self.marked) = (caret, anchor, bsel, marked);
+        self.hold();
         self.find_again();
+    }
+
+    /// Takes note of where the caret and the anchor are, for the next change that comes from outside.
+    pub(crate) fn hold(&mut self) {
+        let (caret, anchor) = (self.caret, self.anchor);
+        self.held = if self.waiting {
+            None
+        } else {
+            let at = |d: &orbiterm_notes::document::NoteDoc, p: Pos| d.rel_pos(&self.blocks.get(p.b)?.id, p.at, true);
+            self.lib.with_doc(&self.id, |d| Some(Held { caret, anchor, at: at(d, caret)?, from: match anchor { Some(a) => Some(at(d, a)?), None => None } })).flatten()
+        };
+    }
+
+    /// The caret moved: held, and a shared note tells the others.
+    pub(crate) fn caret_moved(&mut self, cx: &mut Context<Self>) {
+        self.hold();
+        cx.emit(EditorEvent::Caret);
     }
 
     /// The numbers of the numbered blocks, each level counting for itself (as the note's text has them).
@@ -663,11 +698,6 @@ impl NoteEditor {
     pub fn title(&self) -> String {
         orbiterm_notes::note::title_of(&self.blocks)
     }
-}
-
-/// `v` as text, "" when it isn't one.
-pub(crate) fn str_in<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 impl Render for NoteEditor {

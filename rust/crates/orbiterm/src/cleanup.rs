@@ -3,11 +3,12 @@
 
 use crate::home::Home;
 use crate::hub::{Hub, HubEvent};
-use crate::{desk, worktrees};
+use crate::workspace::{Along, Card, Workspace, end_ai};
+use crate::{desk, outside, worktrees};
 use gpui::*;
-use orbiterm_base::{now_ms, proc};
+use orbiterm_base::{now_ms, proc, t};
 use orbiterm_engine::cleanup::{
-    ChatBrief, ChatCandidate, Cleanup, CleanupHost, EndChat, GitWorktree, Leftover, MemState, RunawayItem, SessionRoot, TrashResult, Tree, WorktreeInfoLite, WorktreeProof,
+    ChatBrief, ChatCandidate, Cleanup, CleanupHost, EndChat, GitWorktree, Leftover, MemState, News, RunawayItem, SessionRoot, TrashResult, Tree, WorktreeInfoLite, WorktreeProof,
 };
 use orbiterm_engine::memory;
 use orbiterm_engine::runaways::{Item as RunawayFound, Left as LeftFound};
@@ -49,7 +50,7 @@ impl CleanupHost for AppHost {
         let alive: HashSet<i32> = pids.iter().copied().collect();
         let root = |s: Arc<session::Session>| {
             let pid = s.pid().filter(|p| alive.contains(p))?;
-            Some(SessionRoot { name: s.name(), pid, started: proc::info(pid)?.started })
+            Some(SessionRoot { pid, started: proc::info(pid)?.started })
         };
         session::live().into_iter().filter_map(root).collect()
     }
@@ -99,10 +100,8 @@ impl CleanupHost for AppHost {
             used: m.used(),
             free: m.ram.saturating_sub(m.used()),
             swap: m.swap,
-            level: m.level.into(),
             pressure: m.pressure(orbiterm_engine::cleanup::swap_gb() as u64).into(),
             appc: m.app + m.compressed,
-            wired: cfg!(target_os = "macos").then_some(m.wired),
         }
     }
 
@@ -158,7 +157,7 @@ impl CleanupHost for AppHost {
     fn worktree_proof(&self, top: &str) -> WorktreeProof {
         let pr = model_source::ship().status(top).and_then(|s| s.pr);
         let p = ship_ops::cleanup_proof(top, pr.as_ref());
-        WorktreeProof { key: p.key, unknown: p.unknown, text: p.text, done: p.done, files: p.files as i64, commits: p.commits.into() }
+        WorktreeProof { key: p.key, unknown: p.unknown, text: p.text, done: p.done, files: p.files as i64 }
     }
 
     fn worktree_last_change(&self, top: &str) -> f64 {
@@ -180,8 +179,8 @@ impl CleanupHost for AppHost {
         }
     }
 
-    fn push(&self, name: &str, json: String) {
-        overlay::push(name, &json);
+    fn tell(&self, news: News) {
+        overlay::push(news);
     }
 }
 
@@ -358,6 +357,17 @@ fn look(hub: &Entity<Hub>, cx: &mut App) -> Facts {
         let w = desk.read(cx).front(cx)?;
         Some(w.read(cx).front()?.view.read(cx).session().name())
     });
+    // Ending a copy ends the Claude it was copied from too, which the list doesn't name: those are left alone.
+    let all = desk::Desk::global(cx).read(cx).workspaces();
+    let panes = all.iter().map(|w| w.read(cx)).flat_map(|w| w.panes.iter().chain(&w.parked));
+    let copies: HashSet<String> = panes.filter(|p| outside::original_of(p.view.entity_id(), cx).is_some()).map(|p| p.view.read(cx).session().name()).collect();
+    // On the Mac a window ends with what was closed out of it, which the list doesn't name either.
+    let hides = |w: &Entity<Workspace>| {
+        let of = w.read(cx);
+        let all = of.panes.iter().chain(&of.parked).filter(|p| of.along(p.view.entity_id(), w.entity_id(), cx).is_hidden());
+        all.map(|p| p.view.read(cx).session().name()).collect::<Vec<_>>()
+    };
+    let hiding: HashSet<String> = all.iter().flat_map(hides).collect();
     let hub = hub.read(cx);
     let live: Vec<&SessionBrief> = hub.chats.briefs.values().filter(|b| b.live && b.status != "ended").collect();
     let under: HashMap<&str, HashSet<i32>> = live.iter().filter_map(|b| Some((b.id.as_str(), proc::descendants(b.pid?, 8).into_iter().collect()))).collect();
@@ -374,7 +384,7 @@ fn look(hub: &Entity<Hub>, cx: &mut App) -> Facts {
             brief: brief(b),
             last_input: s.typed_at(),
             in_front: front.as_deref() == Some(&s.name()),
-            blocker: None,
+            blocker: if hiding.contains(&s.name()) { Some(t("chat.blocker.parked")) } else { copies.contains(&s.name()).then(|| t("chat.blocker.copied")) },
             title: if b.title.is_empty() { folder } else { b.title.clone() },
             ai: ai.into(),
             ai_name: worktrees::ai_name(b).into(),
@@ -387,14 +397,30 @@ fn look(hub: &Entity<Hub>, cx: &mut App) -> Facts {
     Facts { chats: live.iter().filter_map(chat).collect(), briefs: live.iter().map(|b| brief(b)).collect(), folders: folders.into_iter().collect() }
 }
 
+/// The app goes: a Clean Up under way finishes what it is at and starts nothing more.
+pub fn quit(cx: &App) {
+    if let Some(r) = cx.try_global::<Running>() {
+        r.cleanup.quit();
+    }
+}
+
 /// Ends the chat the user ticked, as its End button does. False: it isn't there, or it is at work.
 fn end_chat(sid: &str, cx: &mut App) -> EndChat {
     let hub = Hub::global(cx);
     let pid = hub.read(cx).chats.briefs.get(sid).filter(|b| b.live && b.status == "idle").and_then(|b| b.pid);
-    let Some(name) = pid.and_then(session::hosting).map(|s| s.name()) else { return EndChat::NoWindow };
+    let Some((pid, name)) = pid.and_then(|pid| Some((pid, session::hosting(pid)?.name()))) else { return EndChat::NoWindow };
     let Some(main) = crate::window::main_window(cx) else { return EndChat::NoWindow };
-    let mut end = EndChat::NoWindow;
-    // Only edits not saved keep a terminal that is there from closing.
-    let _ = main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| end = if w.close_at(id, window, cx) { EndChat::Ended } else { EndChat::EnvUnsaved }));
-    end
+    let mut end = None;
+    // Alone, whatever else is in its window: the summary the user agreed to names nothing more.
+    let _ = main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| end = Some(w.end_card(id, Along::default(), window, cx))));
+    match end {
+        None => return EndChat::NoWindow,
+        Some(Card::Held) => return EndChat::EnvUnsaved,
+        Some(Card::Ended) => {}
+        Some(Card::OnlyAi) => {
+            end_ai(sid, pid);
+            hub.read(cx).engine.dismiss(sid, Some(pid));
+        }
+    }
+    EndChat::Ended
 }

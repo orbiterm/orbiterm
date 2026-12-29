@@ -2,7 +2,7 @@
 
 use super::Workspace;
 use crate::worktrees;
-use orbiterm_base::proc;
+use orbiterm_base::{ais, proc};
 use orbiterm_model::shortcuts::Shortcuts;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -29,7 +29,7 @@ pub(super) fn key_up() {
 
 /// Whether an AI (Claude, Codex, Antigravity...) is the program in front of the shell with this pid.
 pub(super) fn ai_in_front(shell: i32) -> bool {
-    proc::foreground_group(shell).filter(|g| *g != shell).is_some_and(|g| orbiterm_engine::support::is_claude(g) || orbiterm_engine::support::other_ai(g).is_some())
+    proc::foreground_group(shell).filter(|g| *g != shell).is_some_and(|g| ais::is_claude(g) || ais::other_ai(g).is_some())
 }
 
 /// A real Esc to the terminal that has the keys. A held ⌘W doesn't go on sending it: twice opens the AI's rewind.

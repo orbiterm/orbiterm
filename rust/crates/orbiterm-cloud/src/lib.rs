@@ -9,13 +9,14 @@
 
 pub mod account;
 pub mod activity;
+pub mod attachments;
 pub mod badges;
 pub mod client;
 pub mod cloud;
 pub mod comments;
 pub mod feed;
 pub mod feedback;
-pub mod keyfile;
+mod keyfile;
 pub mod leaderboard;
 pub mod live;
 pub mod messages;
@@ -23,6 +24,7 @@ pub mod network;
 pub mod notesocket;
 pub mod orbited;
 pub mod orbs;
+pub mod pictures;
 pub mod platform;
 pub mod profanity;
 pub mod profile;

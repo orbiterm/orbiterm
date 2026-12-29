@@ -58,8 +58,6 @@ pub struct Draw {
     boxed: (u32, u32),
     /// Where the last whole frame sits on the page, in page pixels (x, y, w, h).
     shown: (f32, f32, f32, f32),
-    /// False draws the whole page, as before (the proof that the box changes nothing).
-    crop: bool,
 }
 
 /// The box around her grows in steps of this many device pixels, so the picture is not remade as she moves.
@@ -94,6 +92,68 @@ fn slot_refs(m: &MToon) -> [Option<TexRef>; 8] {
 /// Which slots hold colours (sRGB) rather than data.
 const SRGB_SLOT: [bool; 8] = [true, true, false, true, true, false, true, false];
 
+/// Every node of the model's tree in the scene: its kit node by its place in the tree.
+fn mirrored(tree: &crate::tree::Tree, scene: &mut Scene) -> Vec<NodeId> {
+    let mut mirror = vec![Scene::ROOT; tree.nodes.len()];
+    let mut stack = vec![(0usize, Scene::ROOT)];
+    while let Some((i, parent)) = stack.pop() {
+        let n = &tree.nodes[i];
+        let mut node = Node::group();
+        node.name = n.name.clone();
+        node.position = n.pos;
+        node.rotation = n.rot;
+        node.scale = n.scale;
+        let id = scene.add_child(parent, node);
+        mirror[i] = id;
+        for c in &n.children {
+            stack.push((*c, id));
+        }
+    }
+    mirror
+}
+
+/// A material of hers for the shader; `outline`: the shell around it. `blank`: what stands where it has no picture.
+fn toon(shader: &CustomShader, m: &MToon, outline: bool, blank: &Texture, mut picture: impl FnMut(usize, bool) -> Texture) -> Material {
+    let mat = Material::custom(shader.clone());
+    let (flags, has) = flags_and_has(m, outline);
+    let mut xf = [[0.0f32; 4]; 16];
+    for (i, s) in slot_refs(m).iter().enumerate() {
+        if let Some(s) = s {
+            xf[i * 2] = [s.xf[0], s.xf[1], s.xf[2], 0.0];
+            xf[i * 2 + 1] = [s.xf[3], s.xf[4], s.xf[5], 0.0];
+        }
+    }
+    let u = Uniforms {
+        color: [m.color[0], m.color[1], m.color[2], m.opacity],
+        shade: [m.shade_color[0], m.shade_color[1], m.shade_color[2], m.shift],
+        misc: [m.toony, m.rim_fresnel_power, m.rim_lift, m.alpha_cutoff],
+        emissive: [m.emissive[0], m.emissive[1], m.emissive[2], m.normal_scale],
+        matcap: [m.matcap_factor[0], m.matcap_factor[1], m.matcap_factor[2], m.outline_mix],
+        rim: [m.rim_color[0], m.rim_color[1], m.rim_color[2], m.outline_width],
+        outline: [m.outline_color[0], m.outline_color[1], m.outline_color[2], flags],
+        has_a: [has[0], has[1], has[2], has[3]],
+        has_b: [has[4], has[5], has[6], has[7]],
+        xf,
+    };
+    mat.set_uniforms(&u);
+    {
+        let mut d = mat.write();
+        d.side = if outline { Side::Back } else if m.double_sided { Side::Double } else { Side::Front };
+        d.blending = if m.blend { Blending::Normal } else { Blending::None };
+        d.transparent = m.blend;
+        d.depth_write = !m.blend || m.z_write;
+        d.depth_test = true;
+        d.fog = false;
+        d.textures = slot_refs(m)
+            .iter()
+            .enumerate()
+            .map(|(i, s)| TextureSlot::from(s.map_or_else(|| blank.clone(), |s| picture(s.image, SRGB_SLOT[i]))))
+            .collect();
+    }
+    mat.touch();
+    mat
+}
+
 impl Draw {
     /// `scale` is device pixels per page pixel. Takes the pictures out of the model.
     pub fn new(fig: &mut Figure, scale: f32) -> Result<Draw> {
@@ -109,23 +169,7 @@ impl Draw {
         scene.add(Node::light(Light::ambient(Color::WHITE, 0.7)));
         scene.add(Node::light(Light::directional(Color::WHITE, 1.5)).at(Vec3::new(1.0, 2.0, 2.0)));
 
-        // Mirror every node of the model's tree.
-        let tree = &fig.model.tree;
-        let mut mirror = vec![Scene::ROOT; tree.nodes.len()];
-        let mut stack = vec![(0usize, Scene::ROOT)];
-        while let Some((i, parent)) = stack.pop() {
-            let n = &tree.nodes[i];
-            let mut node = Node::group();
-            node.name = n.name.clone();
-            node.position = n.pos;
-            node.rotation = n.rot;
-            node.scale = n.scale;
-            let id = scene.add_child(parent, node);
-            mirror[i] = id;
-            for c in &n.children {
-                stack.push((*c, id));
-            }
-        }
+        let mirror = mirrored(&fig.model.tree, &mut scene);
 
         // Pictures, once per (picture, colour or data).
         let images = std::mem::take(&mut fig.model.images);
@@ -178,46 +222,7 @@ impl Draw {
                 }
                 let material = materials
                     .entry((p.material, outline))
-                    .or_insert_with(|| {
-                        let mat = Material::custom(shader.clone());
-                        let (flags, has) = flags_and_has(m, outline);
-                        let mut xf = [[0.0f32; 4]; 16];
-                        for (i, s) in slot_refs(m).iter().enumerate() {
-                            if let Some(s) = s {
-                                xf[i * 2] = [s.xf[0], s.xf[1], s.xf[2], 0.0];
-                                xf[i * 2 + 1] = [s.xf[3], s.xf[4], s.xf[5], 0.0];
-                            }
-                        }
-                        let u = Uniforms {
-                            color: [m.color[0], m.color[1], m.color[2], m.opacity],
-                            shade: [m.shade_color[0], m.shade_color[1], m.shade_color[2], m.shift],
-                            misc: [m.toony, m.rim_fresnel_power, m.rim_lift, m.alpha_cutoff],
-                            emissive: [m.emissive[0], m.emissive[1], m.emissive[2], m.normal_scale],
-                            matcap: [m.matcap_factor[0], m.matcap_factor[1], m.matcap_factor[2], m.outline_mix],
-                            rim: [m.rim_color[0], m.rim_color[1], m.rim_color[2], m.outline_width],
-                            outline: [m.outline_color[0], m.outline_color[1], m.outline_color[2], flags],
-                            has_a: [has[0], has[1], has[2], has[3]],
-                            has_b: [has[4], has[5], has[6], has[7]],
-                            xf,
-                        };
-                        mat.set_uniforms(&u);
-                        {
-                            let mut d = mat.write();
-                            d.side = if outline { Side::Back } else if m.double_sided { Side::Double } else { Side::Front };
-                            d.blending = if m.blend { Blending::Normal } else { Blending::None };
-                            d.transparent = m.blend;
-                            d.depth_write = !m.blend || m.z_write;
-                            d.depth_test = true;
-                            d.fog = false;
-                            d.textures = slot_refs(m)
-                                .iter()
-                                .enumerate()
-                                .map(|(i, s)| TextureSlot::from(s.and_then(|s| texture_of(s.image, SRGB_SLOT[i])).unwrap_or_else(|| dummy.clone())))
-                                .collect();
-                        }
-                        mat.touch();
-                        mat
-                    })
+                    .or_insert_with(|| toon(&shader, m, outline, &dummy, |image, srgb| texture_of(image, srgb).unwrap_or_else(|| dummy.clone())))
                     .clone();
                 let mut drawable = Drawable::new(geometry.clone(), material);
                 drawable.skin = Some(skeleton.clone());
@@ -234,7 +239,7 @@ impl Draw {
         camera.position = Vec3::new(0.0, 0.0, 10.0);
         let settings = Settings { tone_mapping: ToneMapping::None, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: scale, msaa: 4, ..Default::default() };
         let n = model.prims.len();
-        Ok(Draw { gpu, screen, renderer, scene, camera, mirror, prims, settings, page, scale, mpp, last_weights: vec![Vec::new(); n], morph_counts, geometries, dev, boxed: (0, 0), shown: (0.0, 0.0, page.0, page.1), crop: true })
+        Ok(Draw { gpu, screen, renderer, scene, camera, mirror, prims, settings, page, scale, mpp, last_weights: vec![Vec::new(); n], morph_counts, geometries, dev, boxed: (0, 0), shown: (0.0, 0.0, page.0, page.1) })
     }
 
     /// The page got another size (px) or the screen another scale.
@@ -253,22 +258,10 @@ impl Draw {
         self.shown
     }
 
-    /// Draw the whole page instead of a box around her. Only for comparing the two.
-    #[cfg(debug_assertions)]
-    #[doc(hidden)]
-    pub fn set_crop(&mut self, on: bool) {
-        self.crop = on;
-        self.boxed = (0, 0);
-    }
-
     /// The box (device pixels) that holds her joints and room around them, as top-left and size; the camera is cut to it
     /// the way three's `setViewOffset` does, on whole device pixels, so every pixel is the one the whole page would have.
     fn region(&mut self, fig: &Figure) -> (u32, u32, u32, u32) {
         let (dw, dh) = self.dev;
-        if !self.crop {
-            self.boxed = (dw, dh);
-            return (0, 0, dw, dh);
-        }
         let (mut x0, mut x1, mut y0, mut y1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for n in &fig.model.tree.nodes {
             let p = n.world.w_axis;

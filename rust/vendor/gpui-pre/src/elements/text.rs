@@ -1,9 +1,9 @@
 use crate::{
-    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
-    HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
-    TRUNCATE_SLACK, TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window,
-    WrappedLine, WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
+    ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, FIT_SLACK,
+    GlobalElementId, HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement,
+    LayoutId, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
+    TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
+    WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -677,14 +677,35 @@ impl TextLayout {
                     if let Some(max_lines) = text_style.line_clamp
                         && let Some(wrap_width) = wrap_width
                     {
-                        line_wrapper.truncate_wrapped_line(
-                            text.clone(),
-                            wrap_width,
-                            max_lines,
-                            &truncation_affix,
-                            &runs,
-                            truncate_from,
-                        )
+                        // ORBITERM: several lines cut at their end are cut by their shaped widths.
+                        let shaped = if max_lines > 1 && truncate_from == TruncateFrom::End {
+                            window
+                                .text_system()
+                                .shape_text(text.clone(), font_size, &runs, Some(wrap_width), None)
+                                .log_err()
+                        } else {
+                            None
+                        };
+                        let cut = shaped.and_then(|shaped| {
+                            line_wrapper.truncate_shaped_rows(
+                                &text,
+                                &shaped,
+                                wrap_width,
+                                max_lines,
+                                &truncation_affix,
+                                &runs,
+                            )
+                        });
+                        cut.unwrap_or_else(|| {
+                            line_wrapper.truncate_wrapped_line(
+                                text.clone(),
+                                wrap_width,
+                                max_lines,
+                                &truncation_affix,
+                                &runs,
+                                truncate_from,
+                            )
+                        })
                     } else {
                         // The truncation decision below sums per-character advances,
                         // which overestimates the shaped width (no kerning), truncating
@@ -698,7 +719,7 @@ impl TextLayout {
                             .log_err()
                             .unwrap_or_default();
                         let fits = |line: &WrappedLine| {
-                            line.size(line_height).width <= truncate_width + TRUNCATE_SLACK
+                            line.size(line_height).width <= truncate_width + FIT_SLACK
                         };
                         // ORBITERM: one line cut at its end is cut by its shaped widths too.
                         let shaped = match unclipped.as_slice() {

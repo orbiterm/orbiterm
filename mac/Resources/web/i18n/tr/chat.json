@@ -83,6 +83,7 @@
   "shellTabStops": "Bu sekmedeki shell durur; diğer sekmeler çalışmaya devam eder.",
   "claudeTabStops": "Bu sekmedeki Claude durur; diğer sekmeler çalışmaya devam eder. Sohbet kayıtlı kalır.",
   "toolStops": "Bu penceredeki {tool} durur. Sohbet kayıtlı kalır.",
+  "toolStops.beside": " Bu penceredeki diğer bölmeler de durur.",
   "toolStops.parked": " Bu pencereden daha önce kapatılan ve hâlâ çalışan bölmeler de durur.",
   "toolStops.others": " Diğer sekmeler ve bölmeler çalışmaya devam eder.",
   "theAI": "AI",

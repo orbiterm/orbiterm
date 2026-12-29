@@ -1,6 +1,6 @@
 //! A moment put on screen by name, for the staging previews and for looking at each one without waiting for it. Nothing is sent.
 
-use crate::attack::{Danger, Plate, Run, Stage};
+use crate::attack::{Danger, Flight, Plate, Run, Stage};
 use crate::levelup::{Badge, Flames};
 use crate::model::{Card, Clash, Moments, Runaway};
 use crate::world::{Hit, Person};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 impl Moments {
     /// `what`: xp, fire, fire-hot, rare, note, comment, noteinvite, envinvite, clash, fired, fired-many, alarm, alarm-many, levelup,
-    /// rankup, reveal, reveal-grand, flames, flames-hot, lock, lost, show, danger, plate. `ms`: how far into it.
+    /// rankup, reveal, reveal-grand, flames, flames-hot, lock, lost, show, danger, plate, strike-<friend's id>. `ms`: how far into it.
     pub fn demo(&mut self, what: &str, ms: u64, cx: &mut Context<Self>) {
         let ago = |ms: u64| Instant::now().checked_sub(Duration::from_millis(ms)).unwrap_or_else(Instant::now);
         let person = |id: &str, name: &str, tag: i64, admin: bool| Person { id: id.into(), name: name.into(), tag, avatar: None, level: 30 + tag % 40, admin };
@@ -45,9 +45,13 @@ impl Moments {
             }
             "levelup" => self.begin_level(33, 34, false, cx),
             "rankup" => self.begin_level(24, 25, true, cx),
-            "reveal" | "reveal-grand" => {
-                let id = if what == "reveal" { "streak" } else { "service-2026" };
-                self.begin_reveal(Badge { id: id.into(), tier: 2, no: None }, what == "reveal", 1, false, cx);
+            // `badge-<id>.<tier>`: that one's reveal.
+            _ if what.starts_with("reveal") || what.starts_with("badge-") => {
+                let (id, tier) = match what.strip_prefix("badge-").and_then(|b| b.split_once('.')) {
+                    Some((id, tier)) => (id, tier.parse().unwrap_or(1)),
+                    None => (if what == "reveal" { "streak" } else { "service-2026" }, 2),
+                };
+                self.begin_reveal(Badge { id: id.into(), tier, no: None }, what == "reveal", 1, false, cx);
                 let impact = crate::levelup::impact_ms();
                 if let Some(t) = self.progress.takeover.as_mut().filter(|_| ms >= impact) {
                     t.landed = Some(ago(ms - impact));
@@ -76,7 +80,14 @@ impl Moments {
                 self.attacks.plate = Some(Plate { name: "emir".into(), avatar: None, t0: ago(ms) });
                 self.attack_window(cx);
             }
-            _ => {}
+            _ => {
+                if let Some(id) = what.strip_prefix("strike-") {
+                    self.attacks.flights.insert(id.into(), Flight { t0: ago(ms), name: "emir".into(), blasted: false });
+                }
+            }
+        }
+        if let Some(up) = self.now.as_mut() {
+            (up.since, up.again) = (ago(ms), false);
         }
         if let Some(t) = self.progress.takeover.as_mut() {
             t.t0 = ago(ms);

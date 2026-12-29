@@ -103,9 +103,6 @@ impl Node {
     pub fn local_matrix(&self) -> Mat4 {
         Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position)
     }
-    pub fn world_matrix(&self) -> Mat4 {
-        self.world
-    }
     pub fn children(&self) -> &[NodeId] {
         &self.children
     }
@@ -178,19 +175,6 @@ impl Scene {
             self.remove(c);
         }
     }
-    /// Move `id` under `parent`, keeping its local transform.
-    pub fn reparent(&mut self, id: NodeId, parent: NodeId) {
-        let old = self.nodes[id.0 as usize].as_ref().and_then(|n| n.parent);
-        if let Some(p) = old.and_then(|p| self.nodes[p.0 as usize].as_mut()) {
-            p.children.retain(|c| *c != id);
-        }
-        if let Some(n) = self.nodes[id.0 as usize].as_mut() {
-            n.parent = Some(parent);
-        }
-        if let Some(p) = self.nodes[parent.0 as usize].as_mut() {
-            p.children.push(id);
-        }
-    }
     pub fn node(&self, id: NodeId) -> &Node {
         self.nodes[id.0 as usize].as_ref().expect("node was removed")
     }
@@ -200,7 +184,7 @@ impl Scene {
     pub fn get(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(id.0 as usize).and_then(|n| n.as_ref())
     }
-    /// Recompute world matrices (the renderer does this itself; call it to read `world_matrix()` earlier).
+    /// Recompute world matrices (the renderer does this itself; call it to read `world` earlier).
     pub fn update_world(&mut self) {
         let mut stack = vec![(Self::ROOT, Mat4::IDENTITY)];
         while let Some((id, parent)) = stack.pop() {

@@ -4,9 +4,12 @@
 //! transcript Claude deletes later takes nothing away, and a day it has half deleted isn't counted short. Today comes
 //! live from the engine. Kept on this computer only, in the Swift app's own layout (`ledger.json`).
 
-use crate::support::{self, cost_of_usage, low_priority, parse_iso, seek_time, short_model, tildify};
+use crate::prices::{self, short_model};
+use crate::support::{self, low_priority, parse_iso, seek_time};
+use orbiterm_base::folders::{distinct_labels, project_label, tildify};
 use crate::transcript::{Lines, lines_with, reply};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+use orbiterm_base::text::fnv;
 use orbiterm_base::{i18n, paths};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -256,7 +259,7 @@ impl Ledger {
                     }
                     let Some(m) = &rec.message else { return };
                     let (Some(u), Some(mid), model) = (&m.usage, m.id.get(), m.model.get()) else { return };
-                    if model == Some("<synthetic>") || !seen.insert(crate::token_ledger::hash(mid)) {
+                    if model == Some("<synthetic>") || !seen.insert(fnv(mid)) {
                         return;
                     }
                     let name = model.unwrap_or("");
@@ -271,7 +274,7 @@ impl Ledger {
                         .entry(shorts[name].clone())
                         .or_default()
                         .add_call(
-                            cost_of_usage(model, u),
+                            prices::cost(model, &u.spent()),
                             u.input_tokens.0,
                             u.output_tokens.0,
                             u.cache_read_input_tokens.0,
@@ -389,7 +392,7 @@ impl Ledger {
             ranked.truncate(top);
         }
         let named: Vec<String> = ranked.iter().map(|(k, _)| k.clone()).filter(|k| !k.is_empty()).collect();
-        let names = support::distinct_labels(&named, 1);
+        let names = distinct_labels(&named, 1);
         let round = |v: f64| (v * 10_000.0).round() / 10_000.0;
         let share = |c: f64| if total > 0.0 { c / total } else { 0.0 };
         let mut list: Vec<Value> = ranked
@@ -398,7 +401,7 @@ impl Ledger {
                 let label = if root.is_empty() {
                     i18n::t("engine.ledger.unknownFolder")
                 } else {
-                    names.get(root).cloned().unwrap_or_else(|| support::project_label(root))
+                    names.get(root).cloned().unwrap_or_else(|| project_label(root))
                 };
                 let model = p
                     .by_model
@@ -516,11 +519,6 @@ pub fn date_of_key(key: &str) -> Option<NaiveDate> {
         return None;
     }
     NaiveDate::from_ymd_opt(p[0], u32::try_from(p[1]).ok()?, u32::try_from(p[2]).ok()?)
-}
-
-/// The start (ms) of the local day a key names.
-pub fn start_of_key(key: &str) -> Option<f64> {
-    date_of_key(key).map(start_of_date)
 }
 
 /// The git repo a folder is in, by its `.git`; a worktree's is its main repo's (Claude's own worktrees too), a submodule

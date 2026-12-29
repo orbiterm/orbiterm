@@ -1,14 +1,15 @@
 //! Tells the user what the chats are up to: a ping when one waits or is done, and while the app is behind other windows, that
 //! a chat waits for them.
 
-use crate::home::panels::waiting_text;
+use crate::home::panels::{session_shown, waiting_text};
 use crate::{desk::Desk, native, window};
 use crate::hub::{Hub, HubEvent};
+use crate::ui::announce::{Weight, announce};
 use crate::ui::online::Online;
 use crate::ui::sound;
 use gpui::*;
-use orbiterm_base::t;
-use orbiterm_engine::view::SessionBrief;
+use orbiterm_base::{t, tp};
+use orbiterm_engine::view::{SessionBrief, SessionView};
 use orbiterm_model::streamer;
 use orbiterm_ui_messages::notice::Wait;
 use std::collections::{HashMap, HashSet};
@@ -117,6 +118,10 @@ impl Watch {
             }
             now.insert(s.id.clone(), (s.status.clone(), s.prompts));
         }
+        let turned = |s: &&SessionView| s.status == "waiting" && self.seen.get(&s.id).is_some_and(|(before, _)| before != "waiting");
+        for s in state.sessions.iter().filter(turned).filter(|_| !beside(cx)) {
+            announce(needs_you(s), Weight::Soon, cx);
+        }
         self.seen = now;
         if let Some(kind) = ping.filter(|_| !beside(cx)) {
             sound::ping(kind);
@@ -164,6 +169,16 @@ impl Watch {
         }
         self.waits = now;
         self.primed = true;
+    }
+}
+
+/// What a screen reader says of a chat that starts to wait.
+fn needs_you(s: &SessionView) -> String {
+    let made_up = streamer::on();
+    let name = session_shown(&s.name);
+    match s.waiting_for.as_deref().filter(|w| !w.is_empty()) {
+        Some(ask) => tp("chats.needsYou.ask", &[("name", &name), ("ask", &waiting_text(&if made_up { streamer::fake("wait", ask) } else { ask.to_owned() }))]),
+        None => tp("chats.needsYou", &[("name", &name)]),
     }
 }
 

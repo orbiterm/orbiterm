@@ -358,17 +358,9 @@ float4 background_color(PreparedBackground prepared, Background background, Boun
                 * (M_PI_F / 180.0);
             float2 direction = float2(cos(radians), sin(radians));
 
-            // Expand the short side to be the same as the long side
-            if (bounds.size.x > bounds.size.y) {
-                direction.y *= bounds.size.y / bounds.size.x;
-            } else {
-                direction.x *= bounds.size.x / bounds.size.y;
-            }
-
-            float extent = abs(direction.x) > abs(direction.y)
-                ? bounds.size.x
-                : bounds.size.y;
-            float direction_length = length(direction);
+            // ORBITERM: the angle is the one asked for whatever the box's shape, and
+            // the line is as long as css has it: 0 % and 100 % go through the corners.
+            float extent = abs(direction.x) * bounds.size.x + abs(direction.y) * bounds.size.y;
             float span = background.colors[1].percentage - background.colors[0].percentage;
             // The half-extent term is exactly half of `extent`, so the
             // position-independent part reduces to this.
@@ -376,12 +368,12 @@ float4 background_color(PreparedBackground prepared, Background background, Boun
 
             // t = dot(position - center, gradient.xy) + gradient.z
             float3 gradient = float3(0.0, 0.0, 0.0);
-            if (direction_length != 0.0 && extent != 0.0) {
+            if (extent != 0.0) {
                 if (span == 0.0) {
                     const float STEP = 1e30;
-                    gradient = float3(direction / (direction_length * extent) * STEP, offset * STEP);
+                    gradient = float3(direction / extent * STEP, offset * STEP);
                 } else {
-                    gradient = float3(direction / (direction_length * extent * span), offset / span);
+                    gradient = float3(direction / (extent * span), offset / span);
                 }
             }
             float2 center = bounds.origin + bounds.size * 0.5;

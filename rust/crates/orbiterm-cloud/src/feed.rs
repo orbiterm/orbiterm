@@ -4,10 +4,6 @@ use crate::client::{ApiResult, Client};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// The inbox lists your badges of this many days, and friends' moments of this many (inbox.js).
-pub const BADGE_DAYS: i64 = 60;
-pub const FRIEND_DAYS: i64 = 14;
-
 /// One notification: `kind` and `params` for the ones the app words itself, else `title` and `body` as they came.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]

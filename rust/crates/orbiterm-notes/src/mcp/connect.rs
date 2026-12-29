@@ -125,7 +125,7 @@ pub fn disconnect_desktop(c: &Config) {
 /// What was connected in the app this one takes the place of goes on here: that app's launcher starts a program that is gone.
 /// Slow (it runs Claude Code's own command): off the main thread.
 pub fn take_over(c: &Config) {
-    /// Claude Code's entry was taken out and isn't in again yet: the next start puts it in.
+    /// Claude Code's entry is being replaced: a start that doesn't find it puts it in.
     const MOVING: &str = "mcpCodeMoving";
     let (name, now) = (c.server_name(), launcher(c));
     let old = |command: &String| Path::new(command) != now && Path::new(command).file_name().is_some_and(|f| f.to_string_lossy().starts_with("orbiterm-mcp"));
@@ -137,10 +137,8 @@ pub fn take_over(c: &Config) {
     let was = Tool::Claude.registered(&name);
     if was.as_ref().map_or_else(|| prefs::get(MOVING).is_some(), old) {
         prefs::set(MOVING, true);
-        if was.is_some() {
-            Tool::Claude.remove(&name);
-        }
-        Tool::Claude.add(&name, &now.to_string_lossy());
+        let launcher = now.to_string_lossy();
+        if was.is_some() { Tool::Claude.replace(&name, &launcher) } else { Tool::Claude.add(&name, &launcher) };
         // What is there now counts, not the commands' answers: one of a start that was cut short may still have been at it.
         if Tool::Claude.registered(&name).is_none_or(|c| old(&c)) {
             return tracing::warn!("Claude Code still starts the older Orbiterm, the next start tries again");
@@ -170,18 +168,13 @@ fn pack(work: &Path, file: &Path) -> std::io::Result<std::process::ExitStatus> {
 /// Windows' own tar (10 and later) writes a zip only for a name that ends in .zip: the file gets its own name after.
 #[cfg(windows)]
 fn pack(work: &Path, file: &Path) -> std::io::Result<std::process::ExitStatus> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
     let zip = file.with_extension("zip");
     let _ = std::fs::remove_file(&zip);
-    let status = std::process::Command::new(root.join("System32").join("tar.exe"))
-        .current_dir(work)
-        .args(["-a", "-c", "-f"])
-        .arg(&zip)
-        .args(["manifest.json", "server"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()?;
+    let mut tar = std::process::Command::new(root.join("System32").join("tar.exe"));
+    tar.current_dir(work).args(["-a", "-c", "-f"]).arg(&zip).args(["manifest.json", "server"]);
+    orbiterm_base::program::no_window(&mut tar);
+    let status = tar.status()?;
     if status.success() {
         std::fs::rename(&zip, file)?;
     }

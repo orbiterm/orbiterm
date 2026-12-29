@@ -2,15 +2,17 @@
 //! a few one-offs with colours of their own), or the picture from the API's catalog when it has one. Also the catalog: names,
 //! "how", tier names.
 
+pub use crate::badge_reveal::hook;
+pub(crate) use crate::badge_shade::Shade;
+use crate::badge_shade::behind;
 use crate::common::{self, text_if};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_ui::{em, pictures};
 use serde_json::Value;
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -73,11 +75,11 @@ fn shade(hex: &str, amount: f32) -> String {
     format!("#{:02x}{:02x}{:02x}", ch[0], ch[1], ch[2])
 }
 
-fn clean_id(id: &str) -> String {
+pub(crate) fn clean_id(id: &str) -> String {
     id.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(64).collect()
 }
 
-fn metal(id: &str, tier: i64) -> Metal {
+pub(crate) fn metal(id: &str, tier: i64) -> Metal {
     if id.starts_with("service-") {
         let c = SERVICE[(tier.max(1) - 1).clamp(0, 5) as usize];
         return [shade(c, -0.55), c.to_owned(), shade(c, 0.55), shade(c, -0.25)];
@@ -240,16 +242,19 @@ pub fn refresh(cx: &mut App) {
         }
         due
     });
-    if !due {
-        return;
+    if due {
+        ask(cx).detach();
     }
+}
+
+/// Asks the API for the catalog; done once it is here (or couldn't be had).
+pub(crate) fn ask(cx: &mut App) -> Task<()> {
     let task = orbiterm_ui::online::ask(cx, orbiterm_cloud::badges::catalog);
     cx.spawn(async move |cx| {
         if let Ok(v) = task.await {
             cx.update(|cx| set_catalog(v, cx));
         }
     })
-    .detach();
 }
 
 /// Whether the catalog's list `key` names the badge.
@@ -337,16 +342,25 @@ pub fn view(id: &str, tier: i64, side: f32, cx: &mut App) -> Div {
 
 /// The same; with `veil` a tier nobody holds yet is a dark silhouette.
 pub fn art_view(id: &str, tier: i64, side: f32, veil: bool, cx: &mut App) -> Div {
+    shaded(id, tier, side, veil, &[], cx)
+}
+
+/// The same with css `drop-shadow`s behind it.
+pub(crate) fn shaded(id: &str, tier: i64, side: f32, veil: bool, shades: &[Shade], cx: &mut App) -> Div {
     let (picture, here) = art(id, tier, (side * 14.0).ceil() as u32, veil, cx);
     let frame = div().relative().flex_none().size(em(side));
     let Some(picture) = picture else { return frame };
-    let words = here.then(|| medal_text(&clean_id(id), tier)).flatten().map(|(label, year)| {
-        let shine = common::hex(&metal(&clean_id(id), tier)[2]).unwrap_or_else(white);
-        let line = |text: String, top: f32, size: f32| div().absolute().left_0().right_0().top(em(side * top)).flex().justify_center().text_color(shine).font_weight(FontWeight::EXTRA_BOLD).text_size(em(side * size)).line_height(relative(1.0)).child(text);
-        let size = if label.chars().count() > 2 { 0.17 } else { 0.22 };
-        div().absolute().inset_0().child(line(label, 0.66 - size * 0.86, size).font_family(common::sans())).child(line(year, 0.72, 0.09).font_family(orbiterm_ui::mono()))
-    });
-    frame.child(img(picture).size_full()).children(words).when(tier == 0, |d| d.opacity(0.45))
+    let words = here.then(|| medal_words(id, tier, side)).flatten();
+    frame.children(behind(&picture, side * orbiterm_ui::TEXT, shades)).child(img(picture).size_full()).children(words).when(tier == 0, |d| d.opacity(0.45))
+}
+
+/// The words on a medal that is drawn here, `side` em wide: its level and its year.
+pub(crate) fn medal_words(id: &str, tier: i64, side: f32) -> Option<Div> {
+    let (label, year) = medal_text(&clean_id(id), tier)?;
+    let shine = common::hex(&metal(&clean_id(id), tier)[2]).unwrap_or_else(white);
+    let line = |text: String, top: f32, size: f32| div().absolute().left_0().right_0().top(em(side * top)).flex().justify_center().text_color(shine).font_weight(FontWeight::EXTRA_BOLD).text_size(em(side * size)).line_height(relative(1.0)).child(text);
+    let size = if label.chars().count() > 2 { 0.17 } else { 0.22 };
+    Some(div().absolute().inset_0().child(line(label, 0.66 - size * 0.86, size).font_family(common::sans())).child(line(year, 0.72, 0.09).font_family(orbiterm_ui::mono())))
 }
 
 // ---------- names and texts ----------
@@ -366,7 +380,7 @@ pub fn name(id: &str, fallback: &str, _: &mut App) -> String {
     name_of(id, fallback)
 }
 
-fn name_of(id: &str, fallback: &str) -> String {
+pub(crate) fn name_of(id: &str, fallback: &str) -> String {
     let id = clean_id(id);
     if let Some(name) = text_if(&format!("badges.{}.name", key_of(&id))) {
         return name;
@@ -435,7 +449,7 @@ pub fn tier_name(id: &str, tier: i64, tiered: Option<bool>, _: &mut App) -> Stri
     tier_of(id, tier, tiered)
 }
 
-fn tier_of(id: &str, tier: i64, tiered: Option<bool>) -> String {
+pub(crate) fn tier_of(id: &str, tier: i64, tiered: Option<bool>) -> String {
     let id = clean_id(id);
     let tier = tier.clamp(0, 99);
     if let Some(year) = id.strip_prefix("service-") {
@@ -455,157 +469,4 @@ fn tier_of(id: &str, tier: i64, tiered: Option<bool>) -> String {
     }
     let m = metal_name(tier);
     if m.is_empty() { tp("badges.tier.n", &[("n", &tier.to_string())]) } else { m }
-}
-
-// ---------- the badge moments (the reveal, the strip in the corner) ----------
-
-/// This art for `orbiterm_ui_moments`.
-struct Moments;
-
-#[derive(IntoElement)]
-struct Art {
-    id: String,
-    tier: i64,
-    /// The size its picture is asked at (and so cached at).
-    size: Pixels,
-    /// The size it is drawn at.
-    shown: Pixels,
-    /// 1: as it is; more: lit up (the slam's white heat).
-    bright: f32,
-    /// How far a gleam has crossed it (0..1), when one does.
-    gleam: Option<f32>,
-}
-
-impl RenderOnce for Art {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let side = self.size / em(1.0).to_pixels(window.rem_size());
-        let plain = view(&self.id, self.tier, side, cx).size(self.shown);
-        if self.bright <= 1.01 && self.gleam.is_none() {
-            return plain;
-        }
-        // Only a picture of the catalog is lit and gleams (badge-art.js `gleam`: nothing for a drawn one).
-        let (picture, here) = art(&self.id, self.tier, (side * 14.0).ceil() as u32, false, cx);
-        let Some(picture) = picture.filter(|_| !here) else { return plain };
-        let lit = lit(&picture);
-        let heat = ((self.bright - 1.0) / (HEAT - 1.0)).clamp(0.0, 1.0);
-        let over = |part: f32| div().absolute().inset_0().opacity(part);
-        plain
-            .when(heat > 0.0, |d| d.children(lit.hot().map(|hot| over(heat).child(img(hot).size_full()))))
-            .when_some(self.gleam.and_then(|k| Some((k, lit.gleam()?))), |d, (k, bright)| {
-                d.children((0..STEPS).map(move |step| {
-                    let bright = bright.clone();
-                    // The steps lie over each other: each adds what is missing to its own strength (0.85 in the stripe's middle).
-                    let strength = |step: usize| 0.85 * (step as f32 + 0.5) / STEPS as f32;
-                    let below = if step == 0 { 0.0 } else { strength(step - 1) };
-                    over((strength(step) - below) / (1.0 - below)).child(
-                        canvas(|_, _, _| {}, move |b, _, window, _| {
-                            // The stripe leans 20 degrees: rows thin enough that its edge has no stairs.
-                            let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
-                            let rows = (h / 1.5).ceil().clamp(1.0, 400.0) as usize;
-                            let (mid, half) = (w * (-0.5 + 2.0 * k), 0.24 * w + 0.0291 * h);
-                            let reach = half * (1.0 - step as f32 / STEPS as f32);
-                            for row in 0..rows {
-                                let (y0, y1) = (h * row as f32 / rows as f32, h * (row + 1) as f32 / rows as f32);
-                                let x = mid - 0.364 * ((y0 + y1) / 2.0 - h / 2.0);
-                                let slice = Bounds::from_corners(b.origin + point(px(x - reach), px(y0)), b.origin + point(px(x + reach), px(y1))).intersect(&b);
-                                if slice.size.width > px(0.0) {
-                                    let _ = window.paint_image(slice, b, Corners::default(), bright.clone(), 0, false);
-                                }
-                            }
-                        })
-                        .size_full(),
-                    )
-                }))
-            })
-    }
-}
-
-/// How many steps of light the gleam's stripe has from its edge to its middle.
-const STEPS: usize = 20;
-/// How much brighter the slam starts.
-const HEAT: f32 = 2.6;
-
-/// A badge's picture lit up, and the gleam's copy of it: each made when the reveal first shows it.
-struct Lit {
-    from: Arc<RenderImage>,
-    hot: OnceCell<Option<Arc<RenderImage>>>,
-    gleam: OnceCell<Option<Arc<RenderImage>>>,
-}
-
-impl Lit {
-    fn hot(&self) -> Option<Arc<RenderImage>> {
-        self.hot.get_or_init(|| bake(&self.from, HEAT, 1.0)).clone()
-    }
-
-    fn gleam(&self) -> Option<Arc<RenderImage>> {
-        self.gleam.get_or_init(|| bake(&self.from, 2.4, 0.4)).clone()
-    }
-}
-
-thread_local!(static LIT: RefCell<Option<Rc<Lit>>> = const { RefCell::new(None) });
-
-/// brightness(`mul`), then saturate(`sat`).
-fn bake(from: &RenderImage, mul: f32, sat: f32) -> Option<Arc<RenderImage>> {
-    let size = from.size(0);
-    let mut pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, from.as_bytes(0)?.to_vec())?;
-    for p in pixels.chunks_exact_mut(4) {
-        // Blue, green, red, alpha.
-        let lit = [p[0], p[1], p[2]].map(|c| (c as f32 * mul).min(255.0));
-        let luma = 0.2126 * lit[2] + 0.7152 * lit[1] + 0.0722 * lit[0];
-        for i in 0..3 {
-            p[i] = (luma + sat * (lit[i] - luma)).clamp(0.0, 255.0).round() as u8;
-        }
-    }
-    Some(Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(pixels), 1))))
-}
-
-fn lit(picture: &Arc<RenderImage>) -> Rc<Lit> {
-    LIT.with_borrow_mut(|slot| match slot {
-        Some(lit) if Arc::ptr_eq(&lit.from, picture) => lit.clone(),
-        _ => slot.insert(Rc::new(Lit { from: picture.clone(), hot: OnceCell::new(), gleam: OnceCell::new() })).clone(),
-    })
-}
-
-impl orbiterm_ui_moments::Badges for Moments {
-    fn name(&self, id: &str) -> String {
-        name_of(id, "")
-    }
-
-    fn tier_name(&self, id: &str, tier: i64, tiers: i64) -> String {
-        tier_of(id, tier, Some(tiers > 1))
-    }
-
-    fn grand(&self, id: &str, tier: i64) -> bool {
-        grand(id, tier)
-    }
-
-    fn glow(&self, id: &str, tier: i64) -> ((u8, u8, u8), (u8, u8, u8)) {
-        let m = metal(&clean_id(id), tier);
-        let of = |hex: &str| orbiterm_base::color::Rgb::parse(hex).map_or((201, 138, 85), |c| {
-            let v = c.to_u32();
-            ((v >> 16) as u8, (v >> 8) as u8, v as u8)
-        });
-        (of(&m[1]), of(&m[2]))
-    }
-
-    fn known(&self, id: &str) -> bool {
-        known(id)
-    }
-
-    fn art(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
-        Art { id: id.to_owned(), tier, size, shown: size, bright: 1.0, gleam: None }.into_any_element()
-    }
-
-    fn art_fx(&self, id: &str, tier: i64, size: Pixels, shown: Pixels, bright: f32, gleam: Option<f32>) -> AnyElement {
-        Art { id: id.to_owned(), tier, size, shown, bright, gleam }.into_any_element()
-    }
-
-    fn rest(&self) {
-        LIT.with_borrow_mut(|slot| *slot = None);
-    }
-}
-
-/// Gives the badge moments this art.
-pub fn hook() {
-    orbiterm_ui_moments::set_hooks(Arc::new(Moments));
 }

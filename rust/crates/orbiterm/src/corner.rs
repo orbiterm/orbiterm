@@ -1,8 +1,9 @@
 //! The cards in the screen's corner: messages, a chat that waits for you, a new version. One window holds them all; it is as
-//! large as what it shows, and off the screen while there is nothing.
+//! large as what it shows with room for its glow, and off the screen while there is nothing.
 
 use crate::panel::{self, Native, Spot};
-use crate::ui::{c, em, mono};
+use crate::ui::notice::ROOM;
+use crate::ui::{c, em, mono, pt};
 use crate::watch::{Watch, WatchEvent};
 use crate::window::{in_main, quietly};
 use crate::{joins, look, ui};
@@ -10,7 +11,9 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
 use orbiterm_ui_community::inbox;
-use orbiterm_ui_community::welcome::update::{NoticeEvent as BuildEvent, Notices, open_update};
+use orbiterm_ui_community::welcome::notices::{NoticeEvent as BuildEvent, Notices};
+use orbiterm_ui_community::welcome::update::open_update;
+use orbiterm_ui_messages::native::{self, Frost};
 use orbiterm_ui_messages::notice::{NoticeEvent, NoticeStack, WIDTH_EM};
 use orbiterm_ui_messages::store::{Messages, MessagesEvent};
 use orbiterm_ui_moments::{Corner as Cards, MomentEvent, Moments};
@@ -20,10 +23,13 @@ pub struct Corner {
     builds: Entity<Notices>,
     moments: Option<Entity<Cards>>,
     native: Option<Native>,
+    /// The system's frost under the card, and whether it shows.
+    frost: Option<Frost>,
+    frosted: bool,
     /// The widest card in it now, in em.
     wide: f32,
-    /// The height on the screen; 0 while it is off it.
-    height: Pixels,
+    /// What the cards take on the screen; nothing while the window is off it.
+    stands: Size<Pixels>,
     _subs: Vec<Subscription>,
 }
 
@@ -94,15 +100,8 @@ impl Corner {
         let cards = Moments::global(cx);
         let moments = cards.clone().map(|m| cx.new(|cx| Cards::new(m, cx)));
         let mut subs = vec![
-            cx.observe(&messages, |this, messages, cx| {
-                // A chat that waits or a reply being typed: the other cards wait for it.
-                let held = messages.read(cx).holds();
-                if let Some(m) = Moments::global(cx) {
-                    m.update(cx, |m, cx| m.set_hold(held, cx));
-                }
-                this.changed(cx);
-            }),
-            cx.observe(&builds, |this, _, cx| this.changed(cx)),
+            cx.observe(&messages, |this, _, cx| this.turn(cx)),
+            cx.observe(&builds, |this, _, cx| this.turn(cx)),
             cx.subscribe(&store, |this, store, event: &MessagesEvent, cx| {
                 if matches!(event, MessagesEvent::Friends) {
                     let quiet = store.read(cx).dnd();
@@ -140,69 +139,102 @@ impl Corner {
                     MomentEvent::Hide => this.wide = 0.0,
                     _ => return,
                 }
+                let covered = !matches!(event, MomentEvent::Hide);
+                this.messages.update(cx, |m, _| m.covered = covered);
                 this.changed(cx);
             }));
         }
-        Corner { messages, builds, moments, native: Native::of(window), wide: 0.0, height: px(0.0), _subs: subs }
+        let frost = native::Native::of(window).and_then(|n| n.frost(f64::from(room().as_f32()), 10.0));
+        Corner { messages, builds, moments, native: Native::of(window), frost, frosted: true, wide: 0.0, stands: Size::default(), _subs: subs }
+    }
+
+    /// One card stands at a time, as in the page: a required restart, then the messages, then the moments, which wait behind both;
+    /// the other notes about a build show again once none of them is up.
+    fn turn(&mut self, cx: &mut Context<Self>) {
+        let held = self.messages.read(cx).stands() || self.builds.read(cx).restarting();
+        if let Some(m) = Moments::global(cx) {
+            m.update(cx, |m, cx| m.set_hold(held, cx));
+        }
+        self.changed(cx);
     }
 
     /// Something in it changed: on the screen it is drawn, and so measured, again; off it, it comes up as a line to be drawn.
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.height == px(0.0) {
-            self.stand(px(1.0), cx);
+        if self.stands.height == px(0.0) {
+            self.stand(size(px(1.0), px(1.0)), cx);
         }
         cx.notify();
     }
 
-    fn stand(&mut self, height: Pixels, cx: &mut Context<Self>) {
-        self.height = height;
+    fn stand(&mut self, cards: Size<Pixels>, cx: &mut Context<Self>) {
+        self.stands = cards;
         let Some(native) = self.native.clone() else { return };
-        if height == px(0.0) {
+        if cards.height == px(0.0) {
             return panel::later(cx, move || native.hide());
         }
-        let size = size(self.width(), height);
+        let whole = cards.map(|v| v + room() * 2.0);
         let main = panel::beside(cx);
-        panel::later(cx, move || native.place(Spot::BottomRight, size, main.as_ref()));
+        panel::later(cx, move || native.place(Spot::BottomRight, whole, main.as_ref()));
     }
 
-    fn width(&self) -> Pixels {
-        px((ui::TEXT * look::ui_scale() * WIDTH_EM.max(self.wide)).ceil())
+    /// The frost comes with a card, and goes as soon as the card begins to leave.
+    fn frost(&mut self, cx: &mut Context<Self>) {
+        let on = self.messages.read(cx).stands() || self.builds.read(cx).stands() || self.moments.as_ref().and_then(|_| Moments::global(cx)).is_some_and(|m| m.read(cx).stands());
+        if self.frosted != on
+            && let Some(frost) = self.frost.clone()
+        {
+            self.frosted = on;
+            panel::later(cx, move || frost.fade(on, if on { 0.3 } else { 0.18 }));
+        }
     }
+
+    /// The most a card may take, with its room.
+    fn width(&self) -> Pixels {
+        px((ui::TEXT * look::ui_scale() * WIDTH_EM.max(self.wide)).ceil()) + room() * 2.0
+    }
+}
+
+/// The room round the cards for their glow.
+fn room() -> Pixels {
+    pt(ROOM).to_pixels(px(ui::TEXT * look::ui_scale()))
 }
 
 impl Render for Corner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
+        self.frost(cx);
         let this = cx.entity().downgrade();
-        let (width, stands) = (self.width(), self.height);
+        let (width, stands) = (self.width(), self.stands);
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let cards = bounds.size.map(|v| v.ceil());
+                let cards = if cards.height == px(0.0) { Size::default() } else { cards };
+                if cards != stands {
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, cx| this.stand(cards, cx));
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
         div().size_full().relative().text_color(c("txt")).text_size(em(1.0)).font_family(mono()).child(
-            div()
-                .absolute()
-                .bottom_0()
-                .right_0()
-                .w(width)
-                .flex()
-                .flex_col()
-                .items_end()
-                .child(self.builds.clone())
-                .child(self.messages.clone())
-                .children(self.moments.clone())
-                .child(
-                    canvas(
-                        move |bounds, _, cx| {
-                            let height = bounds.size.height.ceil();
-                            if height != stands {
-                                cx.defer(move |cx| {
-                                    let _ = this.update(cx, |this, cx| this.stand(height, cx));
-                                });
-                            }
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                ),
+            div().absolute().bottom_0().right_0().w(width).p(room()).flex().justify_end().child(
+                div()
+                    .relative()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .map(|d| match () {
+                        _ if self.builds.read(cx).restarting() => d.child(self.builds.clone()),
+                        _ if self.messages.read(cx).up() => d.child(self.messages.clone()),
+                        _ => d.child(match self.moments.clone().filter(|_| self.wide > 0.0) {
+                            Some(moments) => moments.into_any_element(),
+                            None => self.builds.clone().into_any_element(),
+                        }),
+                    })
+                    .child(measure.absolute().inset_0().size_full()),
+            ),
         )
     }
 }
-

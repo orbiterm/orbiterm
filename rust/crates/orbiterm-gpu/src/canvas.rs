@@ -96,9 +96,6 @@ struct State {
     line_width: f32,
     cap: Cap,
     join: Join,
-    miter: f32,
-    dash: Vec<f32>,
-    dash_offset: f32,
     alpha: f32,
     composite: Composite,
     shadow_blur: f32,
@@ -207,9 +204,6 @@ impl State {
             line_width: 1.0,
             cap: Cap::Butt,
             join: Join::Miter,
-            miter: 10.0,
-            dash: vec![],
-            dash_offset: 0.0,
             alpha: 1.0,
             composite: Composite::SourceOver,
             shadow_blur: 0.0,
@@ -316,24 +310,6 @@ impl Canvas {
     pub fn set_line_join(&mut self, j: Join) {
         self.st.join = j;
     }
-    pub fn set_miter_limit(&mut self, m: f32) {
-        if m > 0.0 {
-            self.st.miter = m;
-        }
-    }
-    pub fn set_line_dash(&mut self, dash: &[f32], offset: f32) {
-        // an odd list repeats itself, a negative or all-zero one is ignored
-        if dash.iter().any(|d| *d < 0.0 || !d.is_finite()) || dash.iter().all(|d| *d == 0.0) {
-            self.st.dash.clear();
-            return;
-        }
-        let mut d = dash.to_vec();
-        if d.len() % 2 == 1 {
-            d.extend_from_slice(dash);
-        }
-        self.st.dash = d;
-        self.st.dash_offset = offset;
-    }
     pub fn set_global_alpha(&mut self, a: f32) {
         if (0.0..=1.0).contains(&a) {
             self.st.alpha = a;
@@ -407,11 +383,6 @@ impl Canvas {
         self.path.push(Seg::Q(cx, cy, x, y));
         self.cur = Some((x, y));
     }
-    pub fn bezier_to(&mut self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
-        self.ensure(c1x, c1y);
-        self.path.push(Seg::C(c1x, c1y, c2x, c2y, x, y));
-        self.cur = Some((x, y));
-    }
     pub fn arc(&mut self, x: f32, y: f32, r: f32, start: f32, end: f32, ccw: bool) {
         if r < 0.0 {
             return;
@@ -480,10 +451,8 @@ impl Canvas {
             Join::Round => sk::LineJoin::Round,
             Join::Bevel => sk::LineJoin::Bevel,
         };
-        s.miter_limit = self.st.miter;
-        if !self.st.dash.is_empty() {
-            s.dash = sk::StrokeDash::new(self.st.dash.clone(), self.st.dash_offset);
-        }
+        // The page's canvas starts with this one; nothing here asks for another.
+        s.miter_limit = 10.0;
         s
     }
 
@@ -591,13 +560,6 @@ impl Canvas {
         let paint = self.st.fill.clone();
         self.apply(Op::Fill(&p), &paint, true);
     }
-    pub fn stroke_rect(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        let Some(r) = sk::Rect::from_xywh(x, y, w, h) else { return };
-        let p = sk::PathBuilder::from_rect(r);
-        let paint = self.st.stroke.clone();
-        self.apply(Op::Stroke(&p), &paint, true);
-    }
-
     fn glyph_run(&self, text: &str) -> Option<(Vec<sk::Path>, Vec<f32>, f32)> {
         let font = self.st.font.as_ref()?;
         let face = ttf_parser::Face::parse(&font.0, font.1).ok()?;
@@ -664,14 +626,12 @@ impl Canvas {
         self.st.font.as_ref()?.foreign(text)?(text, self.st.px, color)
     }
 
-    fn text_op(&mut self, text: &str, x: f32, y: f32, stroke: bool) {
-        if !stroke {
-            let color = if let Paint::Color(c, _) = &self.st.fill { *c } else { [255; 3] };
-            if let Some(w) = self.written(text, color) {
-                let (dx, dy) = self.text_origin(w.width);
-                self.draw_image(&w.rgba, w.size.0, w.size.1, x + dx + w.at.0, y + dy + w.at.1, w.size.0 as f32, w.size.1 as f32);
-                return;
-            }
+    pub fn fill_text(&mut self, text: &str, x: f32, y: f32) {
+        let color = if let Paint::Color(c, _) = &self.st.fill { *c } else { [255; 3] };
+        if let Some(w) = self.written(text, color) {
+            let (dx, dy) = self.text_origin(w.width);
+            self.draw_image(&w.rgba, w.size.0, w.size.1, x + dx + w.at.0, y + dy + w.at.1, w.size.0 as f32, w.size.1 as f32);
+            return;
         }
         let Some((paths, xs, width)) = self.glyph_run(text) else { return };
         let (dx, dy) = self.text_origin(width);
@@ -682,52 +642,41 @@ impl Canvas {
             }
         }
         let Some(all) = pb.finish() else { return };
-        if stroke {
-            let paint = self.st.stroke.clone();
-            self.apply(Op::Stroke(&all), &paint, true);
-        } else {
-            // glyph coverage is bent the way Chrome's text rasteriser does for light and dark text
-            let paint = self.st.fill.clone();
-            let lum = match &paint {
-                Paint::Color(c, _) => (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0,
-                _ => 0.5,
-            };
-            let gamma = TEXT_GAMMA_LIGHT + (TEXT_GAMMA_DARK - TEXT_GAMMA_LIGHT) * (1.0 - lum);
-            let (w, h) = (self.pix.width(), self.pix.height());
-            let mut cover = sk::Pixmap::new(w, h).unwrap();
-            let mut wp = sk::Paint::default();
-            wp.set_color_rgba8(255, 255, 255, 255);
-            wp.anti_alias = true;
-            cover.fill_path(&all, &wp, sk::FillRule::Winding, self.st.ctm, None);
-            let mut mask = sk::Mask::new(w, h).unwrap();
-            for (m, p) in mask.data_mut().iter_mut().zip(cover.data().chunks(4)) {
-                *m = ((p[3] as f32 / 255.0).powf(gamma) * 255.0).round() as u8;
-            }
-            if let Some(c) = &self.st.clip {
-                for (m, k) in mask.data_mut().iter_mut().zip(c.data()) {
-                    *m = ((*m as u32 * *k as u32 + 127) / 255) as u8;
-                }
-            }
-            let Some(mut sh) = shader(&paint, self.st.alpha) else { return };
-            let mut p = sk::Paint::default();
-            p.shader = sh.clone();
-            p.anti_alias = true;
-            // the shadow goes first, from the plain outline
-            let ctm = self.st.ctm;
-            self.shadow(|pm| pm.fill_path(&all, &p, sk::FillRule::Winding, ctm, None));
-            // the gradient was given in the text's own space, so it keeps the matrix
-            sh.transform(ctm);
-            p.shader = sh;
-            p.blend_mode = blend(self.st.composite);
-            let full = sk::Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap();
-            self.pix.fill_rect(full, &p, sk::Transform::identity(), Some(&mask));
+        // glyph coverage is bent the way Chrome's text rasteriser does for light and dark text
+        let paint = self.st.fill.clone();
+        let lum = match &paint {
+            Paint::Color(c, _) => (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0,
+            _ => 0.5,
+        };
+        let gamma = TEXT_GAMMA_LIGHT + (TEXT_GAMMA_DARK - TEXT_GAMMA_LIGHT) * (1.0 - lum);
+        let (w, h) = (self.pix.width(), self.pix.height());
+        let mut cover = sk::Pixmap::new(w, h).unwrap();
+        let mut wp = sk::Paint::default();
+        wp.set_color_rgba8(255, 255, 255, 255);
+        wp.anti_alias = true;
+        cover.fill_path(&all, &wp, sk::FillRule::Winding, self.st.ctm, None);
+        let mut mask = sk::Mask::new(w, h).unwrap();
+        for (m, p) in mask.data_mut().iter_mut().zip(cover.data().chunks(4)) {
+            *m = ((p[3] as f32 / 255.0).powf(gamma) * 255.0).round() as u8;
         }
-    }
-    pub fn fill_text(&mut self, text: &str, x: f32, y: f32) {
-        self.text_op(text, x, y, false);
-    }
-    pub fn stroke_text(&mut self, text: &str, x: f32, y: f32) {
-        self.text_op(text, x, y, true);
+        if let Some(c) = &self.st.clip {
+            for (m, k) in mask.data_mut().iter_mut().zip(c.data()) {
+                *m = ((*m as u32 * *k as u32 + 127) / 255) as u8;
+            }
+        }
+        let Some(mut sh) = shader(&paint, self.st.alpha) else { return };
+        let mut p = sk::Paint::default();
+        p.shader = sh.clone();
+        p.anti_alias = true;
+        // the shadow goes first, from the plain outline
+        let ctm = self.st.ctm;
+        self.shadow(|pm| pm.fill_path(&all, &p, sk::FillRule::Winding, ctm, None));
+        // the gradient was given in the text's own space, so it keeps the matrix
+        sh.transform(ctm);
+        p.shader = sh;
+        p.blend_mode = blend(self.st.composite);
+        let full = sk::Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap();
+        self.pix.fill_rect(full, &p, sk::Transform::identity(), Some(&mask));
     }
     pub fn measure_text(&self, text: &str) -> f32 {
         if let Some(w) = self.written(text, [255; 3]) {

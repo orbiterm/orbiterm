@@ -8,7 +8,7 @@ use gpui_base::input::{InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_env::hub::{Detail, HubModel, HubRow, HubState, InvitePane, RowKind, SharePane, Status, Tab};
 use orbiterm_env::kit::os_key;
-use orbiterm_ui::menu::{Item, Menu};
+use orbiterm_ui::menu::{ButtonPlace, Item, Menu, Picture, Place};
 use orbiterm_ui::pages::{self, Page};
 use orbiterm_ui::{c, ca, hair, mono, one_line, shape};
 use std::path::Path;
@@ -284,9 +284,9 @@ impl HubPage {
         true
     }
 
-    /// A menu at the pointer; the keyboard comes back to the page after it.
-    pub(crate) fn popup(&mut self, items: Vec<Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = Menu::open(items, at, window, cx);
+    /// A menu; the keyboard comes back to the page after it.
+    pub(crate) fn popup(&mut self, items: Vec<Item>, at: impl Into<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = Menu::mac_system(items, at, window, cx);
         let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
             this.focus.focus(window, cx);
@@ -381,7 +381,7 @@ impl HubPage {
                     None => place.child(ic(icons::UNLINKED, 0.6875, c("txt3"))).child(one_line(not_linked.render()).italic()),
                 };
                 let body = div()
-                    .child(div().flex().items_center().gap(r(0.5)).child(title.flex_1()).child(kit::faces(&faces, 1.25, 3, ground, cx)))
+                    .child(div().flex().items_center().gap(r(0.5)).child(title.flex_1()).child(div().flex_none()).child(kit::faces(&faces, 1.25, 3, ground, cx)))
                     .child(place)
                     .child(small().pt(r(0.4375)).child(t(role.key())).child(point()).child(row.files.render()).children(status.map(|s| div().flex().gap(r(0.5)).child(point()).child(pill(("hub-state", n), s, failed, cx)))));
                 (kit::tile(&row.letter, row.variant, 2.5, if folder.is_some() { Tile::Normal } else { Tile::Off }), body)
@@ -510,6 +510,9 @@ impl HubPage {
     fn share(&mut self, p: &SharePane, cx: &mut Context<Self>) -> AnyElement {
         let root = p.facts.root.clone();
         let (id, end, finder) = (p.share.id.clone(), p.end.render(), p.show_in_finder.render());
+        let end_sign = if p.facts.role == orbiterm_env::kit::Role::Owner { "stop.circle" } else { "rectangle.portrait.and.arrow.right" };
+        let place = ButtonPlace::default();
+        let more = place.clone();
         let bar = div()
             .flex()
             .flex_none()
@@ -519,17 +522,17 @@ impl HubPage {
             .h(r(3.25))
             .px(r(1.25))
             .children(root.clone().map(|root| btn("hub-open-env", t("env.hub.bar.openEnv"), Kind::Second, Size::Sm).icon(icons::TERMINAL).click(move |_, window, cx| crate::open_env(&root, window, cx))))
-            .child(round("hub-more", icons::DOTS, t(&os_key("env.hub.bar.more")), Size::Sm).click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            .child(div().relative().child(place.mark()).child(round("hub-more", icons::DOTS, t(&os_key("env.hub.bar.more")), Size::Sm).click(cx.listener(move |this, _, window, cx| {
                 let mut items = Vec::new();
                 if let Some(root) = root.clone() {
-                    items.push(Item::new(finder.clone(), move |_, cx| cx.reveal_path(Path::new(&root))));
+                    items.push(Item::new(finder.clone(), move |_, cx| cx.reveal_path(Path::new(&root))).picture(Picture::Symbol("folder")));
                 }
                 let (hist, ask, id) = (this.model.clone(), this.model.clone(), id.clone());
-                items.push(Item::new(t("env.share.manage.history"), move |_, _| hist.set_tab(Tab::History)));
+                items.push(Item::new(t("env.share.manage.history"), move |_, _| hist.set_tab(Tab::History)).picture(Picture::Symbol("clock.arrow.circlepath")));
                 items.push(Item::Separator);
-                items.push(Item::danger(end.clone(), move |_, _| ask.ask_end(&id)));
-                this.popup(items, ev.position(), window, cx);
-            })));
+                items.push(Item::danger(end.clone(), move |_, _| ask.ask_end(&id)).picture(Picture::Symbol(end_sign)));
+                this.popup(items, more.right_below(px(6.0)), window, cx);
+            }))));
         let model = self.model.clone();
         let both = vec![(Tab::People, t("env.hub.tab.people"), Some(p.inside)), (Tab::History, t("env.hub.tab.history"), None)];
         let switch = kit::segments("hub-tabs", String::new(), &p.tab, both, false, false, move |tab, _, _| model.set_tab(*tab));
@@ -572,9 +575,11 @@ fn head(p: &SharePane, model: &Arc<HubModel>, cx: &mut App) -> Div {
         }
     };
     let status = p.status.clone().map(|s| div().flex().items_center().gap(r(0.875)).child(kit::dot()).child(pill("hub-pill", s, p.facts.failed.clone(), cx)));
+    // One line, as Swift's (lineLimit 1): a wrap would leave a dot at the head of the second line.
     let facts = div()
         .flex()
-        .flex_wrap()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap(r(0.875))
         .pt(r(0.875))

@@ -184,6 +184,8 @@ Filename: "{app}\orbiterm.exe"; Flags: nowait runasoriginaluser; Check: WantStar
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\$HostFolder"
+; The last setup that was downloaded.
+Type: filesandordirs; Name: "{localappdata}\orbiterm-updater"
 
 "@
 $code = @'
@@ -218,12 +220,15 @@ begin
     '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;
 
+{ Inno's own Exec and ShellExec refuse to start the setup itself. }
+function ShellExecute(Window: HWND; Verb, FileName, Args, Dir: String; Show: Integer): THandle;
+  external 'ShellExecuteW@shell32.dll stdcall';
+
 { The updaters, the Electron app's and this one's, start an installer the way electron-builder's wants it: --updated /S --force-run.
   /S is nothing to Inno, so it starts itself again with its own word for silent. }
 function InitializeSetup: Boolean;
 var
   Args: String;
-  Code: Integer;
 begin
   Result := True;
   Existed := RegKeyExists(HKCU, Uninstalls + '{%APPID%}_is1') or ((OldApp <> '') and RegKeyExists(HKCU, Uninstalls + OldApp));
@@ -234,8 +239,17 @@ begin
       Args := Args + ' --updated';
     if Given('--force-run') then
       Args := Args + ' --force-run';
-    Result := not Exec(ExpandConstant('{srcexe}'), Args, '', SW_SHOWNORMAL, ewNoWait, Code);
+    { Up to 32 it is an error: then this one goes on, with its window. }
+    Result := ShellExecute(0, 'open', ExpandConstant('{srcexe}'), Args, '', SW_SHOWNORMAL) <= 32;
   end;
+end;
+
+{ Inno shows its "ready" page when it would be the first, even with DisableReadyPage. The Electron app's installer asked for no click. }
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if (CurPageID = wpReady) and not WizardSilent then
+    { CN_COMMAND, as of a click on Install: the page isn't up yet, so it is posted. }
+    PostMessage(WizardForm.NextButton.Handle, $BC00 + $0111, 0, 0);
 end;
 
 { A desktop shortcut the user deleted stays deleted. }

@@ -6,7 +6,7 @@ use crate::hub::Hub;
 use crate::window::{self, in_main, quietly};
 use crate::server;
 use gpui::*;
-use orbiterm_base::paths;
+use orbiterm_base::{paths, proc};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,8 +19,21 @@ enum Wish {
     Update,
 }
 
-fn handed() -> PathBuf {
-    paths::data().join("started.json")
+/// What the starts after the first hand over, each in a file of its own: two at once don't write over each other's.
+fn folder() -> PathBuf {
+    paths::data().join("started")
+}
+
+fn mine() -> PathBuf {
+    folder().join(format!("{}.json", std::process::id()))
+}
+
+/// The files handed over, the oldest first.
+fn handed() -> Vec<PathBuf> {
+    let Ok(all) = std::fs::read_dir(folder()) else { return Vec::new() };
+    let mut files: Vec<_> = all.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).map(|e| (e.metadata().and_then(|m| m.modified()).ok(), e.path())).collect();
+    files.sort();
+    files.into_iter().map(|f| f.1).collect()
 }
 
 fn wishes(args: impl Iterator<Item = String>, cwd: &Path) -> Vec<Wish> {
@@ -51,55 +64,73 @@ pub fn hand_over() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cwd = std::env::current_dir().unwrap_or_default();
     let text = json!({ "args": args, "cwd": cwd }).to_string();
-    if let Err(e) = paths::write_private(&handed(), text.as_bytes()) {
+    if let Err(e) = std::fs::create_dir_all(folder()).and_then(|()| paths::write_private(&mine(), text.as_bytes())) {
         tracing::warn!("cannot hand the arguments over: {e}");
     }
 }
 
 /// The one that runs has read it.
 pub fn taken() -> bool {
-    !handed().exists()
+    !mine().exists()
+}
+
+/// This one is the app now: what it had handed over itself goes, and what is left of starts that are over. Another that still
+/// waits for an answer keeps its file, `init` reads it.
+pub fn forget_old() {
+    for file in handed() {
+        let pid = file.file_stem().and_then(|p| p.to_str()?.parse::<proc::Pid>().ok());
+        if pid.is_none_or(|p| p as u32 == std::process::id() || proc::info(p).is_none()) {
+            let _ = std::fs::remove_file(file);
+        }
+    }
 }
 
 pub fn init(cx: &mut App) {
-    let _ = std::fs::remove_file(handed());
     let own = wishes(std::env::args().skip(1), &std::env::current_dir().unwrap_or_default());
-    let chats = own.iter().any(|w| matches!(w, Wish::Session(_)));
     cx.spawn(async move |cx| {
         if !own.is_empty() {
-            // The chats of the last run come first, and the engine has to know the saved ones.
-            for _ in 0..60 {
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-                let ready = |cx: &mut App| {
-                    let hub = Hub::global(cx).read(cx);
-                    hub.raw.is_some() && !(chats && hub.chats.items.is_empty())
-                };
-                if cx.update(ready) {
-                    break;
-                }
-            }
-            cx.update(|cx| own.into_iter().for_each(|w| act(w, cx)));
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            carry_out(own, cx).await;
         }
         loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
-            if crate::quit::going() {
-                return;
-            }
-            let Ok(text) = std::fs::read_to_string(handed()) else { continue };
-            let _ = std::fs::remove_file(handed());
-            let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-            let args = v["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));
-            let wishes = wishes(args, Path::new(v["cwd"].as_str().unwrap_or_default()));
-            cx.update(|cx| {
+            for file in handed() {
+                if crate::quit::going() {
+                    return;
+                }
+                let text = std::fs::read_to_string(&file).unwrap_or_default();
+                let _ = std::fs::remove_file(file);
+                let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
+                let args = v["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));
+                let wishes = wishes(args, Path::new(v["cwd"].as_str().unwrap_or_default()));
                 // What opens a window of its own leaves the dashboard where it is.
                 if !wishes.iter().any(|w| matches!(w, Wish::Terminal(_) | Wish::Session(_))) {
-                    window::show_main(cx);
+                    cx.update(window::show_main);
                 }
-                wishes.into_iter().for_each(|w| act(w, cx));
-            });
+                carry_out(wishes, cx).await;
+            }
         }
     })
     .detach();
+}
+
+/// Right after a start the chats of the last run come first, and the engine has to know the saved ones.
+async fn carry_out(wishes: Vec<Wish>, cx: &mut AsyncApp) {
+    if wishes.is_empty() {
+        return;
+    }
+    let chats = wishes.iter().any(|w| matches!(w, Wish::Session(_)));
+    let ready = |cx: &mut App| {
+        let hub = Hub::global(cx).read(cx);
+        hub.raw.is_some() && !(chats && hub.chats.items.is_empty())
+    };
+    for _ in 0..60 {
+        if cx.update(ready) {
+            break;
+        }
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+    }
+    cx.update(|cx| wishes.into_iter().for_each(|w| act(w, cx)));
 }
 
 fn act(wish: Wish, cx: &mut App) {

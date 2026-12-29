@@ -61,6 +61,25 @@ mod system {
     #[derive(Clone)]
     pub struct Native(Retained<AnyObject>);
 
+    /// The frost under a window.
+    #[derive(Clone)]
+    pub struct Frost(Retained<AnyObject>);
+
+    impl Frost {
+        /// Shows or goes, in so many seconds.
+        pub fn fade(&self, on: bool, seconds: f64) {
+            unsafe {
+                let group = class!(NSAnimationContext);
+                let _: () = msg_send![group, beginGrouping];
+                let now: *mut AnyObject = msg_send![group, currentContext];
+                let _: () = msg_send![now, setDuration: seconds];
+                let soft: *mut AnyObject = msg_send![&*self.0, animator];
+                let _: () = msg_send![soft, setAlphaValue: if on { 0.97f64 } else { 0.0 }];
+                let _: () = msg_send![group, endGrouping];
+            }
+        }
+    }
+
     impl Native {
         pub fn of(window: &Window) -> Option<Native> {
             let RawWindowHandle::AppKit(h) = HasWindowHandle::window_handle(window).ok()?.as_raw() else { return None };
@@ -103,6 +122,10 @@ mod system {
             unsafe { msg_send![&*self.0, isVisible] }
         }
 
+        pub fn shakeable(&self) -> bool {
+            self.visible()
+        }
+
         /// Shows it above the others; the keyboard stays where it is.
         pub fn show(&self) {
             if !hidden() {
@@ -137,11 +160,11 @@ mod system {
 
         /// The system's frost (the HUD material, as the Swift chat window has) under everything, `inset` in from the edges,
         /// with rounded corners.
-        pub fn frost(&self, inset: f64, radius: f64) {
+        pub fn frost(&self, inset: f64, radius: f64) -> Option<Frost> {
             unsafe {
                 let content: *mut AnyObject = msg_send![&*self.0, contentView];
                 if content.is_null() {
-                    return;
+                    return None;
                 }
                 let bounds: Rect = msg_send![content, bounds];
                 let at = Rect(Pair(inset, inset), Extent(bounds.1.0 - 2.0 * inset, bounds.1.1 - 2.0 * inset));
@@ -158,7 +181,7 @@ mod system {
                     let _: () = msg_send![layer, setMasksToBounds: true];
                 }
                 let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
-                let _: *mut AnyObject = msg_send![view, autorelease];
+                Retained::from_raw(view).map(Frost)
             }
         }
 
@@ -197,12 +220,20 @@ mod system {
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWLP_HWNDPARENT, GetForegroundWindow, GetWindowRect, HWND_TOP, IsWindowVisible, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        GWLP_HWNDPARENT, GetForegroundWindow, GetWindowRect, HWND_TOP, IsIconic, IsWindowVisible, IsZoomed, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
         SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW,
     };
 
     #[derive(Clone)]
     pub struct Native(HWND);
+
+    /// The pages have none on Windows.
+    #[derive(Clone)]
+    pub struct Frost;
+
+    impl Frost {
+        pub fn fade(&self, _: bool, _: f64) {}
+    }
 
     fn scale(near: HWND) -> f64 {
         let (mut dpi, mut dpi_y) = (96, 96);
@@ -245,6 +276,11 @@ mod system {
             unsafe { IsWindowVisible(self.0) != 0 }
         }
 
+        /// On screen, not in the taskbar, not maximized or full screen: a nudge may move it.
+        pub fn shakeable(&self) -> bool {
+            unsafe { IsWindowVisible(self.0) != 0 && IsIconic(self.0) == 0 && IsZoomed(self.0) == 0 }
+        }
+
         pub fn show(&self) {
             if !hidden() {
                 unsafe { SetWindowPos(self.0, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
@@ -261,7 +297,9 @@ mod system {
             }
         }
 
-        pub fn frost(&self, _: f64, _: f64) {}
+        pub fn frost(&self, _: f64, _: f64) -> Option<Frost> {
+            None
+        }
         pub fn bare(&self) {}
     }
 
@@ -283,6 +321,13 @@ mod system {
     #[derive(Clone)]
     pub struct Native;
 
+    #[derive(Clone)]
+    pub struct Frost;
+
+    impl Frost {
+        pub fn fade(&self, _: bool, _: f64) {}
+    }
+
     impl Native {
         pub fn of(_: &Window) -> Option<Native> {
             None
@@ -300,7 +345,9 @@ mod system {
         pub fn show(&self) {}
         pub fn hide(&self) {}
         pub fn pin(&self, _: &Native) {}
-        pub fn frost(&self, _: f64, _: f64) {}
+        pub fn frost(&self, _: f64, _: f64) -> Option<Frost> {
+            None
+        }
         pub fn bare(&self) {}
     }
 
@@ -314,6 +361,11 @@ mod system {
 }
 
 pub use system::*;
+
+/// The system's setting; a run that is watched from outside can set it with `ORBITERM_REDUCE_MOTION`.
+pub fn reduce_motion() -> bool {
+    hidden() && std::env::var_os("ORBITERM_REDUCE_MOTION").is_some() || system::reduce_motion()
+}
 
 /// Moving or showing a window calls back into GPUI: it is done once the update that asked for it is over.
 pub fn later(cx: &gpui::App, act: impl FnOnce() + 'static) {

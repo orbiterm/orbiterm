@@ -124,6 +124,13 @@ pub struct InputEditorStyle {
     pub editor_active_line: Option<Hsla>,
     pub editor_gutter_background: Option<Hsla>,
     pub fold_icon_renderer: Option<FoldIconRenderer>,
+    /// ORBITERM: `letter-spacing` of the text and of the placeholder in a one-line field, in em.
+    pub letter_spacing: f32,
+    pub placeholder_spacing: f32,
+    /// ORBITERM: the placeholder's own weight, the field's if there is none.
+    pub placeholder_weight: Option<gpui::FontWeight>,
+    /// ORBITERM: `text-shadow: 0 0 <px> <colour>` under the text of a one-line field.
+    pub glow: Option<(Hsla, f32)>,
 }
 
 impl InputEditorStyle {
@@ -177,6 +184,10 @@ impl Default for InputEditorStyle {
             editor_active_line: None,
             editor_gutter_background: None,
             fold_icon_renderer: None,
+            letter_spacing: 0.,
+            placeholder_spacing: 0.,
+            placeholder_weight: None,
+            glow: None,
         }
     }
 }

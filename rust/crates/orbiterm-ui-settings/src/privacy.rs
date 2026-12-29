@@ -43,7 +43,8 @@ fn set_ai(to: Mode, window: &mut Window, cx: &mut App) {
         return;
     }
     let text = |part: &str| t(&format!("notewin.ai.{}.{part}", to.name()));
-    ask::ask(text("title"), text("text"), vec![(t("common.cancel"), ask::Kind::Plain), (text("ok"), ask::Kind::Plain)], window, cx, move |answer, _, cx| {
+    let look = if to == Mode::Write { ask::Look::Warning } else { ask::Look::Info };
+    ask::system(look).ask(text("title"), text("text"), vec![(t("common.cancel"), ask::Kind::Plain), (text("ok"), ask::Kind::Plain)], window, cx, move |answer, _, cx| {
         if answer == Some(1) {
             apply_ai(to, cx);
         }

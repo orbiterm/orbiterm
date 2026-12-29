@@ -3,7 +3,6 @@
 //! the counts for the sidebar.
 
 use crate::api::Msg;
-use crate::files;
 use crate::history::HistoryModel;
 use crate::kit::{self, Role};
 use crate::link::{LinkModel, Outcome};
@@ -11,6 +10,7 @@ use crate::people::{Ask, PeopleModel};
 use crate::streamer;
 use crate::sync::{EnvSync, name_of};
 use crate::types::{EnvMember, EnvPerson, EnvShare};
+use orbiterm_base::text::natural_cmp;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
@@ -37,7 +37,7 @@ pub fn groups(sync: &EnvSync) -> HubGroups {
     let (mut mine, mut with_me): (Vec<EnvShare>, Vec<EnvShare>) = acc.into_iter().partition(|s| sync.is_owner(s));
     waiting.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     for g in [&mut mine, &mut with_me] {
-        g.sort_by(|a, b| files::natural_cmp(&a.title, &b.title));
+        g.sort_by(|a, b| natural_cmp(&a.title, &b.title));
     }
     HubGroups { waiting, mine, with_me }
 }

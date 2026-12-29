@@ -1,7 +1,7 @@
 //! A link clicked in a terminal, whose text may show anything (SafeOpen.swift): a web page or a mail opens, a folder or a
 //! document opens in its app, what would start something is shown in its folder, and another app's link asks first.
 
-use crate::ui::ask::{self, Kind};
+use crate::ui::ask::{self, Kind, Look};
 use crate::ui::fmt;
 use gpui::{App, Window};
 use orbiterm_base::{t, tp};
@@ -47,7 +47,7 @@ fn ask_first(url: &str, window: &mut Window, cx: &mut App) {
     let Some(app) = app_for(url) else { return };
     let buttons = vec![(t("common.cancel"), Kind::Plain), (t("common.open"), Kind::Main)];
     let link = url.to_owned();
-    ask::ask(tp("system.safeopen.title", &[("app", &app)]), fmt::clip(url, 300), buttons, window, cx, move |answer, _, cx| {
+    ask::system(Look::Plain).ask(tp("system.safeopen.title", &[("app", &app)]), fmt::clip(url, 300), buttons, window, cx, move |answer, _, cx| {
         if answer == Some(1) {
             cx.open_url(&link);
         }

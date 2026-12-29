@@ -173,9 +173,9 @@ pub fn number(window: &Window) -> Option<isize> {
     system::number(window)
 }
 
-/// The number of the window seen at a place of the screen, ours or another app's, as if this one weren't there.
-pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
-    system::below(window, at)
+/// The number of the window seen at a place of the screen, ours or another app's; `through`: as if this one weren't there.
+pub fn seen(window: &Window, at: Point<Pixels>, through: bool) -> Option<isize> {
+    system::seen(window, at, through)
 }
 
 /// Whether the dashboard can carry windows now: on the screen, not in the Dock.

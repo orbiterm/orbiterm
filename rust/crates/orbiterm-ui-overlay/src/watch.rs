@@ -167,7 +167,7 @@ fn rounds(mine: u64, cleanup: Option<Arc<Cleanup>>, found: &Mutex<Found>, strip:
         if let Some(c) = &cleanup {
             runaways.live_sessions = c.live_sessions();
         }
-        let changed = runaways.sample(&snap, hosted).is_some();
+        let changed = runaways.sample(&snap, hosted);
         let mem = memory::read();
         {
             let mut f = found.lock();
@@ -303,11 +303,6 @@ impl Alarm {
         }
         self.card = Some(card);
         cx.notify();
-    }
-
-    /// The memory strip, as the rounds would show it.
-    pub fn set_strip(&mut self, out: bool, swap: f64, reclaim: f64, cx: &mut Context<Self>) {
-        self.strip_is(Some(StripView { out, swap, reclaim }), cx);
     }
 
     fn strip_is(&mut self, next: Option<StripView>, cx: &mut Context<Self>) {

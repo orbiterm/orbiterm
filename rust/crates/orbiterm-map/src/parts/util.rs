@@ -1,24 +1,10 @@
-//! Small helpers every part uses: easing, the seeded random numbers, colour conversions and the fonts.
+//! Small helpers every part uses: the seeded random numbers, colour conversions, how a canvas becomes a texture and the fonts.
 use orbiterm_gpu::canvas::{Font, Paint};
-use orbiterm_gpu::scene::Color;
+use orbiterm_gpu::scene::{Color, TextureOptions};
 
-pub const TAU: f32 = std::f32::consts::TAU;
-
-pub fn clamp(v: f32, a: f32, b: f32) -> f32 {
-    v.max(a).min(b)
-}
-pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-pub fn ease_in_out(t: f32) -> f32 {
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
-}
-pub fn ease_out(t: f32) -> f32 {
-    1.0 - (1.0 - t).powi(3)
-}
-/// Frame-rate independent smoothing factor for `x += (target - x) * damp(rate, dt)`.
-pub fn damp(rate: f32, dt: f32) -> f32 {
-    1.0 - (-rate * dt).exp()
+/// How a canvas becomes a texture here.
+pub fn tex_opts() -> TextureOptions {
+    TextureOptions { anisotropy: 4, flip_y: true, ..Default::default() }
 }
 
 /// Deterministic random numbers so the backdrop looks the same on every load (mulberry32).
@@ -110,8 +96,8 @@ fn hsl_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
         }
     };
     let h = ((h % 1.0) + 1.0) % 1.0;
-    let s = clamp(s, 0.0, 1.0);
-    let l = clamp(l, 0.0, 1.0);
+    let s = s.clamp(0.0, 1.0);
+    let l = l.clamp(0.0, 1.0);
     if s == 0.0 {
         return [l, l, l];
     }

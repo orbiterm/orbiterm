@@ -1,8 +1,9 @@
 //! Streamer and party mode (mac `Streamer.swift`, `EnvAlias`): the screens show made-up names for projects and folders,
-//! and never a value. The app switches it with `set_on`; the made-up names are the dashboard's own list.
+//! and never a value. The app switches it with `set_on`, for party mode too; the names are the base's `streamer`.
 
-use std::collections::HashMap;
-use std::sync::OnceLock;
+use orbiterm_base::folders::tildify;
+use orbiterm_base::streamer::{fake, folder};
+pub use orbiterm_base::streamer::project;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -15,51 +16,6 @@ pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-const NAMES_JS: &str = include_str!("../../../../mac/Resources/web/streamer-names.js");
-
-fn names() -> &'static HashMap<String, Vec<String>> {
-    static N: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
-    N.get_or_init(|| {
-        let Some(eq) = NAMES_JS.find("STREAMER_NAMES =") else { return HashMap::new() };
-        let tail = &NAMES_JS[eq + "STREAMER_NAMES =".len()..];
-        let (Some(open), Some(close)) = (tail.find('{'), tail.rfind('}')) else { return HashMap::new() };
-        if open >= close {
-            return HashMap::new();
-        }
-        serde_json::from_str(&tail[open..=close]).unwrap_or_default()
-    })
-}
-
-/// A made-up one of `kind` for `real` (FNV-1a over its UTF-16 units, as the dashboard picks).
-pub fn fake(kind: &str, real: &str) -> String {
-    let list = names().get(kind).or_else(|| names().get("title"));
-    let Some(list) = list.filter(|l| !l.is_empty()) else { return real.to_owned() };
-    if real.is_empty() {
-        return real.to_owned();
-    }
-    let mut h: u32 = 0x811c9dc5;
-    for u in real.encode_utf16() {
-        h ^= u32::from(u);
-        h = h.wrapping_mul(0x01000193);
-    }
-    list[(h as usize) % list.len()].clone()
-}
-
-fn last_component(path: &str) -> &str {
-    path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("")
-}
-
-/// A folder's made-up project, by its last part.
-pub fn project(path: &str) -> String {
-    let last = last_component(path);
-    fake("project", if last.is_empty() { path } else { last })
-}
-
-/// Where the dashboard says a folder is: `~/code/<project>`.
-pub fn folder(path: &str) -> String {
-    if path.is_empty() { path.to_owned() } else { format!("~/code/{}", project(path)) }
-}
-
 /// A project's title as the screens show it (made up in streamer mode).
 pub fn shown(title: &str) -> String {
     if is_on() { fake("project", title) } else { title.to_owned() }
@@ -67,7 +23,7 @@ pub fn shown(title: &str) -> String {
 
 /// A folder as the screens show it: `~/...`, or the made-up one in streamer mode.
 pub fn folder_text(path: &str) -> String {
-    if is_on() { folder(path) } else { orbiterm_base::paths::tilde(std::path::Path::new(path)) }
+    if is_on() { folder(path) } else { tildify(path) }
 }
 
 const WORDS: [&str; 20] = [

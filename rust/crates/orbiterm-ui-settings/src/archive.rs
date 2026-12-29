@@ -80,8 +80,8 @@ fn edit(cx: &mut App, f: impl FnOnce(&mut SidebarModel)) {
 
 /// Asks, then deletes these chats from their tools for good: the files go in the background.
 fn erase(ids: Vec<String>, title: String, body: String, window: &mut Window, cx: &mut App) {
-    // Return takes Cancel: this can't be undone.
-    ask::ask(title, body, vec![(t("common.cancel"), ask::Kind::Plain), (t("common.delete"), ask::Kind::Plain)], window, cx, move |answer, _, cx| {
+    // Windows' takes Cancel on Enter: this can't be undone.
+    ask::system(ask::Look::Warning).careful().ask(title, body, vec![(t("common.cancel"), ask::Kind::Plain), (t("dialog.delete.confirm"), ask::Kind::Danger)], window, cx, move |answer, _, cx| {
         if answer != Some(1) {
             return;
         }
@@ -95,11 +95,7 @@ fn erase(ids: Vec<String>, title: String, body: String, window: &mut Window, cx:
             let list = chats.clone();
             let failed = cx.background_executor().spawn(async move { SidebarModel::erase_files(&list, &Roots::for_user()) }).await;
             cx.update(|cx| {
-                hub.update(cx, |hub, cx| {
-                    hub.edit(cx, |m| {
-                        m.finish_erase(&chats, &failed);
-                    })
-                })
+                hub.update(cx, |hub, cx| hub.erased(&chats, &failed, cx))
             });
         })
         .detach();
@@ -198,7 +194,7 @@ impl Focusable for ArchiveSheet {
 }
 
 impl Render for ArchiveSheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let deleted = self.tab == Tab::Deleted;
         let total = self.total.to_string();
         let title = t(if deleted { "cloud.trash.title" } else { "cloud.archive.title" });
@@ -225,7 +221,7 @@ impl Render for ArchiveSheet {
         kit::over_dimmed(true, &self.focus, 0.62).child(
             kit::sheet(u(560.0))
                 .aria_label(title.clone())
-                .child(kit::sheet_title(title, false, cx))
+                .child(kit::sheet_title(title, false))
                 .child(div().px(u(16.0)).py(u(14.0)).child(inside))
                 .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx)))),
         )

@@ -2,14 +2,8 @@
 //! happened. Ports the data side of social.js's board and cloud.js's leaderboard.
 
 use crate::client::{ApiResult, Client, enc};
-use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
-use std::time::{Duration, Instant};
-
-/// A board kept this long is shown at once and then refreshed in the background.
-pub const STALE_AFTER: Duration = Duration::from_secs(30);
 
 /// A board as the API answers it: the top 100 (`rows`), the ones around you further down (`around`) and your own row.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -78,31 +72,6 @@ pub fn board(c: &Client, q: &BoardQuery) -> ApiResult<Board> {
     c.get(&q.path())
 }
 
-/// Boards kept between opens.
-#[derive(Default)]
-pub struct BoardCache(Mutex<HashMap<BoardQuery, (Instant, Board)>>);
-
-impl BoardCache {
-    /// The kept board and whether it is stale (shown, then loaded again).
-    pub fn get(&self, q: &BoardQuery) -> Option<(Board, bool)> {
-        self.0.lock().get(q).map(|(t, v)| (v.clone(), t.elapsed() > STALE_AFTER))
-    }
-
-    /// Kept, with the eight newest at most: a walk back through the weeks isn't all held.
-    pub fn put(&self, q: &BoardQuery, v: Board) {
-        let mut m = self.0.lock();
-        m.insert(q.clone(), (Instant::now(), v));
-        while m.len() > 8 {
-            let Some(old) = m.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone()) else { break };
-            m.remove(&old);
-        }
-    }
-
-    pub fn clear(&self) {
-        self.0.lock().clear();
-    }
-}
-
 /// `GET v1/leaderboard/tokens`: the token board, of one tool, model or effort when given.
 pub fn tokens(c: &Client, q: &BoardQuery, tool: Option<&str>, model: Option<&str>, effort: Option<&str>) -> ApiResult<Value> {
     let mut p = format!("v1/leaderboard/tokens?{}", q.query());
@@ -112,12 +81,6 @@ pub fn tokens(c: &Client, q: &BoardQuery, tool: Option<&str>, model: Option<&str
         }
     }
     c.get(&p)
-}
-
-/// One person's tokens on that board, by tool and model.
-pub fn tokens_of(c: &Client, id: &str, q: &BoardQuery) -> ApiResult<Value> {
-    let q = BoardQuery { friends: false, ..q.clone() };
-    c.get(&format!("v1/leaderboard/tokens/{}?{}", enc(id), q.query()))
 }
 
 /// The weeks that have a board and who won them. `metric`: "xp" or "tokens".

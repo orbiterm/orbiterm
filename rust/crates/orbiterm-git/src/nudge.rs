@@ -3,8 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use orbiterm_base::{now_ms, prefs, t, tp};
-use orbiterm_model::streamer;
+use orbiterm_base::{now_ms, prefs, streamer, t, tp};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -16,10 +15,6 @@ const DAY_MS: f64 = 86_400_000.0;
 
 pub fn enabled() -> bool {
     prefs::bool(ENABLED_KEY, true)
-}
-
-pub fn set_enabled(on: bool) {
-    prefs::set(ENABLED_KEY, on);
 }
 
 fn quiet_map() -> HashMap<String, f64> {

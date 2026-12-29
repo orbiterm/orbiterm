@@ -2,7 +2,9 @@
 //! snapshot that every live event updates. Ports social.js's data side.
 
 use crate::client::{ApiResult, Client, enc};
-use crate::messages::cut;
+use orbiterm_base::json::{int as count, millis, text, truthy};
+use orbiterm_base::t;
+use orbiterm_base::text::cut_utf16;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +21,22 @@ pub mod can {
     pub const ATTACK_SCREEN: &str = "attack-screen";
     /// A fire back shows even on do not disturb.
     pub const ATTACK_REVENGE: &str = "attack-revenge";
+}
+
+/// What a message says in one line, for the friends list and the notices (`Social.preview`): code is left out, or named when
+/// there is nothing else, so are the lines it quotes; an older sealed one says that it is.
+pub fn preview(body: &str, sealed: bool) -> String {
+    if sealed {
+        return t("social.preview.sealed");
+    }
+    let text = without_code(body);
+    if text.is_empty() && body.contains("```") { t("social.preview.code") } else { text }
+}
+
+/// A message without its code and its quoted lines, in one line.
+pub fn without_code(body: &str) -> String {
+    let said = body.split("```").step_by(2).collect::<Vec<_>>().join(" ");
+    said.lines().filter(|l| !l.starts_with("> ")).flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ")
 }
 
 /// `GET v1/social`: the whole picture in one answer (`me`, `friends`, `incoming`, `outgoing`, `now`), for `Friends::set`.
@@ -62,7 +80,7 @@ pub fn remove_friend(c: &Client, id: &str) -> ApiResult<Value> {
 
 /// Your own name for a friend; empty takes it off. The name as kept.
 pub fn set_nickname(c: &Client, id: &str, nickname: &str) -> ApiResult<Option<String>> {
-    let v: Value = c.put(&format!("v1/friends/{}/nickname", enc(id)), &json!({ "nick": cut(nickname.trim(), NICKNAME_MAX) }))?;
+    let v: Value = c.put(&format!("v1/friends/{}/nickname", enc(id)), &json!({ "nick": cut_utf16(nickname.trim(), NICKNAME_MAX) }))?;
     Ok(v.get("nick").and_then(Value::as_str).map(str::to_owned))
 }
 
@@ -169,33 +187,6 @@ pub struct Friends {
     owners: HashMap<String, String>,
     /// The ones counted down here already.
     seen: HashSet<String>,
-}
-
-fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("")
-}
-
-/// As JavaScript's `!!v` reads what the API sends.
-fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
-
-fn count(v: &Value, k: &str) -> i64 {
-    v.get(k).and_then(Value::as_i64).unwrap_or(0)
-}
-
-fn millis(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::String(s)) => chrono::DateTime::parse_from_rfc3339(s).map_or(0, |d| d.timestamp_millis()),
-        Some(v) => v.as_f64().map_or(0, |n| n as i64),
-        None => 0,
-    }
 }
 
 /// `v[k]` as an object, made when it isn't one.

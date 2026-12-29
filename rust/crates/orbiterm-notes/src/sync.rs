@@ -5,7 +5,8 @@ use crate::document::NoteDoc;
 use crate::library::{Event, Library, Live};
 pub use crate::line::{DocPort, LineEvents, NotesServer, Provider, ProviderEvent, Socket, SocketEvent, Ticket};
 use crate::note::{self, shared_keep};
-use crate::util::is_uuid;
+use orbiterm_base::json::text;
+use orbiterm_base::text::is_uuid;
 use anyhow::{anyhow, bail, Result};
 use parking_lot::{Condvar, Mutex};
 use serde_json::{json, Value};
@@ -175,10 +176,6 @@ impl Drop for Visit<'_> {
 
 fn error_of(r: &Value) -> Option<String> {
     r.get("error").filter(|e| !e.is_null()).map(|e| e.as_str().map_or_else(|| e.to_string(), str::to_owned))
-}
-
-fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
 fn list_of(v: &Value, k: &str) -> Value {

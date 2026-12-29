@@ -13,7 +13,8 @@ use crate::agy;
 use crate::chat_paths::is_session_id;
 use crate::codex::{codex_sessions_root, same_folder};
 use crate::sqlite::{agy_open, agy_rows};
-use crate::support::{is_claude, other_ai, parse_iso};
+use orbiterm_base::ais::{is_claude, other_ai};
+use orbiterm_usage::support::parse_iso;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Whose {

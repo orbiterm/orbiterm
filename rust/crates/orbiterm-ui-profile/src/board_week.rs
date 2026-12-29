@@ -8,9 +8,10 @@ use crate::leaderboard::{add_days, ai_color, ai_name, parse_day, since, since_mo
 use chrono::Datelike;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{t, tp};
+use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::hub::Hub;
+use orbiterm_ui::notice::light;
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, fmt, hair, icon, icons, mono, one_line, tip};
 use serde_json::Value;
@@ -102,9 +103,10 @@ fn note(text: String) -> Div {
     div().mt(r(0.625)).text_color(c("txt3")).text_size(u(12.0)).line_height(relative(1.45)).child(text)
 }
 
-/// A thin bar filled to `share`.
-fn meter(share: f32, fill: impl Into<Fill>) -> Div {
-    div().flex_1().h(r(0.375)).rounded_full().overflow_hidden().bg(rgba(0xfff4e614)).child(div().h_full().w(relative(share.clamp(0.0, 1.0))).rounded_full().bg(fill))
+/// A thin bar filled to `share`; `glow`: the light at the filling's end.
+fn meter(share: f32, fill: impl Into<Fill>, glow: Option<Hsla>) -> Div {
+    let filled = div().h_full().w(relative(share.clamp(0.0, 1.0))).rounded_full().bg(fill).when_some(glow, |d, glow| d.shadow(vec![light(glow, 8.0)]));
+    div().flex_1().h(r(0.375)).rounded_full().overflow_hidden().bg(rgba(0xfff4e614)).child(filled)
 }
 
 /// "3.4h", "12h", "40m".
@@ -129,13 +131,6 @@ fn round_h(s: f64) -> String {
 fn reset_at(ms: f64) -> String {
     let hour = fmt::hour(ms);
     if ms - orbiterm_base::now_ms() < 20.0 * 3_600_000.0 { hour } else { format!("{} {hour}", fmt::weekday(ms).to_lowercase()) }
-}
-
-/// The days' full names, Monday first (the catalogs hold only the short ones).
-fn weekday_name(i: usize) -> &'static str {
-    const EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
-    if cm::lang() == "tr" { TR[i % 7] } else { EN[i % 7] }
 }
 
 /// The AIs that have a number, the largest first.
@@ -356,7 +351,7 @@ impl Leaderboard {
             let text = tp("leaderboard.used", &[("pct", &format!("{used:.0}"))]);
             let color = c(if used >= 80.0 { "red" } else if used >= 50.0 { "amber" } else { "accent-soft" });
             div()
-                .child(row.child(meter(used as f32 / 100.0, color)).child(div().whitespace_nowrap().text_color(c("txt2")).child(text)))
+                .child(row.child(meter(used as f32 / 100.0, color, None)).child(div().whitespace_nowrap().text_color(c("txt2")).child(text)))
                 .children(resets.map(|at| div().mt(r(0.125)).ml(r(8.375)).text_color(c("txt3")).text_size(u(12.0)).child(tp("leaderboard.fillsAgain", &[("when", &reset_at(at))]))))
         });
         Some(card().child(card_head(t("leaderboard.limitsTitle"), t("leaderboard.limitsSub"))).children(rows))
@@ -447,11 +442,10 @@ impl Leaderboard {
         let done = seconds >= goal;
         let pct = (100.0 * seconds / goal).round();
         let hours = xp::num(whole_hours(goal));
-        let moment = done && self.goal.is_some();
-        let filled = if moment && !cx.reduce_motion() { ease(since(self.goal) / 1.4) } else { 1.0 };
-        let fill = |a: Hsla, b: Hsla| linear_gradient(90.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0));
-        let bar = meter((seconds / goal).min(1.0) as f32 * filled, if moment { fill(hsla(0xff3d00), hsla(0xffd23f)) } else { fill(c("accent"), c("amber")) });
-        let fire = moment.then(|| div().absolute().left_0().right_0().bottom_0().h(u(40.0)).child(flame::flame("goal-fire", false, 30.0, 7.0).life(4200.0)));
+        let bar = meter((seconds / goal).min(1.0) as f32, linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0)), Some(ca("accent", 0.6)));
+        // The moment it is reached is flames over the bar and a sound: cloud.css's look of `.lb-goal.moment` is for a bar that
+        // isn't there any more.
+        let fire = (done && self.goal.is_some() && !cx.reduce_motion()).then(|| div().absolute().left_0().right_0().bottom_0().h(u(40.0)).child(flame::flame("goal-fire", false, 30.0, 7.0).life(4200.0)));
         div()
             .id("lb-goal")
             .flex()
@@ -548,7 +542,7 @@ impl Leaderboard {
         let labels: Vec<Label> = (0..7)
             .map(|i| {
                 let d = parse_day(&add_days(&start, i as i64)).unwrap_or_default();
-                let name = weekday_name(i);
+                let name = dates::weekday(i);
                 let noon = d.and_hms_opt(12, 0, 0).and_then(|n| n.and_local_timezone(chrono::Local).single());
                 let short = fmt::weekday(noon.map_or(0.0, |n| n.timestamp_millis() as f64)).to_owned();
                 Label { a: if today == Some(i) { t("leaderboard.today") } else { short }, b: d.day().to_string(), long: format!("{name} {} {}", d.day(), fmt::month(d)) }
@@ -618,7 +612,7 @@ impl Leaderboard {
         let mut facts = tp("leaderboard.activeDays", &[("n", &format!("<b>{active}</b>")), ("count", &active)]);
         let best = my_days.iter().enumerate().filter_map(|(i, d)| d.map(|s| (i, s))).fold((0, 0.0), |a, b| if b.1 > a.1 { b } else { a });
         if my_sum > 0.0 {
-            facts += &format!(" · {}", tp("leaderboard.bestDay", &[("day", &format!("<b>{}</b>", weekday_name(best.0))), ("dur", &xp::dur(best.1 as i64))]));
+            facts += &format!(" · {}", tp("leaderboard.bestDay", &[("day", &format!("<b>{}</b>", dates::weekday(best.0))), ("dur", &xp::dur(best.1 as i64))]));
         }
         let share = me.map(|_| {
             let week = start.clone();

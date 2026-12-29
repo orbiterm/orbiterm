@@ -1,6 +1,7 @@
 //! The live cards of the chats panel: one for each running session.
 
 use super::*;
+use crate::home::panels::cat_color;
 
 impl ChatsView {
     // ---------- the live cards ----------
@@ -157,7 +158,7 @@ impl ChatsView {
     pub(super) fn card_body(&self, s: &SessionView, clash: Option<&Vec<String>>, hub: &Hub, chip: Option<AnyElement>) -> Vec<AnyElement> {
         let small = |text: String| one_line(text).text_color(c("dim")).text_size(em(0.88));
         let title = [&s.title, &s.last_prompt].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_else(|| "—".into());
-        let branch = if s.branch.is_empty() { s.wt.as_ref().and_then(|w| w["branch"].as_str()).unwrap_or_default() } else { &s.branch };
+        let branch = if s.branch.is_empty() { s.wt.as_ref().map_or("", |w| w.branch.as_str()) } else { &s.branch };
         let path = if branch.is_empty() { s.cwd.clone() } else { format!("{}  ⎇ {branch}", s.cwd) };
         let full = if s.ctx_max > 0.0 { (s.ctx as f64 / s.ctx_max).min(1.0) } else { 0.0 };
         let context = c(if full < 0.5 { "accent" } else if full < 0.8 { "amber" } else { "red" });
@@ -240,7 +241,7 @@ impl ChatsView {
             }
             _ if pending.is_some() => {
                 let p = pending.expect("checked");
-                ui::runs(vec![(format!("▸ {}", p.n), category(&p.c)), (p.l.clone(), c("txt")), (fmt::duration(now_ms() - p.t), dim)]).mt(mt)
+                ui::runs(vec![(format!("▸ {}", p.n), cat_color(&p.c)), (p.l.clone(), c("txt")), (fmt::duration(now_ms() - p.t), dim)]).mt(mt)
             }
             "busy" => {
                 let mut parts = vec![(t("app.act.thinking"), c("accent"))];
@@ -268,21 +269,6 @@ pub(super) fn changes(text: &str) -> Div {
         Some((a, r)) => div().flex().gap(em(0.4)).child(div().text_color(c("green")).child(format!("+{a}"))).child(div().text_color(c("red")).child(format!("−{r}"))),
         None => one_line(text.to_owned()),
     }
-}
-
-/// A kind of tool call's colour.
-pub fn category(cat: &str) -> Hsla {
-    c(match cat {
-        "web" => "sky",
-        "browser" => "blue",
-        "read" => "green",
-        "search" => "lime",
-        "edit" => "amber",
-        "bash" => "orange",
-        "agent" => "violet",
-        "mcp" => "magenta",
-        _ => "lavender",
-    })
 }
 
 /// A row of bars, one for each value, the tallest as high as the room.

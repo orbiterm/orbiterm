@@ -1,7 +1,9 @@
 //! Claude Code: its transcripts (every prompt, tool call, result and token count) and its session registry.
 
+mod registry;
+mod tools;
+
 use std::collections::HashSet;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
@@ -10,7 +12,13 @@ use crate::lines::unread_record;
 use crate::model::{Cursor, ModelAgg, Pending, Session, SubAgent, Track, id_key};
 use crate::record::{Block, Content, Record};
 use crate::state::{MIN, State};
+use crate::shellfiles::command_files;
 use crate::support::*;
+use orbiterm_base::now_ms;
+use orbiterm_base::text::clip as clips;
+use orbiterm_usage::support::{parse_iso, seek_time};
+use orbiterm_base::mask::redact;
+use orbiterm_usage::prices::{cache_saved, price_for, short_model};
 use crate::view::{Event, EventC, LastCall, Research, ShellCall, TickerItem};
 
 const BIG_FILE: u64 = 8 << 20;
@@ -29,59 +37,6 @@ fn born(path: &str) -> f64 {
         .and_then(|m| m.created().or_else(|_| m.modified()).ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(f64::MAX, |d| d.as_secs_f64() * 1000.0)
-}
-
-/// The first record's time in a piece of a transcript ("timestamp":"2026-10-24T19:41:07.123Z").
-pub(crate) fn first_time(piece: &[u8]) -> Option<f64> {
-    const KEY: &[u8] = b"\"timestamp\":\"";
-    memchr::memmem::find_iter(piece, KEY).find_map(|at| {
-        let rest = &piece[at + KEY.len()..];
-        let text = std::str::from_utf8(&rest[..memchr::memchr(b'"', &rest[..rest.len().min(40)])?]).ok()?;
-        (text.as_bytes().get(10) == Some(&b'T')).then(|| parse_iso(Some(text))).filter(|t| *t > 0.0)
-    })
-}
-
-/// Binary search for the byte offset where records reach `since`, so huge transcripts load fast.
-pub fn seek_time(path: &str, size: u64, since: f64) -> u64 {
-    let Ok(mut fh) = std::fs::File::open(path) else { return 0 };
-    // The time of the first record that begins after `pos`: looked for 2 MB far at most (one line can hold a picture).
-    const PIECE: usize = 128 << 10;
-    let mut buf = vec![0u8; PIECE];
-    let mut probe = |pos: u64| -> Option<f64> {
-        fh.seek(SeekFrom::Start(pos)).ok()?;
-        let (mut looked, mut kept, mut in_record) = (0usize, 0usize, false);
-        while looked < 2 << 20 {
-            let n = fh.read(&mut buf[kept..]).ok().filter(|n| *n > 0)?;
-            looked += n;
-            let mut piece = &buf[..kept + n];
-            if !in_record {
-                let Some(nl) = memchr::memchr(b'\n', piece) else { continue };
-                in_record = true;
-                piece = &piece[nl + 1..];
-            }
-            if let Some(t) = first_time(piece) {
-                return Some(t);
-            }
-            // A time cut in two by the piece's end is whole in the next.
-            let tail = piece.len().min(64);
-            let from = kept + n - tail;
-            buf.copy_within(from..kept + n, 0);
-            kept = tail;
-        }
-        None
-    };
-    let (mut lo, mut hi) = (0u64, size);
-    let mut i = 0;
-    while i < 32 && hi - lo > 1 << 20 {
-        let mid = (lo + hi) / 2;
-        if probe(mid).is_some_and(|t| t < since) {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-        i += 1;
-    }
-    lo
 }
 
 /// A Claude folder name for a working folder: every character that isn't an ASCII letter or digit becomes `-`.
@@ -157,14 +112,14 @@ impl State {
             Some("ai-title") => {
                 if !s.title_is_custom
                     && let Some(t) = rec.ai_title.get() {
-                        s.title = clips(&redact_str(t), 90);
+                        s.title = clips(&redact(t), 90);
                     }
             }
             Some("custom-title") => {
                 // Claude's own /rename: it becomes the chat's title. Against a name given here, the newer one wins: one
                 // just written is newer; the file's past is left to the list's scan, which can date it.
                 if let Some(t) = rec.custom_title.get().filter(|t| !t.is_empty()) {
-                    s.title = clips(&redact_str(t), 90);
+                    s.title = clips(&redact(t), 90);
                     s.title_is_custom = true;
                     if f_caught_up {
                         self.host.note_custom_title(&s.id, t, true, &|_| None);
@@ -202,7 +157,7 @@ impl State {
         let aid = a.as_ref().map(|x| x.id.clone());
         if rec.is_api_error_message.0 || model == Some("<synthetic>") {
             let joined = m.content.blocks().filter_map(|c| c.text.get()).collect::<Vec<_>>().join(" ");
-            let txt = clips(&redact_str(&joined), 100);
+            let txt = clips(&redact(&joined), 100);
             let mut e = Event::new("sys", ts, &s.id, aid.as_deref()).label(if txt.is_empty() { orbiterm_base::t("engine.event.apiError") } else { txt });
             e.err = Some(true);
             self.emit(e, today);
@@ -253,7 +208,7 @@ impl State {
                     self.g.tok.cr += r;
                     self.g.tok.cw += w;
                     self.g.cost += c;
-                    self.g.saved += saved_of(model, u);
+                    self.g.saved += cache_saved(model, u.cache_read_input_tokens.0);
                     let short = short_model(model);
                     let mk = if short.is_empty() { "?".to_owned() } else { short };
                     let bm = self.g.by_model.entry(mk.clone()).or_insert_with(|| ModelAgg::new(&mk, price_for(model).is_some(), "Claude Code"));
@@ -305,111 +260,6 @@ impl State {
                 _ => {}
             }
         }
-    }
-
-    fn on_tool_use(&mut self, b: &Block, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool, cwd: &str) {
-        let name = b.name.get().unwrap_or("?");
-        let id = b.id.get().map_or_else(|| uuid_like(ts), str::to_owned);
-        let c = cat_of(name);
-        let none = Default::default();
-        let input = b.input.0.as_ref().unwrap_or(&none);
-        let sm = summarize(name, input);
-        let p = Pending::new(name, c, sm.label.clone(), ts);
-        let aid = a.as_ref().map(|x| x.id.clone());
-        {
-            let actor = actor(s, a);
-            actor.pending_set(&id, p.clone());
-            actor.last = Some(p);
-            actor.sig.push(format!("{name}|{}", sm.label));
-            if actor.sig.len() > 4 {
-                actor.sig.remove(0);
-            }
-        }
-        // Claude Code ends a subagent by calling SubagentHandback (its last record then has stop_reason "tool_use").
-        if name == "SubagentHandback"
-            && let Some(a) = a.as_mut() {
-                a.end(ts);
-            }
-        if !today {
-            return;
-        }
-        for t in [Some(&mut s.t), a.as_mut().map(|x| &mut x.t)].into_iter().flatten() {
-            t.tools += 1;
-            *t.by_cat.entry(c.to_owned()).or_default() += 1;
-            if c == "web" {
-                t.web += 1;
-            }
-        }
-        s.t.spark.add(ts);
-        self.g.tools += 1;
-        *self.g.by_cat.entry(c.to_owned()).or_default() += 1;
-        if self.g.last_by_cat.get(c).is_none_or(|l| ts >= l.t) {
-            self.g.last_by_cat.insert(c.to_owned(), LastCall { l: sm.label.clone(), t: ts, s: s.id.clone() });
-        }
-        self.minute(ts, |m| {
-            m.tools += 1;
-            m.cats[cat_index(c)] += 1;
-        });
-        self.note_ticker(TickerItem { id: id.clone(), t: ts, c: c.into(), st: "run".into(), n: name.into() });
-        if c == "web" {
-            self.g.web += 1;
-            self.note_research(Research {
-                id: id.clone(),
-                t: ts,
-                s: s.id.clone(),
-                a: aid.clone(),
-                kind: if name == "WebSearch" { "search" } else { "fetch" }.into(),
-                l: sm.label.clone(),
-                m: String::new(),
-                ok: None,
-                d: None,
-                hosts: Vec::new(),
-            });
-        }
-        if name == "Bash" {
-            self.note_shell(ShellCall { id: id.clone(), t: ts, s: s.id.clone(), a: aid.clone(), l: sm.label.clone(), cmd: sm.cmd.clone().unwrap_or_default(), ok: None, d: None });
-            // Claude running another AI CLI (codex, agy, gemini) in a shell: treat the shell as a subagent of this session so
-            // a drone orbits it while it works, just as a Task would. A nested subagent (already inside one) is not given its own.
-            if a.is_none()
-                && let Some(tool) = sm.cmd.as_deref().and_then(external_ai_sub_agent_tool) {
-                    let short: String = id.chars().take(16).collect();
-                    let x = self.agent(&s.id, &format!("ext-{tool}-{short}"));
-                    if x.t.first_ts == 0.0 {
-                        x.t.first_ts = ts;
-                    }
-                    x.t.last_ts = ts;
-                    x.desc = tool.into();
-                    x.kind = tool.into();
-                    if x.t.model.is_empty() {
-                        x.t.model = tool.into();
-                    }
-                    x.bg = false;
-                    x.t.end_turn = false;
-                    x.ended_at = 0.0;
-                    x.work_ts = ts;
-                    x.t.pending_set(&id, Pending::new(tool, "agent", clips(&sm.label, 70), ts));
-                    let key = x.key.clone();
-                    self.external_bash_agent.insert(id.clone(), key);
-                }
-        }
-        if let Some(file) = &sm.file {
-            self.touch_file(file, name, &s.id, aid.as_deref(), ts);
-        }
-        // The record's own folder, not the session's first: the shell may have moved on (cd).
-        if name == "Bash"
-            && let Some(command) = input.command.get() {
-                let files = command_files(command, cwd);
-                self.touch_shell(&s.id, &files);
-            }
-        if (name == "Agent" || name == "Task") && b.input.0.is_some() {
-            self.agent_hints.insert(id.clone(), (clip(input.description.get(), 70), input.subagent_type.get().unwrap_or("").to_owned()));
-        }
-        let mut e = Event::new("tool", ts, &s.id, aid.as_deref());
-        e.id = Some(id);
-        e.n = Some(name.into());
-        e.c = Some(EventC::Cat(c.into()));
-        e.l = Some(sm.label);
-        self.emit(e, today);
     }
 
     fn on_user(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
@@ -508,106 +358,6 @@ impl State {
         }
     }
 
-    fn on_tool_result(&mut self, b: &Block, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
-        let Some(id) = b.tool_use_id.get() else { return };
-        let aid = a.as_ref().map(|x| x.id.clone());
-        let p = actor(s, a).pending_get(id).cloned().or_else(|| s.t.pending_get(id).cloned());
-        actor(s, a).pending_remove(id);
-        s.t.pending_remove(id);
-        let ok = !b.is_error.0;
-        let hint = self.agent_hints.remove(id);
-        let d: Option<f64> = p.as_ref().map(|p| if ts > 0.0 { (ts - p.t).max(0.0) } else { 0.0 });
-        // External-AI shell (Codex, agy, Gemini run as a Bash subagent): its drone retires on the result.
-        if let Some(key) = self.external_bash_agent.remove(id)
-            && let Some(x) = self.agents.get_mut(&key) {
-                x.t.pending_remove(id);
-                x.t.last_ts = x.t.last_ts.max(ts);
-                x.t.end_turn = true;
-                x.end(ts);
-                if !ok {
-                    x.t.errors += 1;
-                }
-            }
-        let mut meta = String::new();
-        let mut hosts: Vec<String> = Vec::new();
-        if let Some(tr) = &rec.tool_use_result.0 {
-            if let (true, Some(code)) = (tr.url.0, &tr.code.0) {
-                let bytes = tr.bytes.0;
-                meta = format!("{code}{}", if bytes > 0 { format!(" · {}", fmt_bytes(bytes)) } else { String::new() });
-            } else if let (true, Some(results)) = (tr.query.0, &tr.results.0) {
-                let mut links = 0;
-                for l in results.iter().filter_map(|r| r.0.as_ref()?.content.0.as_ref()).flatten() {
-                    links += 1;
-                    let h = host_of(l.0.as_ref().and_then(|l| l.url.get()));
-                    if hosts.len() < 4 && !h.is_empty() && !hosts.contains(&h) {
-                        hosts.push(h);
-                    }
-                }
-                meta = format!("{links} results");
-            } else if let Some(agent_id) = tr.agent_id.get() {
-                meta = tr.status.get().unwrap_or("").to_owned();
-                // The result may name the agent this record is in (a nested one): its own copy is the one at hand.
-                let key = format!("{}:{agent_id}", s.id);
-                let own = a.as_mut().filter(|x| x.key == key);
-                let sub_ref: &mut SubAgent = match own {
-                    Some(x) => x,
-                    None => self.agent(&s.id, agent_id),
-                };
-                if sub_ref.desc.is_empty() {
-                    sub_ref.desc = clip(tr.description.get().or(hint.as_ref().map(|h| h.0.as_str())), 70);
-                }
-                if sub_ref.kind.is_empty()
-                    && let Some((_, ty)) = hint {
-                        sub_ref.kind = ty;
-                    }
-                if sub_ref.t.model.is_empty()
-                    && let Some(rm) = tr.resolved_model.get() {
-                        sub_ref.t.model = rm.to_owned();
-                    }
-                // A foreground Agent/Task call's result: the agent is done (a background launch answers "async_launched").
-                if let Some(st) = tr.status.get()
-                    && st != "async_launched" && st != "running" {
-                        sub_ref.end(ts);
-                    }
-            } else if tr.interrupted.0 {
-                meta = "interrupted".into();
-            }
-        }
-        if !today {
-            return;
-        }
-        if !ok {
-            actor(s, a).errors += 1;
-            if a.is_some() {
-                s.t.errors += 1;
-            }
-            self.g.errors += 1;
-        }
-        if let Some(t) = self.g.ticker.iter_mut().rev().find(|t| t.id == id) {
-            t.st = if ok { "ok" } else { "err" }.into();
-        }
-        if let Some(r) = self.g.research.iter_mut().rev().find(|r| r.id == id) {
-            r.ok = Some(ok);
-            r.d = d;
-            r.m = meta.clone();
-            r.hosts = hosts;
-        }
-        if let Some(sh) = self.g.shells.iter_mut().rev().find(|r| r.id == id) {
-            sh.ok = Some(ok);
-            sh.d = d;
-        }
-        let mut e = Event::new("result", ts, &s.id, aid.as_deref());
-        e.id = Some(id.to_owned());
-        e.ok = Some(ok);
-        e.m = Some(meta);
-        if let Some(p) = &p {
-            e.n = Some(p.n.clone());
-            e.c = Some(EventC::Cat(p.c.clone()));
-        }
-        e.d = d;
-        self.emit(e, today);
-    }
-
     fn on_system(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {
         let subtype = rec.subtype.get();
         if let (Some("turn_duration"), Some(ms)) = (subtype, rec.duration_ms.0) {
@@ -698,7 +448,7 @@ impl State {
         if !c.started {
             c.started = true;
             if size > BIG_FILE {
-                c.off = seek_time(&c.path, size, self.day0 - 10.0 * MIN);
+                c.off = seek_time(Path::new(&c.path), size, self.day0 - 10.0 * MIN);
                 c.cut = c.off > 0;
             }
         }
@@ -761,182 +511,6 @@ impl State {
             self.pump(&fp);
         }
         n
-    }
-
-    // MARK: live registry
-
-    /// A live process of this user's: Claude runs as the user, so one of someone else's isn't a chat of theirs, and a
-    /// session file naming one (launchd's pid 1, say) would otherwise be a chat forever.
-    pub(crate) fn alive(pid: i32) -> bool {
-        orbiterm_base::proc::info(pid).is_some_and(|i| i.mine)
-    }
-
-    /// Every Claude account's registry (the default's `~/.claude/sessions`, the others' under ~/.claude-accounts/<id>), a
-    /// session knowing which one it was found in.
-    pub(crate) fn poll_registry(&mut self) {
-        // With two or more accounts, each one's status line must write its own limits file.
-        if !self.host.read_only() {
-            let accounts = self.host.claude_accounts();
-            if accounts.len() > 1 {
-                orbiterm_usage::limits::ensure_script(&crate::engine::limits_accounts(&accounts));
-            }
-        }
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut present: HashSet<String> = HashSet::new();
-        // Each real registry folder once: two accounts whose folders lead to one place (a link) are not read twice.
-        let mut registries: HashSet<std::path::PathBuf> = HashSet::new();
-        let dirs = self.account_dirs();
-        set_account_dirs(dirs.iter().map(|d| d.1.clone()).collect());
-        let mut readable = false;
-        for (account, dir) in dirs {
-            let registry = Path::new(&dir).join("sessions");
-            readable |= cfg!(windows) && registry.is_dir();
-            let real = std::fs::canonicalize(&registry).unwrap_or_else(|_| registry.clone());
-            if !registries.insert(real) {
-                continue;
-            }
-            self.poll_registry_of(&account, &registry, &mut seen, &mut present);
-        }
-        self.reg_cache.retain(|n, _| present.contains(n));
-        self.live_hint = (cfg!(windows) && seen.is_empty()).then(|| {
-            let running = |chat: bool| self.reg_cache.values().any(|r| r.3 == chat && State::alive(r.2));
-            match () {
-                _ if !readable => Some("noFolder"),
-                _ if present.is_empty() => Some("noEntries"),
-                _ if running(false) => Some("notInteractive"),
-                // A chat that runs and isn't matched yet is no reason.
-                _ if !running(true) && self.reg_cache.values().any(|r| r.3) => Some("notRunning"),
-                _ => None,
-            }
-        }).flatten();
-        let now = now_ms();
-        let mut changed = false;
-        for s in self.sessions.values_mut().filter(|s| s.live && !seen.contains(&s.id)) {
-            s.live = false;
-            s.reg = None;
-            s.ppid = None;
-            s.host_tab = None;
-            s.ended_at = now;
-            changed = true;
-        }
-        if changed {
-            self.state_dirty = true;
-        }
-    }
-
-    /// (account id, Claude's folder for it), the default's first.
-    pub(crate) fn account_dirs(&self) -> Vec<(String, String)> {
-        let accounts = self.host.claude_accounts();
-        if accounts.is_empty() {
-            return vec![("default".into(), claude_dir().to_owned())];
-        }
-        accounts.into_iter().map(|a| (a.id, a.dir.unwrap_or_else(|| claude_dir().to_owned()))).collect()
-    }
-
-    fn poll_registry_of(&mut self, account: &str, registry: &Path, seen: &mut HashSet<String>, present: &mut HashSet<String>) {
-        let names: Vec<String> = std::fs::read_dir(registry).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-        for file in names {
-            let Some(stem) = file.strip_suffix(".json") else { continue };
-            if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-            let n = format!("{account}/{file}");
-            present.insert(n.clone());
-            let path = registry.join(&file).to_string_lossy().into_owned();
-            let Some((_, mtime)) = file_stat(&path) else { continue };
-            if let Some((cm, csid, cpid, cchat)) = self.reg_cache.get(&n).cloned()
-                && cm == mtime {
-                    if !cchat || !State::alive(cpid) {
-                        continue;
-                    }
-                    seen.insert(csid.clone());
-                    let owner = self.sessions.get(&csid).and_then(|s| s.pid);
-                    if owner == Some(cpid) || owner.is_some_and(State::alive) {
-                        if let Some(s) = self.sessions.get_mut(&csid)
-                            && matches!(s.reg.as_deref(), Some("idle" | "shell")) && !s.t.pending.is_empty() {
-                                s.t.pending.clear();
-                                self.state_dirty = true;
-                            }
-                        continue;
-                    }
-                    // The process that carried this chat is gone; this one holds the same conversation: read it again.
-                }
-            let Some(j) = std::fs::read(&path).ok().and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else {
-                // Caught half written: the chat is still what it said last (unseen, its planet would blow up and come back).
-                if let Some((_, csid, cpid, true)) = self.reg_cache.get(&n)
-                    && State::alive(*cpid) {
-                        seen.insert(csid.clone());
-                    }
-                continue;
-            };
-            let (Some(sid), Some(pid)) = (j.get("sessionId").and_then(Value::as_str), j.get("pid").and_then(Value::as_i64)) else {
-                if let Some((_, csid, cpid, true)) = self.reg_cache.get(&n)
-                    && State::alive(*cpid) {
-                        seen.insert(csid.clone());
-                    }
-                continue;
-            };
-            let pid = pid as i32;
-            // Only the user's chats: Claude Code also registers background jobs and daemons (`kind`), pre-started spare
-            // processes and sessions hosted inside another session.
-            let chat = j.get("kind").and_then(Value::as_str).unwrap_or("interactive") == "interactive"
-                && j.get("spare").and_then(Value::as_bool) != Some(true)
-                && j.get("hostSessionId").and_then(Value::as_str).unwrap_or("").is_empty();
-            // Same process, new session id: Claude moved this chat on (e.g. after compacting), not a new chat.
-            if let Some((_, osid, opid, _)) = self.reg_cache.get(&n).cloned()
-                && opid == pid && osid != sid && chat
-                    && let Some(s) = self.sessions.get_mut(&osid) {
-                        s.superseded_by = Some(sid.to_owned());
-                    }
-            self.reg_cache.insert(n, (mtime, sid.to_owned(), pid, chat));
-            if !chat || !State::alive(pid) {
-                continue;
-            }
-            seen.insert(sid.to_owned());
-            // A second live process on this conversation that was updated earlier doesn't take the card over.
-            let updated = j.get("updatedAt").and_then(Value::as_f64).unwrap_or(0.0);
-            {
-                let s = self.session(sid);
-                if s.live && s.pid.is_some_and(|cur| cur != pid && State::alive(cur)) && s.reg_updated > updated {
-                    continue;
-                }
-                s.reg_updated = updated;
-                s.account = account.to_owned();
-                s.live = true;
-                s.ended_at = 0.0;
-                s.pid = Some(pid);
-                if let Some(name) = j.get("name").and_then(Value::as_str) {
-                    s.name = name.to_owned();
-                }
-                // A file without a status says nothing about work: idle until Claude says busy (its transcript still shows
-                // real work as it comes).
-                s.reg = Some(j.get("status").and_then(Value::as_str).unwrap_or("idle").to_owned());
-                s.waiting_for = j.get("waitingFor").and_then(Value::as_str).map(str::to_owned);
-                s.status_since = j.get("statusUpdatedAt").and_then(Value::as_f64).or(j.get("updatedAt").and_then(Value::as_f64)).unwrap_or(s.status_since);
-                s.kind = j.get("kind").and_then(Value::as_str).unwrap_or("").to_owned();
-                s.entry = j.get("entrypoint").and_then(Value::as_str).unwrap_or("").to_owned();
-                if s.cwd.is_empty()
-                    && let Some(cwd) = j.get("cwd").and_then(Value::as_str) {
-                        s.cwd = cwd.to_owned();
-                    }
-                if s.t.first_ts == 0.0 {
-                    s.t.first_ts = j.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0);
-                }
-                s.proc_started_at = j.get("startedAt").and_then(Value::as_f64).unwrap_or(0.0);
-                if matches!(s.reg.as_deref(), Some("idle" | "shell")) {
-                    s.t.pending.clear();
-                }
-            }
-            self.state_dirty = true;
-            let (cwd, id) = {
-                let s = &self.sessions[sid];
-                (s.cwd.clone(), s.id.clone())
-            };
-            let fp = self.transcript_for(&cwd, &id);
-            if !self.cursors.contains_key(&fp) && Path::new(&fp).exists() {
-                self.pump(&fp);
-            }
-        }
     }
 }
 

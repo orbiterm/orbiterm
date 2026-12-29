@@ -8,7 +8,8 @@
 //! the ping, away also every 5 s to see the user come back.
 
 use crate::client::{Backoff, Client};
-use crate::cloud::{CloudEvent, Host};
+use crate::cloud::CloudEvent;
+use crate::platform;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::io::ErrorKind;
@@ -71,7 +72,6 @@ impl Ctl {
 
 struct Inner {
     client: Client,
-    host: Arc<dyn Host>,
     events: async_channel::Sender<CloudEvent>,
     on_event: Box<dyn Fn(&Value) + Send + Sync>,
     ctl: Mutex<Ctl>,
@@ -81,10 +81,9 @@ struct Inner {
 pub struct Live(Arc<Inner>);
 
 impl Live {
-    pub fn new(client: Client, host: Arc<dyn Host>, events: async_channel::Sender<CloudEvent>, on_event: Box<dyn Fn(&Value) + Send + Sync>) -> Self {
+    pub fn new(client: Client, events: async_channel::Sender<CloudEvent>, on_event: Box<dyn Fn(&Value) + Send + Sync>) -> Self {
         Self(Arc::new(Inner {
             client,
-            host,
             events,
             on_event,
             ctl: Mutex::new(Ctl {
@@ -251,7 +250,7 @@ fn wait_for_next(inner: &Inner, waker: &wake::Waker, me: u64, lived: Duration) {
         if lived >= GOOD_AFTER {
             c.backoff.reset();
         }
-        let wait = c.backoff.wait().unwrap_or(UNREACHABLE_WAIT);
+        let wait = c.backoff.wait();
         (if c.reachable { wait } else { UNREACHABLE_WAIT }, c.reachable)
     };
     let deadline = Instant::now() + wait;
@@ -409,7 +408,7 @@ fn deliver(inner: &Inner, v: Value) {
 /// "AFK" and can't fire at it; any input brings it back, after a sleep within seconds. Told when it changed, or `always`.
 /// The next time to look; None: the line is dead.
 fn check_away(inner: &Inner, socket: &mut Socket, always: bool) -> Option<Instant> {
-    let idle = inner.host.idle_seconds();
+    let idle = platform::idle_seconds();
     let (changed, away, asleep) = {
         let mut c = inner.ctl.lock();
         // Input since the wake: less idle than the time since it (2 s left for the wake's own stir).

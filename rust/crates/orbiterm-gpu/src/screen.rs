@@ -1,10 +1,7 @@
 use crate::{Gpu, share};
 use anyhow::Result;
 use parking_lot::Mutex;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 
 // One more on Windows: GPUI's D3D11 side may still be reading the previous frame when the next one is chosen.
 const SLOTS: usize = if cfg!(windows) { 4 } else { 3 };
@@ -17,8 +14,6 @@ pub(crate) struct ScreenInner {
     pub gpu: Arc<Gpu>,
     state: Mutex<State>,
     wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    /// Size GPUI painted the picture at (device pixels), packed as w << 32 | h.
-    wanted: AtomicU64,
 }
 
 struct Slot {
@@ -79,7 +74,6 @@ impl Screen {
                 warned: false,
             }),
             wake: Mutex::new(None),
-            wanted: AtomicU64::new(0),
         })))
     }
     pub fn gpu(&self) -> &Arc<Gpu> {
@@ -101,14 +95,6 @@ impl Screen {
     pub fn size(&self) -> (u32, u32) {
         let s = self.0.state.lock();
         (s.w, s.h)
-    }
-    /// The size (device pixels) the picture was last painted at, if it was painted: resize to this.
-    pub fn wanted_size(&self) -> Option<(u32, u32)> {
-        let v = self.0.wanted.load(Ordering::Relaxed);
-        (v != 0).then(|| ((v >> 32) as u32, v as u32))
-    }
-    pub(crate) fn set_wanted_size(&self, w: u32, h: u32) {
-        self.0.wanted.store(((w as u64) << 32) | h as u64, Ordering::Relaxed);
     }
     /// A frame to draw into, or `None` when all are still in use by the GPU or by GPUI (skip this tick).
     pub fn begin(&self) -> Option<Frame> {

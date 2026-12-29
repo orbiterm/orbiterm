@@ -1,16 +1,6 @@
 //! Scrolling: the wheel, the keys and menus, and the bar at the side.
 use super::*;
 
-/// Rows of scrollback history as Ghostty's scrollbar reports them. `from_bottom`
-/// is 0 when the viewport is at (or past) the end; absent on the alternate screen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScrollMetrics {
-    pub total: u64,
-    pub offset: u64,
-    pub len: u64,
-    pub from_bottom: u64,
-}
-
 #[derive(Debug, PartialEq)]
 pub enum ScrollTarget {
     Lines(isize),
@@ -184,16 +174,5 @@ impl TerminalView {
         }
         drop(g);
         cx.notify();
-    }
-
-    /// How far the history is scrolled. None on the alternate screen.
-    pub fn scroll_metrics(&self) -> Option<ScrollMetrics> {
-        let g = self.grid.borrow();
-        if g.vt.alt_screen() {
-            return None;
-        }
-        let sb = g.vt.scrollbar();
-        let from_bottom = sb.total.saturating_sub(sb.offset.saturating_add(sb.len));
-        Some(ScrollMetrics { total: sb.total, offset: sb.offset, len: sb.len, from_bottom })
     }
 }

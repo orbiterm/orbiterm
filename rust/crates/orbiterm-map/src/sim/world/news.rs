@@ -1,9 +1,10 @@
 //! What the app tells the map: states, terminals, runaways.
 use super::*;
+use orbiterm_engine::view::StateView;
 
 impl World {
-    pub fn state(&mut self, v: &Value, now: f64) {
-        let st = StateIn::from_json(v);
+    pub fn state(&mut self, day: &StateView, now: f64) {
+        let st = StateIn::from(day);
         self.sync_sessions(&st, now);
         for s in &mut self.stations {
             s.live = st.pending_by_cat.get(s.c).copied().unwrap_or(0);
@@ -17,7 +18,7 @@ impl World {
         if !st.last.is_empty() {
             return clip(&st.last, 26);
         }
-        clip(self.state.as_ref().and_then(|s| s.last_by_cat.get(st.c)).map_or("", |l| l.what.as_str()), 26)
+        clip(self.state.as_ref().and_then(|s| s.last_by_cat.get(st.c)).map_or("", |l| l.l.as_str()), 26)
     }
     /// The names changed (streamer mode): each station's last call is named again from the state.
     pub fn relabel(&mut self) {
@@ -129,7 +130,7 @@ impl World {
         self.killed.retain(|_, until| now <= *until);
         let mut seen: HashSet<String> = HashSet::new();
         for r in list {
-            let key = format!("{}:{}", r.pid, r.started);
+            let key = r.key();
             seen.insert(key.clone());
             if self.killed.contains_key(&key) {
                 continue;

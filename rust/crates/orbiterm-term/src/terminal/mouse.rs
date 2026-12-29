@@ -93,7 +93,7 @@ impl TerminalView {
     }
 
     /// Sends a mouse event to a program that tracks the mouse. Returns whether it did
-    /// (shift keeps the mouse for Herdr: selecting, the menu).
+    /// (shift keeps the mouse for the app: selecting, the menu).
     pub(super) fn mouse(&mut self, action: GhosttyMouseAction, button: Option<MouseButton>, pos: Point<Pixels>, mods: Modifiers) -> bool {
         // The Mac's middle button is the shortcut wheel's, never the program's.
         if (cfg!(target_os = "macos") && button == Some(MouseButton::Middle)) || !self.mouse_for_program(action) {
@@ -126,11 +126,6 @@ impl TerminalView {
         true
     }
 
-    /// The pointer is over the pane: pressing or letting go of the link key redraws it.
-    pub fn hovered(&self) -> bool {
-        self.grid.borrow().hover.is_some()
-    }
-
     /// The link at a window position, where it shows, and the text it was found as.
     pub(super) fn link_at(&self, pos: Point<Pixels>) -> Option<(links::Target, vt::Spans, String)> {
         let g = self.grid.borrow();
@@ -144,7 +139,9 @@ impl TerminalView {
         {
             col = logical as u16;
         }
-        let cwd = self.cwd.as_deref();
+        // A relative path is one from the folder the terminal is in now; on the Mac from the one it started in.
+        let cwd = if cfg!(windows) { g.session.current_dir() } else { g.session.cwd() };
+        let cwd = Some(cwd.as_path());
         let mut target = None;
         let mut found = String::new();
         use vt::LinkScan;

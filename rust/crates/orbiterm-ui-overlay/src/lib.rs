@@ -6,26 +6,23 @@
 //! - `Watch::start(…)` once, kept: the rounds. Its `view()` goes over the main window, `set_active` hears every focus change.
 //! - `open_ring(at, window, cx)` (the key), `open_picker(Options, window, cx)` (new terminal / new worktree), `open_cleanup`.
 //! - `close_picker(window, cx)` when the worktree asked for in the picker is there, before its terminal opens.
-//! - `push(name, json)` from the app's `CleanupHost::push`.
+//! - `push(news)` from the app's `CleanupHost::tell`.
 
 mod cleanup_page;
 mod cleanup_parts;
 mod cleanup_summary;
 mod cleanup_view;
 mod feed;
-mod finder;
 mod host;
 mod icons;
 mod motion;
 pub mod picker;
-pub mod places;
 mod ring;
 mod triggers;
 pub mod watch;
-pub mod slots;
 
 pub use host::{AskAis, Host, set_host};
-pub use picker::{Options, close_picker, open_picker};
+pub use picker::{Options, close_picker, open_picker, picker_open};
 pub use ring::open_ring;
 pub use triggers::start_triggers;
 pub use cleanup_page::open_cleanup;

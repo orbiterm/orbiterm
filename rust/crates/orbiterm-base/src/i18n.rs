@@ -57,6 +57,11 @@ pub fn set(value: &str) {
     *LANG.write() = resolve();
 }
 
+/// Small letters as the language in use has them: in Turkish "I" is "ı" and "İ" is "i".
+pub fn lower(s: &str) -> String {
+    if lang() == "tr" { s.replace('I', "ı").replace('İ', "i").to_lowercase() } else { s.to_lowercase() }
+}
+
 /// The language in use: the choice, or for "system" the first of the computer's languages the app has, else English.
 pub fn lang() -> &'static str {
     *LANG.read()

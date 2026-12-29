@@ -7,12 +7,13 @@
 use std::cmp::Ordering;
 use std::path::Path;
 
+use orbiterm_base::text::natural_cmp;
 use orbiterm_base::{prefs, t, tp};
 use serde::Serialize;
 
 use crate::fsx;
 use crate::repos::{self, Change, Repo, Sources};
-use crate::run::{Opts, change, change_paths, git, parts, said, strs};
+use crate::run::{Opts, change, change_paths, git, page_said, parts, strs};
 use crate::trash::trash;
 
 fn known(src: &Sources, root: &str) -> Result<(), String> {
@@ -54,7 +55,7 @@ pub fn discard(src: &Sources, root: &str, paths: &[String]) -> Result<(), String
         let mut a = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
         a.extend(part.iter().map(|s| s.as_str()));
         let r = git(root, &a, &Opts::read(30));
-        let Some(r) = r.as_ref().filter(|r| r.ok()) else { return Err(said(r.as_ref())) };
+        let Some(r) = r.as_ref().filter(|r| r.ok()) else { return Err(page_said(r.as_ref())) };
         untracked.extend(r.out_str().split('\0').filter_map(|e| e.strip_prefix("?? ").map(String::from)));
     }
     let (new, tracked): (Vec<String>, Vec<String>) = p.into_iter().partition(|x| untracked.contains(x));
@@ -247,43 +248,6 @@ pub fn dirname(p: &str) -> String {
     p.rfind('/').map(|i| p[..i].to_string()).unwrap_or_default()
 }
 
-/// Names compared as people read them: numbers by value, case ignored (Intl.Collator numeric, base sensitivity).
-fn natural(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
-    loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let mut n = String::new();
-                while let Some(c) = x.peek().copied().filter(|c| c.is_ascii_digit()) {
-                    n.push(c);
-                    x.next();
-                }
-                let mut m = String::new();
-                while let Some(c) = y.peek().copied().filter(|c| c.is_ascii_digit()) {
-                    m.push(c);
-                    y.next();
-                }
-                let (n, m) = (n.trim_start_matches('0'), m.trim_start_matches('0'));
-                let o = n.len().cmp(&m.len()).then_with(|| n.cmp(m));
-                if o != Ordering::Equal {
-                    return o;
-                }
-            }
-            (Some(c), Some(d)) => {
-                let o = c.to_lowercase().cmp(d.to_lowercase());
-                if o != Ordering::Equal {
-                    return o;
-                }
-                x.next();
-                y.next();
-            }
-        }
-    }
-}
-
 /// VS Code's order ("path"): folder by folder, a folder's own files before its subfolders.
 pub fn compare_paths(a: &str, b: &str) -> Ordering {
     let (x, y): (Vec<&str>, Vec<&str>) = (a.split('/').collect(), b.split('/').collect());
@@ -291,7 +255,7 @@ pub fn compare_paths(a: &str, b: &str) -> Ordering {
     loop {
         let (last_x, last_y) = (i == x.len() - 1, i == y.len() - 1);
         if last_x && last_y {
-            return natural(x[i], y[i]).then_with(|| x[i].cmp(y[i]));
+            return natural_cmp(x[i], y[i]).then_with(|| x[i].cmp(y[i]));
         }
         if last_x {
             return Ordering::Less;
@@ -299,7 +263,7 @@ pub fn compare_paths(a: &str, b: &str) -> Ordering {
         if last_y {
             return Ordering::Greater;
         }
-        let c = natural(x[i], y[i]);
+        let c = natural_cmp(x[i], y[i]);
         if c != Ordering::Equal {
             return c;
         }
@@ -468,7 +432,3 @@ pub fn changes_view(repos: &[Repo], scoped_file: Option<&str>, no_git: bool) -> 
     }
 }
 
-/// The name of a folder's repo for display.
-pub fn repo_name(root: &str) -> String {
-    fsx::project_name(root)
-}

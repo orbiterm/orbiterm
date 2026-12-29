@@ -154,6 +154,9 @@ pub struct Vt {
     drawn_placements: Vec<Placement>,
     /// Whether the program wants win32 key events (Ghostty doesn't track it).
     pub win32: crate::win32_keys::Win32Input,
+    /// Which of the Mac's Option keys are Alt, for the next key: the view knows.
+    #[cfg(target_os = "macos")]
+    pub option_as_alt: GhosttyOptionAsAlt,
 }
 
 /// Where a link shows: (viewport row, first column, last column) per row.
@@ -304,6 +307,8 @@ impl Vt {
                 placements_cache: RefCell::new(None),
                 drawn_placements: Vec::new(),
                 win32: Default::default(),
+                #[cfg(target_os = "macos")]
+                option_as_alt: GHOSTTY_OPTION_AS_ALT_FALSE,
             };
             vt.apply_theme();
             vt.apply_cursor();
@@ -311,7 +316,7 @@ impl Vt {
         }
     }
 
-    /// Switches colors live (settings.json changed).
+    /// Switches colors live.
     pub fn set_theme(&mut self, theme: Theme) {
         if self.theme != theme {
             self.theme = theme;
@@ -360,10 +365,6 @@ impl Vt {
     }
 
 
-    pub fn set_core_size_reports(&mut self, on: bool) {
-        self.shared.core_size_reports = on;
-    }
-
     /// What the terminal wants to say back to the program since the last call.
     pub fn take_replies(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.shared.replies)
@@ -382,13 +383,6 @@ impl Vt {
 
     pub fn take_clipboard(&mut self) -> [Option<String>; 2] {
         std::mem::take(&mut self.shared.clipboard)
-    }
-
-    pub fn set_cell_size(&mut self, cell_w: u32, cell_h: u32) {
-        // Ghostty updates pixel geometry through resize even when the grid is unchanged.
-        let core_reports = std::mem::replace(&mut self.shared.core_size_reports, true);
-        self.resize(self.cols, self.rows, cell_w, cell_h);
-        self.shared.core_size_reports = core_reports;
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {

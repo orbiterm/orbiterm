@@ -14,8 +14,3 @@ pub mod notes;
 pub mod rich;
 pub mod roadmap;
 pub mod welcome;
-
-use gpui::*;
-
-/// What the screens here need once, before the first window.
-pub fn init(_cx: &mut App) {}

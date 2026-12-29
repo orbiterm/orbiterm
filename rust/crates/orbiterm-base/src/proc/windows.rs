@@ -1,9 +1,9 @@
-use super::{Info, Pid};
+use super::{Info, Pid, Seen};
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, STILL_ACTIVE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
 };
@@ -15,9 +15,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
+    GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_BASIC_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW, TerminateProcess,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
 
 struct Handle(HANDLE);
 
@@ -73,6 +74,12 @@ fn times(h: &Handle) -> Option<(u64, u64)> {
     }
 }
 
+/// Whether it ended: one stays there, with its number, for as long as another program holds a handle to it.
+fn exited(h: &Handle) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(h.0, &mut code) != 0 && code != STILL_ACTIVE as u32 }
+}
+
 fn basic(h: &Handle) -> Option<PROCESS_BASIC_INFORMATION> {
     unsafe {
         let mut b: PROCESS_BASIC_INFORMATION = zeroed();
@@ -87,7 +94,7 @@ fn session(pid: u32) -> Option<u32> {
 }
 
 pub fn info(pid: Pid) -> Option<Info> {
-    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).filter(|h| !exited(h))?;
     let (started, cpu_time) = times(&h)?;
     let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { zeroed() };
     unsafe { GetProcessMemoryInfo(h.0, &mut mem, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) };
@@ -307,8 +314,37 @@ pub(super) fn ask_to_end(_pid: Pid) {}
 
 pub(super) fn hang_up_one(_pid: Pid) {}
 
-pub(super) fn kill(pid: Pid) {
-    if let Some(h) = open(pid, PROCESS_TERMINATE) {
+/// This very process, opened to be ended: its number stays its own for as long as the handle is held.
+fn held(t: Seen) -> Option<Handle> {
+    open(t.pid, PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION).filter(|h| !exited(h) && times(h).is_some_and(|(at, _)| at == t.started))
+}
+
+/// Asks their windows to close. False: none had one.
+pub(super) fn ask_all(list: &[Seen]) -> bool {
+    struct Ask {
+        pids: Vec<u32>,
+        asked: bool,
+    }
+    unsafe extern "system" fn each(window: HWND, ask: LPARAM) -> i32 {
+        unsafe {
+            let ask = &mut *(ask as *mut Ask);
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &mut owner);
+            if ask.pids.contains(&owner) && IsWindowVisible(window) != 0 {
+                PostMessageW(window, WM_CLOSE, 0, 0);
+                ask.asked = true;
+            }
+        }
+        1
+    }
+    let (_held, pids): (Vec<Handle>, Vec<u32>) = list.iter().filter_map(|t| held(*t).map(|h| (h, t.pid as u32))).unzip();
+    let mut ask = Ask { pids, asked: false };
+    unsafe { EnumWindows(Some(each), &raw mut ask as LPARAM) };
+    ask.asked
+}
+
+pub(super) fn kill(t: Seen) {
+    if let Some(h) = held(t) {
         unsafe { TerminateProcess(h.0, 1) };
     }
 }

@@ -1525,6 +1525,7 @@ mod tests {
                 directories: true,
                 multiple: true,
                 prompt: None,
+                // ORBITERM: title and message.
                 title: None,
                 message: None,
             })
@@ -1553,6 +1554,7 @@ mod tests {
                 directories: false,
                 multiple: false,
                 prompt: None,
+                // ORBITERM: title and message.
                 title: None,
                 message: None,
             })

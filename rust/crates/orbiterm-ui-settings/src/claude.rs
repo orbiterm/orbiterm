@@ -164,7 +164,8 @@ fn set_mode(to: &'static str, window: &mut Window, cx: &mut App) {
     }
     let body = t(&format!("system.mcp.ask.{to}.body.{}", if cfg!(target_os = "macos") { "mac" } else { "win" }));
     let yes = t(if to == "write" { "system.mcp.ask.allowTyping" } else { "system.mcp.ask.allow" });
-    ask::ask(t(&format!("system.mcp.ask.{to}.title")), body, vec![(t("common.cancel"), ask::Kind::Plain), (yes, ask::Kind::Plain)], window, cx, move |answer, _, cx| {
+    let look = if to == "write" { ask::Look::Warning } else { ask::Look::Info };
+    ask::system(look).ask(t(&format!("system.mcp.ask.{to}.title")), body, vec![(t("common.cancel"), ask::Kind::Plain), (yes, ask::Kind::Plain)], window, cx, move |answer, _, cx| {
         if answer == Some(1) {
             apply_mode(to, cx);
         }
@@ -419,7 +420,7 @@ impl SettingsPage {
     fn form(&self, cx: &mut Context<Self>) -> Div {
         let taken = |hue: &str| self.acct.accounts().iter().any(|a| a["hue"].as_str() == Some(hue));
         let (free, used): (Vec<_>, Vec<_>) = HUES.into_iter().enumerate().partition(|(_, h)| !taken(h));
-        let colours = div().flex().flex_none().gap(u(6.0)).children(free.into_iter().chain(used).map(|(n, hue)| {
+        let colours = div().id("hues").role(Role::Group).aria_label(t("accounts.colour")).flex().flex_none().gap(u(6.0)).children(free.into_iter().chain(used).map(|(n, hue)| {
             let on = hue == self.acct.hue;
             div()
                 .id(("hue", n))

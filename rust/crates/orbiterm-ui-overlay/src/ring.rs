@@ -4,10 +4,10 @@
 use crate::host::host;
 use crate::motion::{bezier, into, mix, out, part, slowly};
 use crate::picker;
-use crate::slots::{self, Set, Shown, Slot};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
+use orbiterm_model::slots::{self, Set, Shown, Slot};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::{c, ca, icon, layer};
 use std::f32::consts::TAU;
@@ -230,7 +230,7 @@ impl Ring {
                 let _ = this.update(cx, |r, cx| f(r, i, window, cx));
             }
         };
-        let mut items = vec![Item::Off(format!("{}{}", s.display, if s.missing { t("shortcutsUi.menu.missing") } else { String::new() }).into())];
+        let mut items = vec![Item::off(format!("{}{}", s.display, if s.missing { t("shortcutsUi.menu.missing") } else { String::new() }).into())];
         if s.git && !s.missing && host(cx).worktrees() {
             items.push(Item::new(t("shortcutsUi.menu.worktree"), go(|r, i, window, cx| {
                 let dir = r.slots[i].as_ref().map(|s| s.dir.clone()).unwrap_or_default();

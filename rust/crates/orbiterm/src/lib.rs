@@ -21,6 +21,7 @@ mod me;
 mod menubar;
 pub mod menustate;
 pub mod native;
+mod nudge;
 pub mod pin;
 pub mod args;
 mod outside;

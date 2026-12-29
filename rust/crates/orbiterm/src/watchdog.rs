@@ -16,6 +16,8 @@ struct Beat {
 
 struct Watching {
     beat: Arc<Beat>,
+    /// Stopped while the app isn't in front.
+    watcher: Option<std::thread::Thread>,
     /// Only one beats at a time: going behind and coming back within its second would leave the old one going on too.
     beating: Option<Task<()>>,
 }
@@ -26,6 +28,9 @@ pub fn set_front(front: bool, cx: &mut App) {
     if let Some(w) = cx.try_global::<Watching>() {
         *w.beat.last.lock() = Instant::now();
         if !w.beat.front.swap(front, Ordering::Relaxed) && front {
+            if let Some(watcher) = &w.watcher {
+                watcher.unpark();
+            }
             let beating = beat(cx);
             cx.global_mut::<Watching>().beating = Some(beating);
         }
@@ -34,11 +39,16 @@ pub fn set_front(front: bool, cx: &mut App) {
 
 pub fn init(cx: &mut App) {
     let beat = Arc::new(Beat { front: AtomicBool::new(false), last: Mutex::new(Instant::now()) });
-    cx.set_global(Watching { beat: beat.clone(), beating: None });
-    let _ = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
+    let watched = beat.clone();
+    let watcher = std::thread::Builder::new().name("watchdog".into()).spawn(move || {
         let mut told = false;
         let mut woke = Instant::now();
         loop {
+            if !beat.front.load(Ordering::Relaxed) {
+                std::thread::park();
+                (told, woke) = (false, Instant::now());
+                continue;
+            }
             std::thread::sleep(Duration::from_secs(1));
             // The computer slept, or this thread was held up as well: no news of the other one.
             let slept = woke.elapsed() > Duration::from_secs(3);
@@ -55,6 +65,7 @@ pub fn init(cx: &mut App) {
             }
         }
     });
+    cx.set_global(Watching { beat: watched, watcher: watcher.ok().map(|w| w.thread().clone()), beating: None });
 }
 
 /// Once a second while the app is in front.

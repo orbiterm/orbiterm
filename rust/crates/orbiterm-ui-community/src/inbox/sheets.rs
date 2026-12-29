@@ -11,6 +11,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::{badges, social, xp};
 use orbiterm_ui::online::{self, Online};
+use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::{c, ca, em, icon, icons};
 use std::time::Duration;
 
@@ -365,7 +366,7 @@ impl InboxPage {
                     .items_center()
                     .gap(em(0.75))
                     .mt(em(1.5))
-                    .child(dev_avatar(3.0, 1.875, cx))
+                    .child(dev_avatar(3.0, 1.875))
                     .child(div().child(div().text_color(c("hi")).text_size(em(1.0)).font_weight(FontWeight::BOLD).child("Atalay")).child(div().text_color(c("txt3")).text_size(em(0.8125)).child(t("inbox.dev.role")))),
             )
             .child(div().mt(em(1.25)).text_color(c("hi")).text_size(em(1.625)).font_weight(FontWeight::BOLD).child(rich::text("nf-dev-title", it.v["title"].as_str().unwrap_or_default())))
@@ -390,8 +391,16 @@ impl InboxPage {
             let extra = if b["rare"].is_null() { String::new() } else { tp(if items::rare(&b["rare"]) { "inbox.moment.pct.rare" } else { "inbox.moment.pct" }, &[("pct", &items::pct(&b["rare"]).to_string())]) };
             let small = [how, extra].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let earned = t("inbox.moment.earned");
-            let (from, len) = (w.name.len() + earned.len() + 2, badge.len());
-            let text = StyledText::new(format!("{} {earned} {badge}", w.name)).with_highlights([(0..w.name.len(), bold(c("hi"))), (from..from + len, bold(col))]).into_any_element();
+            // An admin's plate stands between the name and the rest, which is a text of its own then.
+            let name = if w.admin { "" } else { &w.name };
+            let said = format!("{name}{}{earned} {badge}", if w.admin { "" } else { " " });
+            let from = said.len() - badge.len();
+            let said = StyledText::new(said).with_highlights([(0..name.len(), bold(c("hi"))), (from..from + badge.len(), bold(col))]);
+            let text = if w.admin {
+                div().flex().child(div().flex_none().text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.name.clone())).child(admin_mark(Mark::Small).mt(em(0.2))).child(div().min_w_0().child(said)).into_any_element()
+            } else {
+                said.into_any_element()
+            };
             (art(id, tier, 3.5, cx), text, small)
         } else {
             let glyph = match it.what.as_str() {
@@ -436,7 +445,7 @@ impl InboxPage {
             .child(div().relative().child(av_tile(w, 3.5, cx)).when(w.presence == "online", |d| d.child(div().absolute().right(em(-0.25)).bottom(em(-0.25)).size(em(0.875)).rounded_full().bg(c("green")).border_2().border_color(c("panel")))))
             .child(
                 div()
-                    .child(div().flex().items_baseline().gap(em(0.3)).child(div().text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight::BOLD).child(w.name.clone())).when_some(w.tag, |d, t| d.child(div().text_color(c("txt3")).text_size(em(0.9375)).child(format!("#{t:04}")))).when(w.admin, |d| d.child(admin_mark())))
+                    .child(div().flex().items_baseline().child(div().text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight::BOLD).child(w.name.clone())).when_some(w.tag, |d, t| d.child(div().font_family(orbiterm_ui::mono()).text_color(c("txt3")).text_size(em(0.9375)).child(format!("#{t:04}")))).when(w.admin, |d| d.child(div().ml(em(0.3)).child(admin_mark(Mark::Row)).self_center())))
                     .when(!lvl.is_empty(), |d| d.child(div().mt(em(0.125)).text_color(w.rc).text_size(em(0.875)).font_weight(FontWeight::SEMIBOLD).child(lvl))),
             )
     }
@@ -496,7 +505,7 @@ impl InboxPage {
                             .flex_1()
                             .min_w_0()
                             .text_size(em(0.875))
-                            .child(div().flex().items_center().gap(em(0.4)).text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.name.clone()).when(w.admin, |d| d.child(admin_mark())))
+                            .child(div().flex().items_center().text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.name.clone()).when(w.admin, |d| d.child(admin_mark(Mark::Small))))
                             .when(!said.is_empty(), |d| d.child(div().mt(em(0.2)).text_color(c("txt")).child(format!("\u{201c}{said}\u{201d}"))))
                             .child(div().mt(em(0.19)).text_color(c("txt3")).text_size(em(0.75)).child(items::ago_short(n.at))),
                     )

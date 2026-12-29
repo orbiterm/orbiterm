@@ -110,10 +110,13 @@ impl LevelChip {
     }
 
     /// Before there is a name: the app's logo and name.
-    fn brand(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let logo = orbiterm_ui_community::chrome::logo(cx).map(|l| img(l).h(u(22.0)).w(u(22.0)).flex_none());
+    fn brand(&self) -> Stateful<Div> {
+        // `.id-logo`: 1.375rem tall, as wide as the picture is (404 x 320), with a 4 px glow.
+        let logo = orbiterm_ui::pictures::logo().map(|l| img(l).h(u(22.0)).w(u(22.0 * 404.0 / 320.0)).flex_none());
         div()
             .id("brand")
+            .role(Role::Group)
+            .aria_label(t("app.you"))
             .flex()
             .flex_none()
             .items_center()
@@ -159,7 +162,7 @@ impl Render for LevelChip {
             window.defer(cx, account::ask_pending);
         }
         if self.look.name.is_empty() {
-            return self.brand(cx).into_any_element();
+            return self.brand().into_any_element();
         }
         let me = &self.look;
         let level = me.xp.as_ref().map_or(1, |x| x.level);
@@ -248,6 +251,7 @@ impl Render for LevelChip {
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(self.face(color, cx))
             .child(div().flex().flex_col().min_w_0().gap(u(4.0)).child(name).children(line));
-        div().flex().flex_none().items_center().gap(u(12.0)).whitespace_nowrap().child(card).children(self.badge(cx)).into_any_element()
+        // `.brand.id`: a group named "You" for screen readers.
+        div().id("you").role(Role::Group).aria_label(t("app.you")).flex().flex_none().items_center().gap(u(12.0)).whitespace_nowrap().child(card).children(self.badge(cx)).into_any_element()
     }
 }

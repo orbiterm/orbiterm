@@ -6,8 +6,11 @@
 //! by a path that isn't plain names under the tool's own folder, or through a link.
 
 use crate::import::{self, OldTrash};
-use crate::util::{exists, find_program, modified_ms, remove_item, run_bounded};
-use orbiterm_base::{paths, prefs};
+use crate::util::{exists, remove_item};
+use orbiterm_base::paths::modified_ms;
+use orbiterm_base::{paths, prefs, program};
+use orbiterm_engine::chat_paths::{cursor_project_slug, file_name, is_codex_log, is_session_id, plain};
+use orbiterm_usage::codex_usage;
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -97,38 +100,6 @@ pub fn expired(chat: &TrashedChat, now: f64) -> bool {
     now - chat.at >= KEEP
 }
 
-/// A conversation's id as all the tools write it (8-4-4-4-12 hex digits), and the name their files go by. An empty or odd one
-/// would name a whole folder.
-pub fn is_session_id(id: &str) -> bool {
-    let parts: Vec<&str> = id.split('-').collect();
-    parts.len() == 5 && parts.iter().zip([8, 4, 4, 4, 12]).all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-fn is_sep(c: char) -> bool {
-    c == '/' || (cfg!(windows) && c == '\\')
-}
-
-/// Whether the part of `path` under `root` is plain names (no "..", "." or empty one), `count` of them.
-fn plain(path: &str, root: &Path, count: Option<usize>) -> bool {
-    let root = root.to_string_lossy();
-    let root = root.trim_end_matches(is_sep);
-    if root.chars().count() < 2 || path.len() <= root.len() + 1 {
-        return false;
-    }
-    let (Some(head), Some(rest)) = (path.get(..root.len()), path.get(root.len()..)) else { return false };
-    let same = if cfg!(windows) { head.eq_ignore_ascii_case(root) } else { head == root };
-    let mut chars = rest.chars();
-    if !same || !chars.next().is_some_and(is_sep) {
-        return false;
-    }
-    let names: Vec<&str> = chars.as_str().split(is_sep).collect();
-    !names.iter().any(|n| n.is_empty() || *n == "." || *n == "..") && count.is_none_or(|c| names.len() == c)
-}
-
-fn file_name(p: &str) -> &str {
-    p.rsplit(is_sep).next().unwrap_or(p)
-}
-
 // ---------- Claude Code ----------
 
 /// Whether `path` is a transcript in Claude's projects folder under `root`: projects/<folder>/<name>.jsonl, nothing else. The
@@ -200,36 +171,17 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 
 // ---------- Codex ----------
 
-/// Whether `path` is the log Codex keeps of conversation `id`: sessions/.../rollout-...-<id>.jsonl in its folder.
-pub fn is_codex_log(path: &str, id: &str, home: &Path) -> bool {
-    let name = file_name(path);
-    is_session_id(id) && plain(path, &home.join("sessions"), None) && name.starts_with("rollout-") && name.ends_with(&format!("-{id}.jsonl"))
-}
-
-/// Where Codex's own program is, or None.
-pub fn codex_executable() -> Option<PathBuf> {
-    let home = paths::home();
-    let mut extra = vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin"), home.join(".npm-global/bin"), home.join(".local/bin")];
-    if cfg!(windows) {
-        if let Some(app) = std::env::var_os("APPDATA") {
-            extra.push(PathBuf::from(app).join("npm"));
-        }
-        extra.push(home.join(".local").join("bin"));
-    }
-    find_program("codex", &extra)
-}
-
 /// Codex deletes its own conversation (`codex delete --force <id>`: its log and its entry in its state database); without Codex
 /// on the computer any more, its log goes. True when the log is gone.
 fn erase_codex(chat: &TrashedChat, roots: &Roots) -> bool {
     if !is_session_id(&chat.id) {
         return false;
     }
-    if let Some(exe) = codex_executable() {
+    if let Some(exe) = codex_usage::executable() {
         // Told which Codex folder: without it, it would delete from its default one.
         let mut cmd = std::process::Command::new(exe);
         cmd.args(["delete", "--force", &chat.id]).env("CODEX_HOME", &roots.codex).current_dir(&roots.home);
-        run_bounded(&mut cmd, Duration::from_secs(30), false);
+        program::run(&mut cmd, Duration::from_secs(30), false);
     }
     // Codex didn't (it's gone, or it doesn't know this one any more): its log goes all the same.
     let log = is_codex_log(&chat.path, &chat.id, &roots.codex);
@@ -241,21 +193,9 @@ fn erase_codex(chat: &TrashedChat, roots: &Roots) -> bool {
 
 // ---------- Cursor ----------
 
-/// Cursor files a project's transcripts under its folder's path with every other character a dash.
-pub fn cursor_project_slug(cwd: &str) -> String {
-    let mut out = String::new();
-    for c in cwd.chars() {
-        let c = if c.is_ascii_alphanumeric() { c } else { '-' };
-        if !(c == '-' && out.ends_with('-')) {
-            out.push(c);
-        }
-    }
-    out.trim_matches('-').to_owned()
-}
-
 /// Whether `path` is the meta.json of Cursor's chat `id`: chats/<key of its folder>/<id>/meta.json.
 pub fn is_cursor_chat(path: &str, id: &str, home: &Path) -> bool {
-    let names: Vec<&str> = path.rsplit(is_sep).take(2).collect();
+    let names: Vec<&str> = path.rsplit(['/', '\\']).take(2).collect();
     is_session_id(id) && plain(path, &home.join("chats"), Some(3)) && names.first() == Some(&"meta.json") && names.get(1) == Some(&id)
 }
 
@@ -426,20 +366,6 @@ pub fn deletable(tool: &str, path: &str, id: &str, roots: &Roots) -> bool {
         "antigravity" => is_session_id(id),
         "cursor" => is_cursor_chat(path, id, &roots.cursor),
         _ => false,
-    }
-}
-
-/// The files a deleted chat has on the computer (its transcript first), whichever tool's.
-pub fn files_of(chat: &TrashedChat, roots: &Roots) -> Vec<PathBuf> {
-    match chat.tool.as_str() {
-        "codex" => if is_codex_log(&chat.path, &chat.id, &roots.codex) && exists(Path::new(&chat.path)) { vec![PathBuf::from(&chat.path)] } else { Vec::new() },
-        "antigravity" => {
-            let mut ids = vec![chat.id.clone()];
-            ids.extend(agy_children(&chat.id, &roots.agy));
-            agy_files(&ids, &roots.agy)
-        }
-        "cursor" => cursor_files(chat, roots),
-        _ => claude_files(chat, roots),
     }
 }
 

@@ -29,6 +29,7 @@ use super::{
     GutterColumn, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
+    letters::{glow_copies, space_letters},
     tab_stops::{expand_tabs, expanded_width, tab_stop_width},
 };
 
@@ -1450,7 +1451,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         );
         for info in &mut cursor_infos {
             info.bounds.origin.x += scroll_offset.x;
-            if last_layout.text_align == TextAlign::Right {
+            // ORBITERM: at the end of a full row of a text area too.
+            if last_layout.text_align == TextAlign::Right
+                || last_layout.wrapping_indent == crate::input::WrappingIndent::TextArea
+                    && last_layout.wrap_width.is_some()
+            {
                 info.bounds.origin.x = info.bounds.origin.x.min(bounds.right() - CURSOR_WIDTH);
             }
         }
@@ -3094,9 +3099,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .text_system()
                 .shape_line(text, font_size, line_runs, None);
             expand_tabs(&mut shaped_line, tab_stop);
+            // ORBITERM: letter spacing and glow.
+            let look = &state.editor_style;
+            let holder = state.text.len() == 0;
+            let by = font_size * if holder { look.placeholder_spacing } else { look.letter_spacing };
+            space_letters(&mut shaped_line, by);
+            let glow = look.glow.filter(|_| !holder && shaped_line.len() > 0).map(|(color, blur)| {
+                let color = color.opacity(1. / glow_copies(blur) as f32);
+                let faint: Vec<TextRun> = line_runs.iter().map(|run| TextRun { color, underline: None, ..run.clone() }).collect();
+                let mut line = window.text_system().shape_line(shaped_line.text.clone(), font_size, &faint, None);
+                space_letters(&mut line, by);
+                (line, blur)
+            });
 
             let line_layout = LineLayout::new()
                 .lines(smallvec::smallvec![shaped_line])
+                .glow(glow)
                 .with_background(has_background(line_runs))
                 .with_whitespaces(whitespace_indicators);
             return vec![line_layout];
@@ -3697,13 +3715,24 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         let text_width = bounds.size.width - reserved_width;
 
         let mut bounds = bounds;
+        let wrapping_indent = state.wrapping();
+        let text_area = wrapping_indent == crate::input::WrappingIndent::TextArea;
         let wrap_width = if multi_line && state.soft_wrap {
-            Some(text_width - RIGHT_MARGIN)
+            // ORBITERM: a text area's rows are as wide as it is, as in a browser.
+            Some(if text_area { text_width } else { text_width - RIGHT_MARGIN })
         } else {
             None
         };
 
-        let wrapping_indent = state.wrapping_indent;
+        // ORBITERM: the words shown in an empty text area wrap as its text does; as in a browser they don't make it grow.
+        let holder_rope;
+        let display_text = match wrap_width {
+            Some(width) if is_empty => {
+                holder_rope = Rope::from(wrap_placeholder(&placeholder, width, &text_style, window).as_str());
+                &holder_rope
+            }
+            _ => display_text,
+        };
         let wrap_width_changed = state
             .last_layout
             .as_ref()
@@ -3831,9 +3860,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             content_width: bounds.size.width,
         };
 
+        // ORBITERM: the placeholder's own weight.
+        let mut font = style.font();
+        font.weight = state.editor_style.placeholder_weight.filter(|_| is_empty).unwrap_or(font.weight);
         let run = TextRun {
             len: display_text.len(),
-            font: style.font(),
+            font,
             color: text_color,
             background_color: None,
             underline: None,
@@ -4030,7 +4062,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             )
         };
         let mut scroll_size = size(
-            if longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width {
+            if !(text_area && wrap_width.is_some())
+                && longest_line_width + reserved_width + RIGHT_MARGIN > bounds.size.width
+            {
                 longest_line_width + reserved_width + RIGHT_MARGIN
             } else {
                 longest_line_width
@@ -4737,6 +4771,28 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         self.paint_mouse_listeners(&prepaint.hitbox, window, cx);
     }
+}
+
+/// ORBITERM: the placeholder with a line break wherever a row of this width ends.
+fn wrap_placeholder(text: &SharedString, width: Pixels, style: &TextStyle, window: &Window) -> String {
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    let run = style.to_run(text.len());
+    let Ok(lines) = window.text_system().shape_text(text.clone(), font_size, &[run], Some(width), None) else {
+        return text.to_string();
+    };
+    let rows = text.split('\n').zip(lines.iter()).map(|(line, shaped)| {
+        let mut out = String::with_capacity(line.len() + 4);
+        let mut from = 0;
+        for at in shaped.wrap_boundaries().iter().map(|b| shaped.runs()[b.run_ix].glyphs[b.glyph_ix].index) {
+            if at > from && line.is_char_boundary(at) {
+                out.push_str(&line[from..at]);
+                out.push('\n');
+                from = at;
+            }
+        }
+        out + &line[from..]
+    });
+    rows.collect::<Vec<_>>().join("\n")
 }
 
 /// Split placeholder text into display lines and trim runs to each line.

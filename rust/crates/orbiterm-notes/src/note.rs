@@ -4,7 +4,9 @@
 use crate::document::Block;
 use crate::markdown::{to_text, unlink};
 use crate::secrets::veil_of;
-use crate::util::{is_uuid, valid_id};
+use crate::util::valid_id;
+use orbiterm_base::json::truthy;
+use orbiterm_base::text::is_uuid;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
@@ -125,8 +127,8 @@ pub fn shared_keep(s: Option<&Value>) -> Option<Value> {
                     p.insert("avatar".into(), av.map_or(Value::Null, |a| a.into()));
                     let color = m.get("color").and_then(Value::as_str).filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or("");
                     p.insert("color".into(), color.into());
-                    p.insert("owner".into(), m.get("owner").is_some_and(truthy).into());
-                    p.insert("invited".into(), m.get("invited").is_some_and(truthy).into());
+                    p.insert("owner".into(), truthy(m.get("owner")).into());
+                    p.insert("invited".into(), truthy(m.get("invited")).into());
                     Value::Object(p)
                 })
                 .collect()
@@ -140,21 +142,6 @@ pub fn shared_keep(s: Option<&Value>) -> Option<Value> {
         "mine": s.get("mine") == Some(&Value::Bool(true)),
         "me": s.get("me").and_then(Value::as_str).unwrap_or(""),
     }))
-}
-
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
-/// The blocks as the model reads them, and as Markdown.
-pub fn blocks_list(blocks: &[Value]) -> Vec<Block> {
-    crate::document::live_of(blocks)
 }
 
 pub fn markdown_of(blocks: &[Value]) -> String {

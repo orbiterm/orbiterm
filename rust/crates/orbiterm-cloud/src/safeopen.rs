@@ -4,7 +4,6 @@
 //! another app's link (smb://, vscode://) asks first. Ports SafeOpen.swift (the file rules are SwiftTerm's, from Ghostty's).
 //! This module only decides: opening and asking belong to the window that has the user in front of it.
 
-use crate::client::percent_decode;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -88,4 +87,22 @@ pub fn runs(path: &Path) -> bool {
     }
     let _ = meta;
     false
+}
+
+/// The path an address names, or None when its %XX are none: what isn't read for sure isn't opened.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let digit = |at: usize| char::from(*b.get(at)?).to_digit(16);
+            out.push((digit(i + 1)? * 16 + digit(i + 2)?) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }

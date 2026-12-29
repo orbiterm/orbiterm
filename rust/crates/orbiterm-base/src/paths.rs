@@ -21,6 +21,12 @@ pub fn codex() -> &'static Path {
     DIR.get_or_init(|| from_env("CODEX_HOME").unwrap_or_else(|| home().join(".codex")))
 }
 
+/// Cursor's folder: `CURSOR_CONFIG_DIR` when it is set, else `~/.cursor`.
+pub fn cursor() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| from_env("CURSOR_CONFIG_DIR").unwrap_or_else(|| home().join(".cursor")))
+}
+
 /// The Antigravity CLI's folder.
 pub fn agy() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -67,6 +73,30 @@ pub fn make_private(dir: &Path) {
     }
 }
 
+/// Appends to a file only the user can read. What couldn't be written whole is taken back (a full disk): a file of fixed-size
+/// parts stays readable, and a log has no half line.
+pub fn append_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(path)?;
+    let was = f.metadata()?.len();
+    f.write_all(bytes).inspect_err(|_| {
+        let _ = f.set_len(was);
+    })
+}
+
+/// When a file was last written (ms).
+pub fn modified_ms(path: &Path) -> Option<f64> {
+    let at = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(at.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64() * 1000.0)
+}
+
 /// Writes a file only this user can read, whole or not at all.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -91,13 +121,4 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result
-}
-
-/// `~/x` for a path under the home folder, as the app shows folders.
-pub fn tilde(path: &Path) -> String {
-    match path.strip_prefix(home()) {
-        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) => format!("~{}{}", std::path::MAIN_SEPARATOR, rest.display()),
-        Err(_) => path.display().to_string(),
-    }
 }

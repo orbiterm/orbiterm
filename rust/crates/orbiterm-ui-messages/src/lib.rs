@@ -8,7 +8,8 @@ pub mod chat_window;
 pub mod data;
 pub mod emoji;
 pub mod friends;
-mod native;
+pub mod native;
+pub mod shake;
 pub mod notice;
 pub mod parts;
 pub mod store;
@@ -16,7 +17,6 @@ pub mod text;
 
 use gpui::*;
 use orbiterm_ui::{TEXT, em};
-use parking_lot::RwLock;
 use std::rc::Rc;
 
 /// What these screens show or do that belongs to other parts of the app. Without one, its place stays empty.
@@ -81,16 +81,7 @@ pub(crate) fn u(points: f32) -> Rems {
     em(points / TEXT)
 }
 
-static PLAYER: RwLock<fn(&str)> = RwLock::new(orbiterm_ui::sound::play);
-
-/// Plays the sounds of these screens some other way: a program that only draws them has none.
-pub fn set_player(play: fn(&str)) {
-    *PLAYER.write() = play;
-}
-
-pub(crate) fn sfx(name: &str) {
-    PLAYER.read()(name);
-}
+pub(crate) use orbiterm_ui::sound::play as sfx;
 
 /// The font of messages and names: the system's, as messages.css has it. Emoji come from it too: it falls back to the
 /// system's colour emoji (naming that font itself loads no glyphs).

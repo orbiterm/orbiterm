@@ -2,12 +2,16 @@
 //! a guest. Three ways in, alike and none pushed. A new account picks its name next. It stays until there is a name
 //! (cloud.js openFirst / welcome).
 
+mod parts;
+mod signin;
+
+use parts::*;
 use super::{err, machine, tag_text};
 use crate::chrome::{pk, pk_body, pk_button, pk_foot, pk_off, pk_title};
 use crate::common::{bold, marked, open_url};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Input, InputEvent, InputState};
+use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::{Outcome, State};
@@ -171,7 +175,10 @@ impl Welcome {
                     InputEvent::PressEnter { .. } => this.submit_name(window, cx),
                     _ => {}
                 }));
-                input.update(cx, |s, cx| s.focus(window, cx));
+                input.update(cx, |s, cx| {
+                    s.set_editor_style(field_style());
+                    s.focus(window, cx)
+                });
                 self.name = Some(input);
             }
             Step::Email => {
@@ -182,7 +189,10 @@ impl Welcome {
                         this.send_code(window, cx);
                     }
                 }));
-                input.update(cx, |s, cx| s.focus(window, cx));
+                input.update(cx, |s, cx| {
+                    s.set_editor_style(field_style());
+                    s.focus(window, cx)
+                });
                 self.email_in = Some(input);
             }
             Step::Code => {
@@ -201,7 +211,10 @@ impl Welcome {
                     InputEvent::PressEnter { .. } => this.verify(window, cx),
                     _ => {}
                 }));
-                input.update(cx, |s, cx| s.focus(window, cx));
+                input.update(cx, |s, cx| {
+                    s.set_editor_style(field_style());
+                    s.focus(window, cx)
+                });
                 self.code_in = Some(input);
             }
         }
@@ -286,314 +299,7 @@ impl Welcome {
         .detach();
     }
 
-    /// Asks the server with a token to sign in with, taken first when there is none yet (the first time a sign-in starts).
-    fn ask_signing<T: Send + 'static>(&self, ask: impl FnOnce(&Client) -> ApiResult<T> + Send + 'static, cx: &mut Context<Self>) -> Task<Result<T, String>> {
-        let registered = self.state_of(cx).registered == Some(true);
-        let cloud = Online::global(cx).map(|o| o.read(cx).cloud.clone());
-        cx.background_spawn(async move {
-            let Some(cloud) = cloud else { return Err("offline".to_owned()) };
-            if !registered && let Outcome::Failed(code) = cloud.begin() {
-                return Err(code);
-            }
-            ask(cloud.client()).map_err(|e| e.code)
-        })
-    }
-
-    fn github(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.go(Step::Github, window, cx);
-        self.set_say(Tone::Wait, t("cloud.welcome.opening"), cx);
-        let started = self.ask_signing(account::github_start, cx);
-        self.poll = Some(cx.spawn_in(window, async move |this, cx| {
-            let started = started.await;
-            let _ = this.update_in(cx, |this, window, cx| match started {
-                Err(code) => this.set_say(Tone::Bad, err(&code), cx),
-                Ok(url) => {
-                    open_url(&url, cx);
-                    this.set_say(Tone::Wait, t("cloud.welcome.waiting"), cx);
-                    this.watch(window, cx);
-                }
-            });
-        }));
-    }
-
-    /// The browser comes back to the API, not here: the account is asked every 2 s, for 10 minutes, only while this step shows.
-    fn watch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let until = std::time::Instant::now() + account::POLL_FOR;
-        self.poll = Some(cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(account::POLL_EVERY).await;
-                let Ok(asked) = this.update(cx, |this, cx| {
-                    if this.step != Step::Github || this.finished {
-                        return None;
-                    }
-                    if std::time::Instant::now() > until {
-                        this.set_say(Tone::Bad, t("cloud.welcome.tooLong"), cx);
-                        return None;
-                    }
-                    Some(online::ask(cx, account::get))
-                }) else {
-                    break;
-                };
-                let Some(asked) = asked else { break };
-                let got = asked.await;
-                let alive = this.update_in(cx, |this, window, cx| {
-                    if let Ok(a) = got {
-                        this.on_account(a, window, cx);
-                    }
-                    this.step == Step::Github && !this.finished
-                });
-                if !alive.unwrap_or(false) {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn load_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = online::ask(cx, account::get);
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(a) = ask.await {
-                let _ = this.update_in(cx, |this, window, cx| this.on_account(a, window, cx));
-            }
-        })
-        .detach();
-    }
-
-    fn send_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = &self.email_in {
-            self.email = i.read(cx).value().trim().to_owned();
-        }
-        if self.email.is_empty() {
-            return self.go(Step::Email, window, cx);
-        }
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.set_say(Tone::Wait, t("cloud.welcome.sending"), cx);
-        let email = self.email.clone();
-        let sent = self.ask_signing(move |c| account::email_start(c, &email), cx);
-        let step = self.step;
-        cx.spawn_in(window, async move |this, cx| {
-            let sent = sent.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                // Gone back meanwhile: the answer is for a step that isn't there.
-                if this.step != step {
-                    return;
-                }
-                this.busy = false;
-                match sent {
-                    Err(code) => this.set_say(Tone::Bad, err(&code), cx),
-                    Ok(_) => {
-                        let email = this.email.clone();
-                        this.go(Step::Code, window, cx);
-                        this.set_say(Tone::Ok, tp("cloud.welcome.codeOnWay", &[("email", &email)]), cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let value = self.code_in.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
-        let Some(code) = account::clean_code(&value) else {
-            if let Some(i) = &self.code_in {
-                i.update(cx, |s, cx| s.focus(window, cx));
-            }
-            return;
-        };
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.set_say(Tone::Wait, t("cloud.welcome.checking"), cx);
-        let email = self.email.clone();
-        let ask = online::ask(cx, move |c| account::email_verify(c, &email, &code));
-        cx.spawn_in(window, async move |this, cx| {
-            let r = ask.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.busy = false;
-                match r {
-                    Err(e) => {
-                        this.set_say(Tone::Bad, err(&e.code), cx);
-                        if let Some(i) = &this.code_in {
-                            i.update(cx, |s, cx| s.select_all(window, cx));
-                        }
-                    }
-                    // The account says what's next: its name and XP, or a name for a new one; a merge question if this
-                    // computer had its own.
-                    Ok((_, a)) => {
-                        this.set_say(Tone::Ok, t("cloud.welcome.signedInShort"), cx);
-                        this.on_account(a, window, cx);
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The account as it is now: a sign-in finished (in the browser, with a code, or before a restart).
-    pub fn on_account(&mut self, a: AccountInfo, window: &mut Window, cx: &mut Context<Self>) {
-        if self.finished {
-            return;
-        }
-        let resume = std::mem::take(&mut self.resume);
-        let step = self.step;
-        self.account = Some(a.clone());
-        // This computer had something of its own: which name to keep is asked in front of this.
-        if a.pending.is_some() {
-            return self.set_say(Tone::Wait, t("cloud.welcome.oneMore"), cx);
-        }
-        // GitHub came back without signing in (turned down, cut short, refused): why, at once, not after 10 minutes.
-        if step == Step::Github
-            && let Some(code) = &a.github_failed
-        {
-            self.poll = None;
-            return self.set_say(Tone::Bad, err(code), cx);
-        }
-        if !a.signed_in {
-            return;
-        }
-        // A new account without its name: the name, right after signing in or on coming back to it.
-        let Some(name) = a.name.clone() else {
-            if resume || matches!(step, Step::Github | Step::Code) {
-                self.go(Step::NewName, window, cx);
-            }
-            return;
-        };
-        // An account with its name: it's back. The app takes it in (name, XP), and the window closes once it has.
-        self.poll = None;
-        self.finished = true;
-        let who = format!("{name}{}", tag_text(a.tag));
-        self.set_say(Tone::Ok, tp("cloud.welcome.backSay", &[("name", &who)]), cx);
-        layer::toast(tp("cloud.welcome.back2", &[("name", &who)]), cx);
-        if let Some(o) = Online::global(cx) {
-            let cloud = o.read(cx).cloud.clone();
-            cx.background_spawn(async move { cloud.kick() }).detach();
-        }
-    }
-
-    fn state_changed(&mut self, s: &State, _window: &mut Window, cx: &mut Context<Self>) {
-        if s.registered == Some(true) && s.hacker_name.as_deref().is_some_and(|n| !n.is_empty()) {
-            if self.step == Step::Name || self.step == Step::NewName {
-                let who = format!("{}{}", s.hacker_name.clone().unwrap_or_default(), tag_text(s.tag));
-                layer::toast(tp("cloud.welcome.hello", &[("name", &who)]), cx);
-            }
-            self.finish(cx);
-        }
-    }
-
-    /// Whoever got through the welcome agreed to the Terms by doing so (the line under its buttons): the API records it now.
-    fn finish(&mut self, cx: &mut Context<Self>) {
-        if std::mem::replace(&mut self.done, true) {
-            return;
-        }
-        self.finished = true;
-        self.poll = None;
-        let ask = online::ask(cx, |c| {
-            let a = account::get(c)?;
-            if a.terms.accepted < a.terms.current {
-                account::accept_terms(c, a.terms.current)?;
-            }
-            Ok(())
-        });
-        cx.background_spawn(async move {
-            let _ = ask.await;
-        })
-        .detach();
-        cx.emit(Done);
-    }
-
     // ---------- drawing ----------
-
-    fn say_line(&self, cx: &App) -> Div {
-        let (tone, text) = self.say.clone().unwrap_or((Tone::Plain, String::new()));
-        let (color, mark) = match tone {
-            Tone::Plain => (c("dim"), ""),
-            Tone::Ok => (c("green"), "✓ "),
-            Tone::Bad => (c("red"), "✕ "),
-            Tone::Wait => (c("dim"), ""),
-        };
-        // The three dots after a wait come one by one, 0 to 3 of them, four steps in 1.2 s (cloud.css `hk-dots`).
-        let dots = (tone == Tone::Wait && !text.is_empty()).then(|| {
-            let calm = cx.reduce_motion();
-            div().flex().children((0..3usize).map(move |i| {
-                let dot = div().child(".");
-                if calm {
-                    return dot.into_any_element();
-                }
-                dot.with_animation(("hk-dot", i), Animation::new(Duration::from_millis(1200)).repeat().with_max_fps(10.0), move |d, k| d.opacity(if ((k * 4.0) as usize) > i { 1.0 } else { 0.0 })).into_any_element()
-            }))
-        });
-        div().min_h(em(1.4)).flex().text_color(color).child(div().min_w_0().child(if text.is_empty() { String::new() } else { format!("{mark}{text}") })).children(dots)
-    }
-
-    fn hint(&self, text: impl Into<SharedString>, flash: bool) -> Div {
-        div().mt(px(6.0)).text_color(if flash { c("amber") } else { c("dim") }).text_size(em(0.9)).child(text.into())
-    }
-
-    /// A sentence with words in it that act: `{mark}` in the text becomes the label, clickable.
-    fn linked(&self, id: &'static str, key: &str, links: Vec<(&str, String, Box<dyn Fn(&mut Window, &mut App)>)>) -> AnyElement {
-        let params: Vec<(&str, &str)> = links.iter().map(|(mark, label, _)| (*mark, label.as_str())).collect();
-        let text = tp(key, &params);
-        let mut marks = Vec::new();
-        let mut ranges: Vec<Range<usize>> = Vec::new();
-        let mut actions = Vec::new();
-        for (_, label, act) in links {
-            if let Some(at) = text.find(&label) {
-                ranges.push(at..at + label.len());
-                marks.push((at..at + label.len(), HighlightStyle { color: Some(c("accent-soft")), underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(c("accent-soft")), wavy: false }), ..Default::default() }));
-                actions.push(act);
-            }
-        }
-        InteractiveText::new(id, StyledText::new(text).with_highlights(marks)).on_click(ranges, move |i, window, cx| actions[i](window, cx)).into_any_element()
-    }
-
-    fn field(&self, prompt: &'static str, input: &Entity<InputState>, count: Option<String>, window: &Window, cx: &App) -> Div {
-        let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
-        div()
-            .flex()
-            .items_center()
-            .gap(px(9.0))
-            .h(px(44.0))
-            .mt(px(12.0))
-            .mb(px(6.0))
-            .px(px(12.0))
-            .border_1()
-            .border_color(if focused { c("accent") } else { ca("accent", 0.4) })
-            .bg(black().opacity(0.42))
-            .when(focused, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }]))
-            .child(div().text_color(c("accent")).font_weight(FontWeight::BOLD).child(prompt))
-            .child(div().flex_1().min_w_0().text_size(px(18.0)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(Input::new(input)))
-            .children(count.map(|n| div().text_color(c("dim")).text_size(em(0.9)).child(n)))
-    }
-
-    fn way(&self, id: &'static str, glyph: AnyElement, title: String, sub: String, cx: &mut Context<Self>, go: fn(&mut Self, &mut Window, &mut Context<Self>)) -> Stateful<Div> {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(13.0))
-            .w_full()
-            .min_h(px(54.0))
-            .px(px(14.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(ca("accent", 0.4))
-            .bg(ca("accent", 0.06))
-            .cursor_pointer()
-            .aria_label(format!("{title}. {sub}"))
-            .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.15)).shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }]))
-            .on_click(cx.listener(move |this, _, window, cx| go(this, window, cx)))
-            .child(div().flex_none().w(px(18.0)).flex().justify_center().text_color(c("accent")).child(glyph))
-            .child(div().flex().flex_col().gap(px(3.0)).min_w_0().child(div().text_color(c("hi")).text_size(em(1.15)).font_weight(FontWeight::BOLD).child(title)).child(div().text_color(c("dim")).text_size(em(0.95)).child(sub)))
-    }
-
-    fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        pk_button("w-back", t("cloud.welcome.back"), false).on_click(cx.listener(|this, _, window, cx| this.go(Step::Pick, window, cx)))
-    }
 
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> (Div, Div) {
         let me = cx.weak_entity();
@@ -753,20 +459,6 @@ impl Welcome {
     }
 }
 
-fn heading(text: String) -> Div {
-    div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(text)
-}
-
-/// A line that types itself once, as at a console: `wait` ms, then its letters in 0.7 s.
-fn typed(id: &'static str, text: String, color: Hsla, wait: f32) -> impl IntoElement {
-    let total = wait + 700.0;
-    let ends: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
-    div().mb(px(3.0)).whitespace_nowrap().text_color(color).with_animation(id, Animation::new(Duration::from_millis(total as u64)), move |line, at| {
-        let shown = ends[((at * total - wait).max(0.0) / 700.0 * (ends.len() - 1) as f32).round() as usize];
-        line.child(StyledText::new(text.clone()).with_highlights([(shown..text.len(), HighlightStyle { color: Some(transparent_black()), ..Default::default() })]))
-    })
-}
-
 impl Focusable for Welcome {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -802,7 +494,7 @@ impl Render for Welcome {
                     .id("welcome-box")
                     .role(Role::Dialog)
                     .aria_label("ORBITERM")
-                    .child(pk_title("ORBITERM", t("cloud.welcome.for"), None, cx))
+                    .child(pk_title("ORBITERM", t("cloud.welcome.for"), None))
                     .child(body)
                     .child(foot)
                     .backdrop(DIALOG.0, DIALOG.1, px(12.0)),

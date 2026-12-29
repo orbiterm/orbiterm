@@ -158,7 +158,7 @@ impl NoteEditor {
     fn paint_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus.is_focused(window);
         let blank = self.is_blank();
-        self.paint_marks(window);
+        self.paint_marks(window, cx);
         for k in 0..self.vis.len() {
             self.paint_block(k, focused, blank, window, cx);
         }
@@ -211,7 +211,7 @@ impl NoteEditor {
     }
 
     /// The blocks an AI changed: a warm wash on each and a molten bar beside it; `soon`, only the bar.
-    fn paint_marks(&mut self, window: &mut Window) {
+    fn paint_marks(&mut self, window: &mut Window, cx: &App) {
         let Some(m) = &self.marks else { return };
         let u = self.unit;
         let since = m.landed.elapsed();
@@ -222,17 +222,47 @@ impl NoteEditor {
             if !m.ids.contains(&self.blocks[*i].id) {
                 continue;
             }
+            let first = !any;
             any = true;
             let at = self.on_window(0.0, *top);
             let h = px(self.height_of(*i));
+            // A sparkle over the first bar.
+            if first {
+                let spot = Bounds::new(point(self.area.origin.x + px(3.0 - 4.5 * u), at.y - px(12.0 * u)), size(px(9.0 * u), px(9.0 * u)));
+                paint_icon(glyph::SPARK, spot, if m.soon { c("accent-soft") } else { c("amber") }, window, cx);
+            }
             if !m.soon {
                 let wash = Bounds::new(at - point(px(8.0 * u), px(0.0)), size(px(self.width + 16.0 * u), h));
                 let near = ca("accent-soft", 0.11 + 0.2 * k * k);
                 window.paint_quad(fill(wash, linear_gradient(90.0, linear_color_stop(near, 0.0), linear_color_stop(near.opacity(0.0), 1.0))).corner_radii(px(5.0 * u)));
             }
+            if m.soon {
+                // A dashed bar, and the words it will change outlined: a wash and a dashed line under each row.
+                let dash = c("accent-soft").opacity(0.85);
+                let mut y = 0.0;
+                while y < f32::from(h) {
+                    let len = (4.0 * u).min(f32::from(h) - y);
+                    window.paint_quad(fill(Bounds::new(point(self.area.origin.x + px(2.0), at.y + px(y)), size(px(2.0), px(len))), dash));
+                    y += 8.0 * u;
+                }
+                if let Some((_, _, s)) = self.vis.iter().find(|(j, _, _)| j == i) {
+                    let b = &self.blocks[*i];
+                    let g = geom(b, u, *i == 0);
+                    for (x, y, w) in s.span_rects(&b.text, 0, len16(&b.text)) {
+                        let p = self.on_window(g.x + x, *top + g.top + g.pad_t + y);
+                        window.paint_quad(fill(Bounds::new(p, size(px(w), px(s.line_h))), c("accent-soft").opacity(0.08)).corner_radii(px(2.0 * u)));
+                        let mut dx = 0.0;
+                        let under = p.y + px((s.line_h + g.font_px) / 2.0 + 2.0 * u);
+                        while dx < w {
+                            window.paint_quad(fill(Bounds::new(point(p.x + px(dx), under), size(px((3.0 * u).min(w - dx)), px(1.0))), dash));
+                            dx += 6.0 * u;
+                        }
+                    }
+                }
+                continue;
+            }
             let bar = Bounds::new(point(self.area.origin.x + px(3.0), at.y), size(px(2.0), h));
-            let k = if m.soon { 0.5 } else { 1.0 };
-            window.paint_quad(fill(bar, linear_gradient(180.0, linear_color_stop(from.opacity(k), 0.0), linear_color_stop(to.opacity(k), 1.0))).corner_radii(px(1.0)));
+            window.paint_quad(fill(bar, linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))).corner_radii(px(1.0)));
         }
         if any && since < LANDS && !m.soon {
             window.request_animation_frame();
@@ -409,7 +439,7 @@ impl NoteEditor {
             }
             if r.just_moved() || self.other_on == Some(r.client) {
                 // Streamer mode: a friend's colour, not their name.
-                let name = shape_words(if crate::state::streamer(cx) { "" } else { &r.name }, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                let name = shape_tag(if crate::state::streamer(cx) { "" } else { &r.name }, 600.0, 10.0 * u, rgb(0x1a1209).into(), window);
                 let w = px((f32::from(name.width()) + 8.0 * u).min(96.0 * u));
                 let h = px(12.0 * u);
                 let right = self.area.origin.x + self.area.size.width;
@@ -428,19 +458,21 @@ impl NoteEditor {
                 let (_, y) = self.local(self.pointer);
                 let on = self.vis.iter().find(|(i, top, _)| y >= *top && y < top + self.height_of(*i) && m.ids.contains(&self.blocks[*i].id));
                 if let Some((_, top, _)) = on {
-                    let label = shape_words(if crate::state::streamer(cx) { "" } else { &m.label }, &self.mono, 10.0 * u, rgb(0x1a1209).into(), window);
+                    let label = shape_tag(if crate::state::streamer(cx) { "" } else { &m.label }, 650.0, 10.0 * u, if m.soon { c("accent-soft") } else { c("ink") }, window);
                     let at = self.on_window(0.0, *top);
                     let up = if at.y - px(13.0 * u) < self.area.origin.y { at.y + px(self.height_of(self.block_at_y(y)) + 1.0) } else { at.y - px(13.0 * u) };
-                    let tag = Bounds::new(point(self.area.origin.x + px(1.0), up), size(label.width() + px(8.0 * u), px(12.0 * u)));
-                    window.paint_quad(fill(tag, c("accent-soft")).corner_radii(px(3.0 * u)));
-                    let _ = label.paint(tag.origin + point(px(4.0 * u), px(0.0)), px(12.0 * u), TextAlign::Left, None, window, cx);
+                    // The sparkle, 3 px, the name; the molten ground (two stops of the page's four).
+                    let tag = Bounds::new(point(self.area.origin.x + px(1.0), up), size(label.width() + px(20.0 * u), px(12.0 * u)));
+                    if m.soon {
+                        window.paint_quad(fill(tag, ca("glass-top", 0.9)).corner_radii(px(3.0 * u)).border_widths(px(1.0)).border_color(c("accent-soft").opacity(0.8)));
+                    } else {
+                        let (from, to): (Hsla, Hsla) = (rgb(0xffc060).into(), rgb(0xe86a00).into());
+                        window.paint_quad(fill(tag, linear_gradient(155.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))).corner_radii(px(3.0 * u)));
+                    }
+                    paint_icon(glyph::SPARK, Bounds::new(tag.origin + point(px(3.0 * u), px(1.5 * u)), size(px(9.0 * u), px(9.0 * u))), if m.soon { c("accent-soft") } else { c("ink") }, window, cx);
+                    let _ = label.paint(tag.origin + point(px(15.0 * u), px(0.0)), px(12.0 * u), TextAlign::Left, None, window, cx);
                 }
             }
-    }
-
-    /// What a drag moved, scrolled or changed about the page, for a check: (scroll, how far it can go).
-    pub fn scroll_state(&self) -> (f32, f32) {
-        (self.scroll, self.max_scroll())
     }
 
     /// Where a place of the text is on the window (its line's top left), and the line's height.
@@ -480,6 +512,14 @@ fn listen(view: &Entity<NoteEditor>, page: Hitbox, window: &mut Window) {
 
 fn shape_words(text: &str, family: &SharedString, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
     let run = TextRun { len: text.len(), font: font(family.clone()), color, background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
+}
+
+/// The small name tags: the interface font (css `--font-sans`), a weight, ink on a colour.
+fn shape_tag(text: &str, weight: f32, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
+    let mut f = font(orbiterm_ui::shape::sans());
+    f.weight = FontWeight(weight);
+    let run = TextRun { len: text.len(), font: f, color, background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
 }
 

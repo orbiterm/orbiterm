@@ -12,7 +12,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_notes::library::Brief;
 use orbiterm_notes::sync::{Joined, ProviderEvent};
-use orbiterm_ui::{layer, shape};
+use orbiterm_ui::{ask, layer, shape};
 use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -485,20 +485,20 @@ impl NotePanel {
     /// Asks, then deletes the note. A shared one of mine is taken from everybody first.
     pub(crate) fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = &self.id {
-            ask_delete(id, window, cx);
+            ask_delete(id, true, window, cx);
         }
     }
 }
 
-/// "Delete note?" with what it means for the others in it.
-pub(crate) fn ask_delete(id: &str, window: &mut Window, cx: &mut App) {
+/// "Delete note?" with what it means for the others in it: in the system's box from the note's own window.
+pub(crate) fn ask_delete(id: &str, own: bool, window: &mut Window, cx: &mut App) {
     let Some((lib, b)) = state::library(cx).and_then(|l| Some((l.clone(), l.brief(id)?))) else { return };
     let mut text = tp("notes.delete.text", &[("name", &b.name)]);
     if let Some(s) = &b.shared {
         text = format!("{text} {}", t(if s.get("mine") == Some(&Value::Bool(true)) { "notes.delete.sharedMine" } else { "notes.delete.sharedTheirs" }));
     }
     let id = id.to_owned();
-    orbiterm_ui::ask::confirm(t("notes.delete.title"), text, t("common.delete"), window, cx, move |_, cx| {
+    let delete = move |_: &mut Window, cx: &mut App| {
         let shared = b.shared.is_some();
         let Some(sharing) = state::sharing(cx).filter(|_| shared) else {
             if shared { layer::toast_error(t("notes.share.stillShared"), cx) } else { lib.remove_note(&id, false) }
@@ -510,7 +510,13 @@ pub(crate) fn ask_delete(id: &str, window: &mut Window, cx: &mut App) {
             cx.update(|cx| if over { lib.remove_note(&id, false) } else { layer::toast_error(t("notes.share.stillShared"), cx) });
         })
         .detach();
-    });
+    };
+    let (title, yes) = (t("notes.delete.title"), t("common.delete"));
+    if own {
+        ask::system(ask::Look::Warning).sheet().red().careful().confirm(title, text, yes, window, cx, delete);
+    } else {
+        ask::confirm(title, text, yes, window, cx, delete);
+    }
 }
 
 /// A person's colour: the one of their cursor, else the note's for that member, else one from their id.
@@ -584,8 +590,8 @@ impl Render for NotePanel {
             .child(measure.absolute().size_full())
             // The strip is a panel header: em of the dashboard's text (the note's own window keeps its own size).
             .child(if self.window_note { strip.into_any_element() } else { orbiterm_ui::scope::fs(strip).into_any_element() })
-            .child(div().relative().flex_1().min_h_0().child(body).children(bar))
-            .children(sheet.map(|s| div().absolute().top(pt(34.0)).right(pt(8.0)).child(deferred(s).with_priority(1))))
+            // The sheet sits in the page below the strip, 34 px down (as main's `.sh-sheet` in its own page).
+            .child(div().relative().flex_1().min_h_0().child(body).children(bar).children(sheet.map(|s| div().absolute().top(pt(34.0)).right(pt(8.0)).child(deferred(s).with_priority(1)))))
             .when(!self.window_note, |d| d.children(shape::corner_marks()))
             // The window's ring is a shadow in the page, not a border that takes room.
             .when(self.window_note, |d| {

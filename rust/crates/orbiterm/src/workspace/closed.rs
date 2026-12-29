@@ -24,6 +24,8 @@ pub struct Folded {
     pub(super) front: usize,
     /// The terminal it was opened for.
     pub(super) own: Option<EntityId>,
+    /// What the terminals closed out of it know it by (0: it gets one when it opens).
+    pub(super) number: u64,
     /// Where it was; none of its own yet: where a new one goes.
     pub place: Option<WindowBounds>,
     pub pinned: bool,
@@ -39,12 +41,13 @@ pub struct Contents {
 
 impl From<Cargo> for Contents {
     fn from(c: Cargo) -> Contents {
-        Contents { folded: Folded { tabs: vec![(c.root, c.active)], ..Default::default() }, panes: c.panes }
+        let (own, number) = c.own.map_or((None, 0), |(id, number)| (Some(id), number));
+        Contents { folded: Folded { tabs: vec![(c.root, c.active)], own, number, ..Default::default() }, panes: c.panes }
     }
 }
 
-/// The next number of something closed: they come back the last first, whichever window it was in.
-fn next_shut() -> u64 {
+/// The next number of a window, or of something closed: they come back the last first, whichever window it was in.
+pub(super) fn next_number() -> u64 {
     thread_local!(static LAST: Cell<u64> = const { Cell::new(0) });
     LAST.set(LAST.get() + 1);
     LAST.get()
@@ -104,14 +107,15 @@ impl Workspace {
             return desk::close_window(window, cx);
         }
         let place = self.tabs.iter().position(|t| t.panes().contains(&id)).map(|tab| Shut::Pane { id, root: self.tabs[tab].root.clone(), tab });
-        if let Some(pane) = self.take_off(id, window, cx) {
+        if let Some(mut pane) = self.take_off(id, window, cx) {
             // It stood there ended, for its note: nothing of it goes on.
             if pane.view.read(cx).session().finished() {
                 return outside::copy_gone(id, false, cx);
             }
             pane.view.clone().update(cx, |v, _| v.blur());
+            pane.out_of = Some(self.number);
             self.parked.push(pane);
-            self.remember(next_shut(), place);
+            self.remember(next_number(), place);
         }
     }
 
@@ -154,9 +158,9 @@ impl Workspace {
 
     /// Back into its split when the rest of it is as it was left, else beside its old neighbour, else as the tab it was.
     fn unpark_at(&mut self, id: EntityId, root: Node, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.parked.iter().position(|p| p.view.entity_id() == id) else { return };
-        let pane = self.parked.remove(at);
-        self.panes.push(pane);
+        if !self.bring_back(id) {
+            return;
+        }
         let mut rest = Vec::new();
         root.leaves(&mut rest);
         rest.retain(|other| *other != id);
@@ -184,11 +188,50 @@ impl Workspace {
         cx.emit(WorkspaceEvent::Changed);
     }
 
+    /// Whether a window was opened for this terminal: this one, or one that was closed with it.
+    pub fn is_own(&self, id: EntityId) -> bool {
+        self.own == Some(id) || self.shut.iter().any(|(_, s)| matches!(s, Shut::Window(f) if f.own == Some(id)))
+    }
+
+    /// The terminals of each tab of the window this one is in, or was closed with, and the number that window has.
+    pub(super) fn tabs_with(&self, id: EntityId) -> (Vec<Vec<EntityId>>, u64) {
+        if !self.dashboard {
+            return (self.tabs.iter().filter(|t| t.page.is_none()).map(Tab::panes).collect(), self.number);
+        }
+        let closed = self.shut.iter().find_map(|(_, s)| if let Shut::Window(f) = s { f.tab_of(id).map(|_| f) } else { None });
+        let leaves = |root: &Node| {
+            let mut ids = Vec::new();
+            root.leaves(&mut ids);
+            ids
+        };
+        closed.map_or_else(Default::default, |f| (f.tabs.iter().map(|(root, _)| leaves(root)).collect(), f.number))
+    }
+
+    /// The ones that were closed out of the window with this number and wait here.
+    pub(super) fn waiting(&self, number: u64, cx: &App) -> Vec<EntityId> {
+        self.parked.iter().filter(|p| p.out_of == Some(number) && !p.view.read(cx).session().finished()).map(|p| p.view.entity_id()).collect()
+    }
+
+    /// Ends those of them that still wait here.
+    pub fn end_waiting(&mut self, ids: &[EntityId], number: u64, window: &mut Window, cx: &mut Context<Self>) {
+        for id in self.waiting(number, cx).into_iter().filter(|id| ids.contains(id)) {
+            self.close(id, window, cx);
+        }
+    }
+
+    /// Out of the closed ones: nothing takes it along any more.
+    fn bring_back(&mut self, id: EntityId) -> bool {
+        let Some(at) = self.parked.iter().position(|p| p.view.entity_id() == id) else { return false };
+        let pane = self.parked.remove(at);
+        self.panes.push(Pane { out_of: None, ..pane });
+        true
+    }
+
     /// A terminal closed with ⌘W comes back, in a tab of its own.
     pub fn unpark(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(at) = self.parked.iter().position(|p| p.view.entity_id() == id) else { return };
-        let pane = self.parked.remove(at);
-        self.panes.push(pane);
+        if !self.bring_back(id) {
+            return;
+        }
         self.insert_tab(self.tabs.len(), Tab::terminal(id));
         self.select(self.tabs.len() - 1, window, cx);
         cx.emit(WorkspaceEvent::Changed);
@@ -212,7 +255,7 @@ impl Workspace {
         (self.reader, self.rename) = (None, None);
         let front = self.tabs.iter().take(self.active).filter(|t| t.page.is_none()).count();
         let tabs = std::mem::take(&mut self.tabs).into_iter().filter(|t| t.page.is_none()).map(|t| (t.root, t.active)).collect();
-        let mut folded = Folded { tabs, front, own: self.own, place, pinned, shut: std::mem::take(&mut self.shut) };
+        let mut folded = Folded { tabs, front, own: self.own, number: self.number, place, pinned, shut: std::mem::take(&mut self.shut) };
         let mut panes = Vec::new();
         for pane in std::mem::take(&mut self.panes).into_iter().chain(std::mem::take(&mut self.parked)) {
             if pane.ending || pane.view.read(cx).session().finished() {
@@ -236,7 +279,7 @@ impl Workspace {
             self.shut.append(&mut folded.shut);
             self.shut.sort_by_key(|(at, _)| *at);
         } else {
-            self.remember(next_shut(), Some(Shut::Window(folded)));
+            self.remember(next_number(), Some(Shut::Window(folded)));
         }
         cx.emit(WorkspaceEvent::Changed);
     }
@@ -258,13 +301,16 @@ impl Workspace {
             root.leaves(&mut ids);
             let (own, rest) = panes.into_iter().partition(|p| ids.contains(&p.view.entity_id()));
             panes = rest;
-            self.load(Cargo { root, active, panes: own }, Spot::Tab(None), window, cx);
+            self.load(Cargo { root, active, panes: own, own: None }, Spot::Tab(None), window, cx);
         }
         for p in panes {
             self.take_in(p, window, cx);
         }
         self.shut = folded.shut;
         self.own = folded.own.filter(|id| self.pane(*id).is_some()).or(self.own);
+        if folded.number > 0 {
+            self.number = folded.number;
+        }
         self.select(front, window, cx);
     }
 

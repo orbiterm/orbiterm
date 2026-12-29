@@ -7,6 +7,7 @@ use crate::{accounts, worktrees};
 use crate::head::{self, Facts};
 use crate::ui::{c, ca, em, menu};
 use orbiterm_base::{t, tp};
+use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_model::streamer;
 use orbiterm_term::TerminalView;
 use gpui::prelude::*;
@@ -32,15 +33,20 @@ impl Workspace {
                 let _ = this.update(cx, |w, cx| act(w, id, window, cx));
             })
         };
+        // The Mac's window keeps the terminal it was opened for; Windows' needs one to be left in it.
+        let mac = cfg!(target_os = "macos");
+        let split = mac || self.tabs.get(self.active).is_some_and(|t| t.panes().len() > 1);
+        let away = if mac { self.own != Some(id) } else { split || self.tabs.len() > 1 };
         let items = vec![
             with("chat.pane.rename", |w, id, window, cx| w.start_rename(id, false, window, cx)),
-            with("chat.pane.moveTab", |w, id, window, cx| w.pane_to_tab(id, None, window, cx)),
+            with("chat.pane.moveTab", |w, id, window, cx| w.pane_to_tab(id, None, window, cx)).only_if(split),
             with("chat.pane.moveWindow", |w, id, window, cx| {
                 let at = w.beside_window(window, cx);
                 if let Some(cargo) = w.unload_pane(id, window, cx) {
                     w.tear(cargo, at, cx);
                 }
-            }),
+            })
+            .only_if(away),
             menu::Item::Separator,
             with("chat.pane.close", Workspace::ask_close_pane),
         ];
@@ -93,8 +99,8 @@ impl Workspace {
         }
     }
 
-    pub fn show_menu(&mut self, items: Vec<menu::Item>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = menu::Menu::open(items, at, window, cx);
+    pub fn show_menu(&mut self, items: Vec<menu::Item>, at: impl Into<menu::Place>, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = menu::Menu::system(items, at, window, cx);
         let gone = cx.subscribe_in(&menu, window, |this, menu, _: &DismissEvent, window, cx| {
             this.menu = None;
             this.focus_back(&menu.focus_handle(cx), window, cx);
@@ -116,31 +122,37 @@ impl Workspace {
                 let _ = this.update(cx, |w, cx| act(w, id, window, cx));
             })
         };
+        // Windows' shows the keys that do the same.
+        let keys = Shortcuts::new(Platform::current());
+        let keyed = |item: menu::Item, action: &str| if cfg!(windows) { item.keys(keys.label(&keys.combo(action))) } else { item };
+        let fixed = |item: menu::Item, combo: &str| if cfg!(windows) { item.keys(combo.to_owned()) } else { item };
         let mut items = Vec::new();
         // The Mac lists Copy only with a selection. Windows always lists it: with nothing selected it is dimmed, unless an AI is in
         // front, whose own selection is then asked to copy itself.
         let (selected, ai) = (view.read(cx).selection().is_some(), view.read(cx).ai_front());
         if selected || (cfg!(windows) && ai) {
-            items.push(on("chat.menu.copy", |v, _, cx| {
+            let copy = on("chat.menu.copy", |v, _, cx| {
                 if !v.copy(cx) {
                     v.copy_ai_selection();
                 }
-            }));
+            });
+            items.push(fixed(copy, "Ctrl+C"));
         } else if cfg!(windows) {
-            items.push(menu::Item::Off(t("chat.menu.copy").into()));
+            items.push(fixed(menu::Item::off(t("chat.menu.copy").into()), "Ctrl+C"));
         }
-        items.push(on("chat.menu.paste", |v, _, cx| v.paste(cx)));
+        items.push(fixed(on("chat.menu.paste", |v, _, cx| v.paste(cx)), "Ctrl+V"));
         items.push(on("chat.menu.selectAll", |v, _, cx| v.select_all(cx)));
         items.push(menu::Item::Separator);
-        items.push(on("chat.menu.find", |v, window, cx| v.open_search(window, cx)));
+        items.push(keyed(on("chat.menu.find", |v, window, cx| v.open_search(window, cx)), "find"));
         // On Windows too, named for the AI that runs here (Codex's, Antigravity's).
         if cfg!(windows) && let Some(ai) = self.brief(id).map(|b| worktrees::ai_name(b).to_owned()) {
             let this = this.clone();
-            items.push(menu::Item::new(tp("chat.menu.copyReply", &[("tool", &ai)]), move |window, cx| {
+            let copy = menu::Item::new(tp("chat.menu.copyReply", &[("tool", &ai)]), move |window, cx| {
                 let _ = this.update(cx, |w, cx| w.copy_reply(id, window, cx));
-            }));
+            });
+            items.push(keyed(copy, "copyReply"));
         }
-        items.push(on("chat.menu.clearBuffer", |v, _, cx| v.clear_buffer(cx)));
+        items.push(keyed(on("chat.menu.clearBuffer", |v, _, cx| v.clear_buffer(cx)), "clearBuffer"));
         // Only in the Mac's menu; on Windows the splits are in the menu bar.
         if cfg!(target_os = "macos") {
             items.push(menu::Item::Separator);
@@ -158,86 +170,7 @@ impl Workspace {
 
     pub(super) fn node(&self, node: &Node, many: bool, front: EntityId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match node {
-            Node::Leaf(id) => {
-                if let Some(page) = self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.view.entity_id() == *id) {
-                    return page.view.clone().into_any_element();
-                }
-                let Some(pane) = self.pane(*id) else { return div().into_any_element() };
-                let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
-                let (id, this) = (*id, cx.weak_entity());
-                let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
-                let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
-                let rename = self.rename_field(id, false, cx);
-                let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, !self.dashboard, !self.dashboard && self.tabs.len() > 1, false, window, cx).into_any_element() };
-                let note = accounts::note(&session, facts.width, cx).or_else(|| worktrees::note(&session, facts.width, cx));
-                let zone = if let Some(Landing::Beside(at, side)) = self.landing && at == id { Some(side) } else { None };
-                let whole = self.landing == Some(Landing::Middle(id));
-                // Where it is: with its own bar, without the window's header.
-                let measured = move |this: WeakEntity<Workspace>| {
-                    let set = move |bounds, _: &mut Window, cx: &mut App| {
-                        let _ = this.update(cx, |w, _| match w.drawn.iter_mut().find(|(d, _)| *d == id) {
-                            Some(d) => d.1 = bounds,
-                            None => w.drawn.push((id, bounds)),
-                        });
-                    };
-                    // With its place given: without one it would come after what is before it.
-                    canvas(set, |_, _, _, _| {}).absolute().inset_0()
-                };
-                let env = pane.env.as_ref().map(|e| div().absolute().inset_0().child(e.0.clone()));
-                let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
-                let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
-                let body = div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .overflow_hidden()
-                    .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.clicked(id, cx)))
-                    .child(view)
-                    // Which one has the keyboard, only when there are several.
-                    .when(many, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_1()
-                                .border_color(if id == front { ca("accent", 0.55) } else { transparent_black() })
-                                .when(id != front, |d| d.bg(ca("bg", 0.25))),
-                        )
-                    })
-                    .children((!many).then(|| measured(this.clone())))
-                    // What a terminal shows can't be swapped for made-up text: it goes on under this.
-                    .when(streamer::on(), |d| d.child(div().absolute().inset_0().bg(c("surface"))))
-                    .children(env)
-                    .children(reader)
-                    .when_some(badge, |d, b| {
-                        d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
-                    })
-                    .when(whole, |d| d.child(div().absolute().inset_0().border_2().border_color(c("accent")).bg(ca("accent", 0.22))))
-                    .when_some(zone, |d, side| {
-                        let half = relative(0.5);
-                        let z = div().absolute().border_2().border_color(c("accent")).bg(ca("accent", 0.22));
-                        d.child(match side {
-                            Side::Left => z.left_0().top_0().h_full().w(half),
-                            Side::Right => z.right_0().top_0().h_full().w(half),
-                            Side::Up => z.top_0().left_0().w_full().h(half),
-                            Side::Down => z.bottom_0().left_0().w_full().h(half),
-                        })
-                    });
-                div()
-                    .relative()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .children(many.then(|| measured(this)))
-                    .child(head)
-                    // Under the header, as the tab bar of today's window is.
-                    .children((!self.dashboard && self.tabs.len() > 1 && !many).then(|| div().flex_none().pl(px(14.0)).pr(px(10.0)).child(self.tab_strip(cx))))
-                    .children(note)
-                    // The panes' room has margins in a terminal window (ChatWindow's paneArea: 14 left, 6 right, 4 above the footer).
-                    .child(div().flex_1().min_h_0().flex().flex_col().when(!self.dashboard && !many, |d| d.pl(px(14.0)).pr(px(6.0)).pb(px(4.0))).child(body))
-                    .into_any_element()
-            }
+            Node::Leaf(id) => self.leaf(*id, many, front, window, cx),
             Node::Split { axis, children } => {
                 let axis = *axis;
                 let mut row = div().size_full().flex();
@@ -256,5 +189,92 @@ impl Workspace {
                 row.into_any_element()
             }
         }
+    }
+
+    /// A terminal with what stands around it, or a page.
+    fn leaf(&self, id: EntityId, many: bool, front: EntityId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(page) = self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.view.entity_id() == id) {
+            return page.view.clone().into_any_element();
+        }
+        let Some(pane) = self.pane(id) else { return div().into_any_element() };
+        let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
+        let this = cx.weak_entity();
+        let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
+        let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
+        let rename = self.rename_field(id, false, cx);
+        let head = if many { head::bar(&facts, starred, rename, cx).into_any_element() } else { head::head(&facts, starred, !self.dashboard, !self.dashboard && self.tabs.len() > 1, false, window, cx).into_any_element() };
+        let note = accounts::note(&session, facts.width, cx).or_else(|| worktrees::note(&session, facts.width, cx));
+        let mark = self.landing.filter(|l| l.over() == Some(id)).map(landing_mark);
+        // Over a terminal's own bar too, but for one of the window's own tabs on the Mac.
+        let (over_bar, under_bar) = if many && !(cfg!(target_os = "macos") && self.carried.is_some_and(|(_, tab)| tab)) { (mark, None) } else { (None, mark) };
+        // Where it is: with its own bar, without the window's header.
+        let measured = move |this: WeakEntity<Workspace>| {
+            let set = move |bounds, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |w, _| match w.drawn.iter_mut().find(|(d, _)| *d == id) {
+                    Some(d) => d.1 = bounds,
+                    None => w.drawn.push((id, bounds)),
+                });
+            };
+            // With its place given: without one it would come after what is before it.
+            canvas(set, |_, _, _, _| {}).absolute().inset_0()
+        };
+        let env = pane.env.as_ref().map(|e| div().absolute().inset_0().child(e.0.clone()));
+        let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
+        let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.clicked(id, cx)))
+            .child(view)
+            // Which one has the keyboard, only when there are several.
+            .when(many, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(if id == front { ca("accent", 0.55) } else { transparent_black() })
+                        .when(id != front, |d| d.bg(ca("bg", 0.25))),
+                )
+            })
+            .children((!many).then(|| measured(this.clone())))
+            // What a terminal shows can't be swapped for made-up text: it goes on under this.
+            .when(streamer::on(), |d| d.child(div().absolute().inset_0().bg(c("surface"))))
+            .children(env)
+            .children(reader)
+            .when_some(badge, |d, b| {
+                d.child(div().absolute().right(em(1.2)).bottom(em(0.6)).px(em(0.4)).rounded(em(0.25)).bg(c("accent")).text_color(c("ink")).text_size(em(0.85)).child(b))
+            })
+            .children(under_bar);
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .children(many.then(|| measured(this)))
+            .child(head)
+            // Under the header, as the tab bar of today's window is.
+            .children((!self.dashboard && self.tabs.len() > 1 && !many).then(|| div().flex_none().pl(px(14.0)).pr(px(10.0)).child(self.tab_strip(cx))))
+            .children(note)
+            // The panes' room has margins in a terminal window (ChatWindow's paneArea: 14 left, 6 right, 4 above the footer).
+            .child(div().flex_1().min_h_0().flex().flex_col().when(!self.dashboard && !many, |d| d.pl(px(14.0)).pr(px(6.0)).pb(px(4.0))).child(body))
+            .children(over_bar)
+            .into_any_element()
+    }
+}
+
+/// Where what is dragged over a terminal would land in it.
+fn landing_mark(landing: Landing) -> Div {
+    let half = relative(0.5);
+    let z = div().absolute().border_2().border_color(c("accent")).bg(ca("accent", 0.22));
+    match landing {
+        Landing::Beside(_, Side::Left) => z.left_0().top_0().h_full().w(half),
+        Landing::Beside(_, Side::Right) => z.right_0().top_0().h_full().w(half),
+        Landing::Beside(_, Side::Up) => z.top_0().left_0().w_full().h(half),
+        Landing::Beside(_, Side::Down) => z.bottom_0().left_0().w_full().h(half),
+        _ => z.inset_0(),
     }
 }

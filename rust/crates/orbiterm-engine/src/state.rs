@@ -13,7 +13,8 @@ use crate::cursor::CursorState;
 use crate::history::HistoryState;
 use crate::lines::LineReader;
 use crate::model::{Cursor, Editor, Globals, IdMap, IdSet, Minute, ModelAgg, OtherAI, Pending, Session, SubAgent, id_key};
-use crate::support::{cat_index, day_start, label_of, now_ms};
+use crate::support::{cat_index, day_start, label_of};
+use orbiterm_base::now_ms;
 use crate::usage_glue::UsageState;
 use crate::view::{ChatItem, Event, EventC, LastCall, NativeEvent, Research, SessionBrief, ShellCall, StateView, TickerItem};
 use crate::Host;
@@ -150,7 +151,6 @@ pub struct State {
     /// What was sent last: the same again isn't.
     pub(crate) sent: Option<(std::sync::Arc<StateView>, Vec<SessionBrief>)>,
     pub(crate) last_state_at: Option<Instant>,
-    pub(crate) last_busy_pids: HashSet<i32>,
     pub(crate) usage: UsageState,
     pub(crate) codex: CodexState,
     pub(crate) agy: AgyState,
@@ -200,7 +200,6 @@ impl State {
             state_dirty: true,
             sent: None,
             last_state_at: None,
-            last_busy_pids: HashSet::new(),
             usage: UsageState::load(),
             codex: CodexState::default(),
             agy: AgyState::default(),

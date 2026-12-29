@@ -2,6 +2,7 @@
 //! Settings > Privacy's groups for the profile, its comments and the friends' board. The switches themselves are in `mine`.
 
 use crate::common::{self, int, round_button, s, sans, u};
+use crate::glow::{self, Far};
 use crate::mine::{self, Mine, mine};
 use gpui::prelude::*;
 use gpui::*;
@@ -92,7 +93,7 @@ pub fn who(part: Part, cx: &mut App) -> Option<AnyElement> {
     };
     let words = t(&format!("settings.wp.who.{sees}"));
     let act = if on { "hide" } else { "show" };
-    let lower = if common::lang() == "tr" { words.replace('I', "ı").replace('İ', "i").to_lowercase() } else { words.to_lowercase() };
+    let lower = orbiterm_base::i18n::lower(&words);
     let label = tp("settings.wp.who.label", &[("name", &t(&format!("settings.wp.part.{what}.name"))), ("words", &lower), ("action", &t(&format!("settings.wp.part.{what}.{act}")))]);
     let color = if on { c("txt3") } else { c("amber") };
     let picture = match sees {
@@ -259,9 +260,10 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .justify_center()
         .size(u(48.0))
         .rounded_full()
-        .bg(linear_gradient(145.0, linear_color_stop(rgb(0xffd27a), 0.0), linear_color_stop(c("accent"), 0.7)))
+        .relative()
         .shadow(vec![BoxShadow { color: ca("accent", 0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
-        .child(icon(GLOBE, 1.92, c("ink")));
+        .child(glow::radial((0.35, 0.3), Far::Corner, vec![(0.0, rgb(0xffd27a).into()), (0.6, c("accent")), (1.0, rgb(0x8a3d06).into())], 24.0))
+        .child(div().relative().child(icon(GLOBE, 1.92, c("ink"))));
     Some(
         div()
             .id("pv-new")
@@ -277,8 +279,11 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
             .rounded(u(4.0))
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(linear_gradient(110.0, linear_color_stop(c("panel").blend(ca("accent", 0.2)), 0.0), linear_color_stop(c("panel"), 0.7)))
+            .relative()
+            .bg(ca("panel", 0.9))
+            .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false }])
             .font_family(sans())
+            .child(glow::radial((0.0, 0.0), Far::Parts(0.7, 1.4), vec![(0.0, ca("accent", 0.2)), (0.7, ca("accent", 0.0))], 3.0))
             .child(globe)
             .child(words)
             .child(buttons)

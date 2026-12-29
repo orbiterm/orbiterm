@@ -108,8 +108,9 @@ impl NoteEditor {
         .detach();
     }
 
-    /// Files on the clipboard: a picture (a screenshot) or copied files. True when they were taken.
-    pub(crate) fn paste_files(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Files on the clipboard: a picture (a screenshot) or copied files, when no page came with them (`html`: a copied table or
+    /// web page brings a picture of itself). True when they were taken.
+    pub(crate) fn paste_files(&mut self, item: &ClipboardItem, html: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut given = Vec::new();
         for entry in item.entries() {
             match entry {
@@ -126,9 +127,7 @@ impl NoteEditor {
                 ClipboardEntry::String(_) => {}
             }
         }
-        // Text that comes with a picture of itself (a copied table, a web page) is pasted as text.
-        let words = item.text().is_some_and(|s| !s.trim().is_empty());
-        if given.is_empty() || words && given.iter().all(|g| matches!(g, Given::Bytes(..))) {
+        if given.is_empty() || html {
             return false;
         }
         if self.across().is_some() {

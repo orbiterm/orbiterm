@@ -2,27 +2,34 @@
 //! Red whatever the theme. It shakes when it sounds and pulses while it stays.
 
 use crate::model::Moments;
-use crate::screen::{along, glow};
+use crate::ease::{bezier, ease_in_out, track};
+use crate::screen::glow;
+use crate::words::{Look, Pose, Shade, Shelf};
 use crate::{hex, rgb, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_ui::TEXT;
-use orbiterm_ui::shape::{pointer, spaced};
-use orbiterm_ui_messages::data::plain;
+use orbiterm_ui::{TEXT, notice};
+use orbiterm_ui::shape::pointer;
+use orbiterm_ui::tagged::plain;
 
 /// The card and 48 points around it for its light, in em.
 pub const SIZE: (f32, f32) = (476.0 / TEXT, 310.0 / TEXT);
 
 pub struct Alarm {
     moments: Entity<Moments>,
+    /// The big words' pictures.
+    shelf: Shelf,
     _watch: Subscription,
 }
+
+/// `dg-shake`: how far to the side, by the part of its 0.6 s.
+const SHAKE: [(f32, f32); 11] = [(0.0, 0.0), (0.1, -2.0), (0.2, 4.0), (0.3, -7.0), (0.4, 7.0), (0.5, -7.0), (0.6, 7.0), (0.7, -7.0), (0.8, 4.0), (0.9, -2.0), (1.0, 0.0)];
 
 impl Alarm {
     pub fn new(moments: Entity<Moments>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&moments, |_, _, cx| cx.notify());
-        Self { moments, _watch: watch }
+        Self { moments, shelf: Shelf::default(), _watch: watch }
     }
 }
 
@@ -35,17 +42,21 @@ impl Render for Alarm {
         let (count, top) = m.alarm_text();
         let line = if count > 1 { tp("messages.danger.many", &[("count", &count.to_string()), ("top", &top.to_string())]) } else { tp("messages.danger.one", &[("top", &top.to_string())]) };
         let line = plain(&line, &[]);
-        let ms = m.alarm_rang.map_or(f32::MAX, |r| r.elapsed().as_secs_f32() * 1000.0);
-        let calm = cx.reduce_motion();
-        let shake = if calm { 0.0 } else { along(&[(0.0, 0.0), (0.1, -8.0), (0.25, 8.0), (0.4, -6.0), (0.55, 6.0), (0.7, -3.0), (0.85, 3.0), (1.0, 0.0)], ms / 600.0) };
-        // It pulses while it asks for a look: for as long as someone is likely to be at the screen, then it only stands there.
-        let alive = !calm && ms < 30_000.0;
-        let pulse = if alive { 0.5 - 0.5 * (ms / 1000.0 * std::f32::consts::TAU).cos() } else { 0.0 };
-        let sign = if alive && (ms / 250.0) as i64 % 2 == 1 { 0.25 } else { 1.0 };
-        if alive {
-            window.request_animation_frame();
-        }
+        let ms = m.alarm_rang.map_or(600.0, |r| r.elapsed().as_secs_f32() * 1000.0);
+        // Main has no rule for reduced motion here: it is an alarm.
+        let shake = track(&SHAKE, |t| bezier(0.36, 0.07, 0.19, 0.97, t), ms / 600.0);
+        let beat = ((ms - 600.0).max(0.0) / 500.0) % 2.0;
+        let pulse = ease_in_out(if beat > 1.0 { 2.0 - beat } else { beat });
+        let sign = if (ms / 250.0) as i64 % 2 == 1 { 0.2 } else { 1.0 };
+        window.request_animation_frame();
         let red = hex(0xff2e2e);
+        let size = u(40.0).to_pixels(window.rem_size()).as_f32();
+        let mut big = |place, text: String| {
+            let light = Shade::new(size * 0.45, rgb(255, 40, 40).opacity(0.9));
+            let look = || Look { size, weight: FontWeight::EXTRA_BOLD, apart: 0.22, tall: 1.1, shades: vec![light], blur: 0.0, fine: 1.0 };
+            self.shelf.words(("alarm", place), &[(text, hex(0xff4d4d))], look, size, window).view(Pose::default())
+        };
+        let (mark, danger) = (big(0, "\u{26A0}\u{fe0e}".into()), big(1, format!(" {}", t("messages.danger.big"))));
         let edge: Hsla = Rgba { r: 1.0, g: (46.0 + 92.0 * pulse) / 255.0, b: (46.0 + 92.0 * pulse) / 255.0, a: 1.0 }.into();
         let button = |id: &'static str, key: &str, main: bool| {
             let label = t(key);
@@ -61,7 +72,7 @@ impl Render for Alarm {
                 .border_1()
                 .cursor(pointer())
                 .text_size(u(13.0))
-                .map(|d| if main { d.bg(red).border_color(red).text_color(hex(0x1a0000)).font_weight(FontWeight::BOLD).hover(|s| s.bg(hex(0xff5a5a))) } else { d.border_color(rgb(255, 90, 90).opacity(0.45)).text_color(hex(0xf5e0e0)).hover(|s| s.border_color(hex(0xff8a8a))) })
+                .map(|d| if main { d.bg(red).border_color(red).text_color(hex(0x1a0000)).font_weight(FontWeight::BOLD).hover(|s| s.border_color(hex(0xff8a8a))) } else { d.border_color(rgb(255, 90, 90).opacity(0.45)).text_color(hex(0xf5e0e0)).hover(|s| s.border_color(hex(0xff8a8a))) })
                 .aria_label(label.clone())
                 .child(label)
         };
@@ -91,22 +102,12 @@ impl Render for Alarm {
                     .bg(rgb(24, 4, 4).opacity(0.95))
                     .shadow(vec![
                         BoxShadow { spread_radius: px(1.0), ..glow(red.opacity(0.4 + 0.4 * pulse), px(0.0)) },
-                        glow(rgb(255, 30, 30).opacity(0.55 + 0.35 * pulse), px(26.0 + 14.0 * pulse)),
-                        BoxShadow { inset: true, ..glow(rgb(255, 30, 30).opacity(0.2 + 0.15 * pulse), px(30.0 + 10.0 * pulse)) },
+                        notice::light(rgb(255, 30, 30).opacity(0.55 + 0.35 * pulse), 26.0 + 14.0 * pulse),
+                        BoxShadow { inset: true, ..notice::light(rgb(255, 30, 30).opacity(0.2 + 0.15 * pulse), 30.0 + 10.0 * pulse) },
                     ])
                     .text_color(hex(0xf5e0e0))
                     .aria_label(format!("{} {line}", t("messages.danger.big")))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(u(11.0))
-                            .text_size(u(40.0))
-                            .line_height(relative(1.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .text_color(hex(0xff4d4d))
-                            .child(div().opacity(sign).child("\u{26A0}\u{fe0e}"))
-                            .child(spaced(&t("messages.danger.big"), 0.22, u(40.0))),
-                    )
+                    .child(div().flex().child(mark.opacity(sign)).child(danger))
                     .child(div().mt(u(10.0)).text_size(u(14.0)).text_center().text_color(hex(0xffd6d6)).child(line))
                     .child(
                         div()

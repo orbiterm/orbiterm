@@ -1,6 +1,6 @@
 //! The app's settings: one JSON object in `settings.json`, under the same names the Swift app has in its UserDefaults.
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -10,7 +10,14 @@ struct Store {
     /// The file is there and can't be read now: nothing is written over it.
     unreadable: bool,
     values: Map<String, Value>,
+    /// Something was set since the file was last written.
+    unsaved: bool,
+    /// The thread that writes it is there.
+    writer: bool,
 }
+
+static CHANGED: Condvar = Condvar::new();
+static WRITING: Mutex<()> = Mutex::new(());
 
 fn store() -> &'static Mutex<Store> {
     static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
@@ -34,7 +41,7 @@ fn store() -> &'static Mutex<Store> {
                 Map::new()
             }
         };
-        Mutex::new(Store { path, unreadable, values })
+        Mutex::new(Store { path, unreadable, values, unsaved: false, writer: false })
     })
 }
 
@@ -63,7 +70,7 @@ pub fn set(key: &str, value: impl Into<Value>) {
         return;
     }
     s.values.insert(key.to_owned(), value);
-    save(&s);
+    save(&mut s);
     drop(s);
     told(key);
 }
@@ -81,7 +88,7 @@ pub fn set_all(values: impl IntoIterator<Item = (String, Value)>) {
     if new.is_empty() {
         return;
     }
-    save(&s);
+    save(&mut s);
     drop(s);
     new.iter().for_each(|key| told(key));
 }
@@ -89,18 +96,39 @@ pub fn set_all(values: impl IntoIterator<Item = (String, Value)>) {
 pub fn remove(key: &str) {
     let mut s = store().lock();
     if s.values.shift_remove(key).is_some() {
-        save(&s);
+        save(&mut s);
         drop(s);
         told(key);
     }
 }
 
-fn save(s: &Store) {
-    if s.unreadable {
-        return;
+/// The file is written on a thread of its own: settings are set on the window's thread, and a write that is safe on the disk takes
+/// it some milliseconds. Without that thread the next change tries again, and `flush` writes them at the latest.
+fn save(s: &mut Store) {
+    s.unsaved = true;
+    if !s.writer {
+        let wait = || {
+            let mut s = store().lock();
+            while !s.unsaved {
+                CHANGED.wait(&mut s);
+            }
+        };
+        s.writer = std::thread::Builder::new().name("settings".into()).spawn(move || loop { wait(); flush() }).is_ok();
     }
-    let bytes = serde_json::to_vec_pretty(&s.values).unwrap_or_default();
-    if let Err(e) = crate::paths::write_private(&s.path, &bytes) {
+    CHANGED.notify_one();
+}
+
+/// What was set so far is on the disk when this returns: called before the app goes.
+pub fn flush() {
+    let _one = WRITING.lock();
+    let (path, bytes) = {
+        let mut s = store().lock();
+        if !std::mem::take(&mut s.unsaved) || s.unreadable {
+            return;
+        }
+        (s.path.clone(), serde_json::to_vec_pretty(&s.values).unwrap_or_default())
+    };
+    if let Err(e) = crate::paths::write_private(&path, &bytes) {
         tracing::warn!("cannot save settings: {e}");
     }
 }

@@ -592,7 +592,7 @@ impl BlueBox {
     pub fn new(r: &RunawayIn, now: f64, rng: &mut Rng) -> BlueBox {
         let from = spherical(BOX_R * 3.2, 0.9 + rng.next() * 0.6, rng.next() * TAU);
         BlueBox {
-            k: format!("{}:{}", r.pid, r.started),
+            k: r.key(),
             r: r.clone(),
             theta: rng.next() * TAU,
             tilt: 0.35 + rng.next() * 0.3,

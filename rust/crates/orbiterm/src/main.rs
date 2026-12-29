@@ -20,7 +20,10 @@ fn main() {
     }
     #[cfg(windows)]
     orbiterm_term::host::warm_up(&orbiterm_model::session::prefix());
+    // For trying things without a window, a Dock icon or the focus (`ORBITERM_HIDDEN`).
+    let hidden = std::env::var_os("ORBITERM_HIDDEN").is_some();
     let app = gpui_platform::application();
+    let app = if hidden { app.with_activation_policy(ActivationPolicy::Prohibited) } else { app };
     // The Dock's icon, with the window closed or behind.
     app.on_reopen(window::show_main);
     app.run(|cx| {
@@ -59,5 +62,7 @@ fn start(cx: &mut App) {
             cx.quit();
         }
     }
-    cx.activate(true);
+    if std::env::var_os("ORBITERM_HIDDEN").is_none() {
+        cx.activate(true);
+    }
 }

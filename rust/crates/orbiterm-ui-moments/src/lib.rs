@@ -13,8 +13,10 @@
 pub mod alarm;
 pub mod attack;
 pub mod blaze;
+mod confetti;
 pub mod corner;
 pub mod demo;
+mod fanfare;
 mod fire;
 pub mod levelup;
 pub mod model;
@@ -24,20 +26,22 @@ pub mod screen;
 pub mod show;
 #[cfg(not(windows))]
 pub mod show3d;
+mod sparks;
 pub mod strike;
 mod strips;
+pub mod words;
 pub mod world;
 
 pub use alarm::Alarm;
 pub use corner::Corner;
 pub use model::{Card, Moments, init};
 pub use screen::Screen;
-pub use strike::{Strike, locking, strike, watching};
+pub use strike::{Strike, firelight, locking, strike, watching};
 pub use world::{Friend, Person, World};
 
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::c;
+use orbiterm_ui::ease;
 use parking_lot::RwLock;
 use std::sync::{Arc, LazyLock};
 
@@ -87,6 +91,22 @@ pub enum What {
     Env { id: String, open: bool },
 }
 
+/// What the reveal shows of a badge at one moment.
+#[derive(Clone, Copy)]
+pub struct Showing {
+    /// Its side at rest, and a hundredth of the screen's height, which its lights are measured in.
+    pub side: Pixels,
+    pub vh: Pixels,
+    pub pose: words::Pose,
+    /// Until the burst: only its black shape with its colour around the edge.
+    pub dark: bool,
+    /// The slam's white heat: how many times as bright it is (1 at rest), and how much of its wide glow is left (0..1).
+    pub bright: f32,
+    pub flare: f32,
+    /// How far a gleam has crossed it (0..1), when one does.
+    pub gleam: Option<f32>,
+}
+
 /// How a badge is told and drawn: the profile's badge art, which this crate doesn't own. The defaults are harmless.
 pub trait Badges: Send + Sync {
     fn name(&self, id: &str) -> String {
@@ -103,41 +123,20 @@ pub trait Badges: Send + Sync {
     fn glow(&self, _id: &str, _tier: i64) -> ((u8, u8, u8), (u8, u8, u8)) {
         ((201, 138, 85), (242, 192, 141))
     }
-    /// A badge the app has no picture for yet is asked for once (the catalog refreshes), and the reveal waits for it.
     fn known(&self, _id: &str) -> bool {
         true
     }
-    /// Its picture, this many pixels square.
-    fn art(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
-        let (main, soft) = self.glow(id, tier);
-        let letter = id.chars().next().map_or('?', |ch| ch.to_ascii_uppercase()).to_string();
-        div()
-            .size(size)
-            .rounded_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .border_4()
-            .border_color(crate::rgb(soft.0, soft.1, soft.2))
-            .bg(crate::rgb(main.0, main.1, main.2))
-            .text_color(c("ink"))
-            .text_size(size * 0.45)
-            .font_weight(FontWeight::BOLD)
-            .child(letter)
-            .into_any_element()
+    /// Badges (id, tier) came whose names or pictures the app doesn't have yet: asks for them, and the reveal waits until this is
+    /// done. None: they are all here.
+    fn ask(&self, _came: &[(String, i64)], _cx: &mut App) -> Option<Task<()>> {
+        None
     }
-    /// The same, as the reveal's burst shows it: its picture asked at `size`, drawn `shown` wide, `bright` times as bright (the
-    /// slam's white heat) and with a gleam a fraction `gleam` of the way across it, when it has one.
-    fn art_fx(&self, id: &str, tier: i64, _size: Pixels, shown: Pixels, _bright: f32, _gleam: Option<f32>) -> AnyElement {
-        self.art(id, tier, shown)
+    /// Its picture in the reveal, on a square of its side.
+    fn show(&self, _id: &str, _tier: i64, now: Showing) -> AnyElement {
+        div().size(now.side).into_any_element()
     }
     /// The takeover is over: let go of what the pictures of a reveal made.
     fn rest(&self) {}
-    /// Only its dark shape with its colour around the edge: what stands there until a reveal's burst.
-    fn shadow(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
-        let ((r, g, b), _) = self.glow(id, tier);
-        div().size(size).p(size * 0.09).child(div().size_full().rounded_full().bg(black()).shadow(vec![screen::glow(rgb(r, g, b).opacity(0.85), size * 0.09)])).into_any_element()
-    }
 }
 
 struct Plain;
@@ -157,25 +156,6 @@ pub(crate) fn badges() -> Arc<dyn Badges> {
 /// The font of the cards: the system's, as messages.css has it.
 pub fn sans() -> SharedString {
     if cfg!(target_os = "macos") { ".SystemUIFont".into() } else { "Segoe UI".into() }
-}
-
-static SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// No sounds at all from here (the pictures of the moments are drawn without any).
-pub fn set_silent(on: bool) {
-    SILENT.store(on, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn sample(name: &str, volume: f32, from: f32) {
-    if !SILENT.load(std::sync::atomic::Ordering::Relaxed) {
-        orbiterm_ui::sound::sample(name, volume, from);
-    }
-}
-
-pub(crate) fn play(name: &str) {
-    if !SILENT.load(std::sync::atomic::Ordering::Relaxed) {
-        orbiterm_ui::sound::play(name);
-    }
 }
 
 pub(crate) fn now_ms() -> i64 {

@@ -20,14 +20,11 @@ pub struct Gpu {
     pub id: u64,
     /// Wakes the thread that waits for the GPU so that `on_submitted_work_done` callbacks run.
     kick: mpsc::Sender<bool>,
-    jobs: Arc<Jobs>,
+    compiled: Arc<Wake>,
 }
 
-/// Shader and pipeline compilations running on other threads (on DX12 a compile blocks for seconds).
-struct Jobs {
-    pending: std::sync::atomic::AtomicUsize,
-    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-}
+/// Told when a shader or a pipeline was compiled on another thread (on DX12 a compile blocks for seconds).
+type Wake = Mutex<Option<Arc<dyn Fn() + Send + Sync>>>;
 
 /// Debug builds only: `ORBITERM_GPU_SLOW_COMPILE_MS` makes every background job wait that long first, to see that
 /// nothing on the UI thread depends on them.
@@ -39,17 +36,25 @@ fn debug_delay() {
     }
 }
 
-/// Run `f` on another thread and wait for it without blocking this one (for making a `Renderer`, an environment, ...).
+/// Run `f` on another thread and wait for it without blocking this one (for making a `Renderer`, an environment, ...). Only when
+/// the system has no thread left is it done here.
 pub async fn background<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
     let (tx, rx) = async_channel::bounded(1);
+    let work = Arc::new(Mutex::new(Some(f)));
+    let there = work.clone();
     let spawned = std::thread::Builder::new().name("orbiterm-gpu-work".into()).spawn(move || {
         debug_delay();
-        let _ = tx.send_blocking(f());
+        let f = there.lock().take();
+        if let Some(f) = f {
+            let _ = tx.send_blocking(f());
+        }
     });
-    if spawned.is_err() {
-        panic!("cannot start a thread");
+    if spawned.is_err()
+        && let Some(f) = work.lock().take()
+    {
+        return f();
     }
-    rx.recv().await.expect("background work ended without a result")
+    rx.recv().await.expect("the work over there panicked")
 }
 
 static SHARED: Mutex<Weak<Gpu>> = Mutex::new(Weak::new());
@@ -74,34 +79,25 @@ impl Gpu {
         background(Gpu::get).await
     }
 
-    /// How many shaders/pipelines are being compiled on other threads.
-    pub fn pending_compiles(&self) -> usize {
-        self.jobs.pending.load(Ordering::Relaxed)
-    }
-
     /// `f` runs (on a compile thread) each time one compilation ended: ask for a redraw from it. There is one `f`: a second
     /// takes the first one's place.
     pub fn on_compiled(&self, f: impl Fn() + Send + Sync + 'static) {
-        *self.jobs.wake.lock() = Some(Arc::new(f));
+        *self.compiled.lock() = Some(Arc::new(f));
     }
 
     /// Run `work` on its own thread, then `done` with its result there.
     pub(crate) fn compile<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + Send + 'static) {
-        let jobs = self.jobs.clone();
-        jobs.pending.fetch_add(1, Ordering::Relaxed);
-        let j2 = jobs.clone();
+        let compiled = self.compiled.clone();
         let spawned = std::thread::Builder::new().name("orbiterm-gpu-compile".into()).spawn(move || {
             debug_delay();
             let v = work();
             done(v);
-            j2.pending.fetch_sub(1, Ordering::Relaxed);
-            let wake = j2.wake.lock().clone();
+            let wake = compiled.lock().clone();
             if let Some(w) = wake {
                 w();
             }
         });
         if spawned.is_err() {
-            jobs.pending.fetch_sub(1, Ordering::Relaxed);
             tracing::error!("orbiterm-gpu: cannot start a compile thread");
         }
     }
@@ -193,7 +189,7 @@ impl Gpu {
             shares: same && !software,
             lost,
             kick,
-            jobs: Arc::new(Jobs { pending: Default::default(), wake: Mutex::new(None) }),
+            compiled: Default::default(),
             id: NEXT.fetch_add(1, Ordering::Relaxed),
         })
     }

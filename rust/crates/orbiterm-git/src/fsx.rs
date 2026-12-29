@@ -104,16 +104,6 @@ pub fn home() -> String {
     standard(&paths::home().to_string_lossy())
 }
 
-/// "~/x" for a path under home (on Windows whatever its separators and case); the text unchanged otherwise.
-pub fn tildify(p: &str) -> String {
-    let h = home();
-    let fold = |s: &str| if cfg!(windows) { slashes(s).to_lowercase() } else { s.to_string() };
-    match (p.get(..h.len()), p.get(h.len()..)) {
-        (Some(at), Some(rest)) if !h.is_empty() && fold(at) == fold(&h) && (rest.is_empty() || rest.starts_with(['/', '\\'])) => format!("~{rest}"),
-        _ => p.to_string(),
-    }
-}
-
 /// "~" and "~/x" written out.
 pub fn expand(p: &str) -> String {
     if p == "~" {

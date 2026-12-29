@@ -9,11 +9,14 @@ use orbiterm_usage::codex_hooks;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::chat_paths::codex_home;
 use crate::claude::file_stat;
 use crate::model::{OtherAI, Pending, id_key};
 use crate::state::State;
-use crate::support::{clip, clips, command_files, home_str, int, is_abs, parse_iso, standardize};
+use crate::shellfiles::command_files;
+use crate::support::{clip, home_str, is_abs, standardize};
+use orbiterm_base::text::{clip as clips, fnv};
+use orbiterm_usage::support::int;
+use orbiterm_usage::support::parse_iso;
 
 #[derive(Default)]
 pub struct CodexState {
@@ -25,7 +28,7 @@ pub struct CodexState {
 }
 
 pub(crate) fn codex_sessions_root() -> String {
-    format!("{}/sessions", codex_home().to_string_lossy())
+    format!("{}/sessions", orbiterm_base::paths::codex().to_string_lossy())
 }
 
 /// A path as Codex keeps it on Windows (its database and its logs' session_meta), without the `\\?\` it puts before a
@@ -182,15 +185,6 @@ fn codex_changes(p: &Value, base: &str) -> (Vec<String>, Vec<String>) {
     (files, shell)
 }
 
-/// A text's name in a record's key: the same on every run.
-fn text_key(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
-    }
-    h
-}
-
 /// The newest unclaimed Codex log of the last week begun in `cwd` and written since `since` (seconds). A log belongs to
 /// one live process: without `excluding`, two Codex chats in the same folder both followed whichever wrote last.
 fn codex_log(cwd: &str, since: f64, excluding: &HashSet<String>, saved: &[String]) -> Option<String> {
@@ -296,7 +290,7 @@ impl State {
                         o.prompt = clips(text, 200);
                         self.other_text(o, &format!("{turn}:in"), "prompt", text, ts);
                     }
-                    Some("AgentMessage") => self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts),
+                    Some("AgentMessage") => self.other_text(o, &format!("{turn}:say:{}", fnv(text)), "say", text, ts),
                     _ => {}
                 }
             }
@@ -308,7 +302,7 @@ impl State {
             }
             ("event_msg", Some("agent_message")) => {
                 if let Some(text) = p.get("message").and_then(Value::as_str) {
-                    self.other_text(o, &format!("{turn}:say:{}", text_key(text)), "say", text, ts);
+                    self.other_text(o, &format!("{turn}:say:{}", fnv(text)), "say", text, ts);
                 }
             }
             ("event_msg", Some("token_count")) => {

@@ -151,16 +151,8 @@ pub fn leave_reasons(c: &Client) -> ApiResult<Value> {
 
 // ----- sanctions -----
 
-/// `GET v1/me/sanctions`: the user's bans and warnings in force; the app asks every 15 minutes.
-pub const SANCTIONS_EVERY: Duration = Duration::from_secs(900);
-
 pub fn sanctions(c: &Client) -> ApiResult<Vec<Value>> {
     list(c, "v1/me/sanctions", "sanctions")
-}
-
-/// Your appeals, the newest first.
-pub fn appeals(c: &Client) -> ApiResult<Vec<Value>> {
-    list(c, "v1/appeals", "appeals")
 }
 
 fn list(c: &Client, path: &str, name: &str) -> ApiResult<Vec<Value>> {
@@ -174,7 +166,7 @@ fn list(c: &Client, path: &str, name: &str) -> ApiResult<Vec<Value>> {
 pub const APPEAL_MAX: usize = 2000;
 
 pub fn appeal(c: &Client, sanction_id: &str, text: &str) -> ApiResult<Value> {
-    c.post("v1/appeals", &json!({ "sanction_id": sanction_id, "text": crate::messages::cut(text.trim(), APPEAL_MAX) }))
+    c.post("v1/appeals", &json!({ "sanction_id": sanction_id, "text": orbiterm_base::text::cut_utf16(text.trim(), APPEAL_MAX) }))
 }
 
 // ----- the settings that follow the account -----

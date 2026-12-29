@@ -4,6 +4,7 @@ mod body;
 mod closed;
 mod ending;
 mod escape;
+mod ghost;
 mod moving;
 mod over;
 mod saved;
@@ -11,7 +12,8 @@ mod strip;
 mod tree;
 
 pub use closed::{Contents, Folded};
-pub use ending::copied_text;
+pub use ending::{Along, Card, end_ai};
+pub use ghost::dragged;
 pub use moving::{Cargo, Landing, PaneDrag};
 pub use tree::Side;
 
@@ -40,6 +42,7 @@ use gpui::*;
 use closed::Shut;
 use escape::{ai_in_front, send_esc};
 use moving::TabDrag;
+use strip::chat_name;
 use tree::{DividerDrag, Node};
 
 actions!(
@@ -66,8 +69,12 @@ pub struct Pane {
     pub view: Entity<TerminalView>,
     /// The AI in it, from the engine's news.
     pub brief: Option<SessionBrief>,
+    /// Closed with ⌘W: the number of the window it was closed out of, which takes it along when it is ended.
+    out_of: Option<u64>,
     /// A name typed by hand; it stays over the chat's own.
     pub named: Option<String>,
+    /// What it is called without a chat in it: the chat it was opened with or, on the Mac, the last one in it.
+    called: Option<String>,
     opened: Instant,
     /// The env files of its folder, over it.
     env: Option<(Entity<EnvEditor>, Subscription)>,
@@ -119,6 +126,8 @@ pub struct Workspace {
     pub active: usize,
     /// The terminal the window was opened for: on the Mac it stays when it ended.
     own: Option<EntityId>,
+    /// What the terminals closed out of this window know it by. It goes where the window's own terminal goes.
+    number: u64,
     /// Closed with ⌘W and still running, the latest last.
     pub parked: Vec<Pane>,
     /// Where they and the closed windows were, the latest last, by when they were closed (0: by an earlier run).
@@ -174,6 +183,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             own: None,
+            number: closed::next_number(),
             parked: Vec::new(),
             shut: Vec::new(),
             focus: cx.focus_handle(),
@@ -207,6 +217,11 @@ impl Workspace {
         self.panes.iter().find(|p| p.view.entity_id() == id)
     }
 
+    /// The same, closed ones too.
+    fn any_pane(&self, id: EntityId) -> Option<&Pane> {
+        self.panes.iter().chain(&self.parked).find(|p| p.view.entity_id() == id)
+    }
+
     fn pane_mut(&mut self, id: EntityId) -> Option<&mut Pane> {
         self.panes.iter_mut().chain(&mut self.parked).find(|p| p.view.entity_id() == id)
     }
@@ -237,7 +252,7 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(session, history, cx));
         let events = cx.subscribe_in(&view, window, Self::on_terminal);
         let id = view.entity_id();
-        self.panes.push(Pane { view, brief: None, named: None, opened: Instant::now(), env: None, deleted: None, was_ai: false, said_end: false, ending: false, _events: events });
+        self.panes.push(Pane { view, brief: None, out_of: None, named: None, called: None, opened: Instant::now(), env: None, deleted: None, was_ai: false, said_end: false, ending: false, _events: events });
         id
     }
 
@@ -334,14 +349,10 @@ impl Workspace {
     /// Takes a terminal off the screen and ends what runs in it. The last one of a window goes with it.
     pub fn close(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.dashboard
-            && let [pane] = &mut self.panes[..]
+            && let [pane] = &self.panes[..]
             && pane.view.entity_id() == id
         {
-            (pane.ending, pane.env) = (true, None);
-            pane.view.read(cx).session().end();
-            outside::copy_gone(id, true, cx);
-            cx.emit(WorkspaceEvent::Changed);
-            return desk::close_window(window, cx);
+            return self.end_window(window, cx);
         }
         let pane = match self.parked.iter().position(|p| p.view.entity_id() == id) {
             Some(at) => {
@@ -352,7 +363,7 @@ impl Workspace {
         };
         outside::copy_gone(id, true, cx);
         if let Some(pane) = pane {
-            pane.view.read(cx).session().end();
+            self.end_pane(&pane, cx);
         }
     }
 
@@ -463,7 +474,7 @@ impl Workspace {
     /// What had the keys is gone from the window (a menu, a field): they go to the front, or no shortcut works until a click.
     pub fn catch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Nothing has them on purpose after `window.blur`. Under a sheet or a question they would reach the AI behind it.
-        if !window.focus_was_yielded() && !ui::layer::has_sheet(window, cx) && ui::ask::layer(window, cx).is_none() {
+        if !window.focus_was_yielded() && !ui::layer::has_sheet(window, cx) && !ui::ask::is_open(window, cx) {
             self.focus_front(window, cx);
         }
     }
@@ -502,12 +513,25 @@ impl Workspace {
         true
     }
 
+    /// The name a terminal has until a chat in it has one.
+    pub fn call(&mut self, id: EntityId, name: String, cx: &mut Context<Self>) {
+        if let Some(p) = self.pane_mut(id) {
+            p.called = Some(name);
+            cx.emit(WorkspaceEvent::Changed);
+            cx.notify();
+        }
+    }
+
     pub fn set_brief(&mut self, id: EntityId, brief: Option<SessionBrief>, cx: &mut Context<Self>) {
+        let own = self.own == Some(id);
         if let Some(p) = self.pane_mut(id)
             && p.brief != brief
         {
             p.brief = brief;
             p.was_ai |= p.brief.is_some();
+            if let Some(b) = p.brief.as_ref().filter(|_| own && cfg!(target_os = "macos")) {
+                p.called = Some(chat_name(b));
+            }
             let agy = p.brief.as_ref().is_some_and(|b| worktrees::ai_name(b) == "Antigravity");
             p.view.update(cx, |v, _| v.agy = agy);
             cx.notify();
@@ -630,12 +654,12 @@ impl Render for Workspace {
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DividerDrag>, _, cx| this.drag_divider(ev, cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<TabDrag>, window, cx| {
-                let id = ev.drag(cx).0;
-                this.carry(id, true, ev.event.position, window, cx);
+                let (id, name) = (ev.drag(cx).0, ev.drag(cx).1.clone());
+                this.carry(id, true, name, ev.event.position, window, cx);
             }))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PaneDrag>, window, cx| {
-                let id = ev.drag(cx).0;
-                this.carry(id, false, ev.event.position, window, cx);
+                let (id, name) = (ev.drag(cx).0, ev.drag(cx).1.clone());
+                this.carry(id, false, name, ev.event.position, window, cx);
             }))
             .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| this.let_go(ev.position, window, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, ev: &MouseUpEvent, window, cx| this.let_go(ev.position, window, cx)))

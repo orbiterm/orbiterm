@@ -58,6 +58,11 @@ impl InboxPage {
         let mut subs = vec![cx.subscribe(&model, |this, _, ev: &ModelEvent, cx| match ev {
             ModelEvent::Changed => this.rebuild(cx),
             ModelEvent::Arrived(ids) => {
+                // A screen reader hears the first one's title, as the live line of main's page says it.
+                if let Some(it) = ids.first().and_then(|id| find(&this.items, id)).cloned() {
+                    let title = this.with_model(cx, |m, cx| items::title_of(m, &it, cx));
+                    orbiterm_ui::announce::announce(tp("inbox.live", &[("title", &title)]), orbiterm_ui::announce::Weight::Soon, cx);
+                }
                 if this.list.logical_scroll_top().item_ix > 0 {
                     this.waiting += ids.len();
                 } else {
@@ -181,11 +186,6 @@ impl InboxPage {
         self.select(id, cx);
     }
 
-    /// Shows one of the lists (All, News, Badges, Friends).
-    pub fn show_filter(&mut self, f: Filter, cx: &mut Context<Self>) {
-        self.set_filter(f, cx);
-    }
-
     pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.sel = Some(id.to_owned());
         self.detail.set_offset(point(px(0.0), px(0.0)));
@@ -257,7 +257,7 @@ impl InboxPage {
         let filters = self.filters(cx);
         let lit = items::unread_by(&self.items);
         div().flex().flex_none().p(em(0.75)).child(
-            div().flex().flex_1().p(em(0.19)).rounded_full().bg(ca("glass-top", 0.55)).border_1().border_color(ca("accent", 0.14)).children(filters.into_iter().enumerate().map(|(i, f)| {
+            div().id("nf-seg").flex().flex_1().role(Role::RadioGroup).aria_label(t("inbox.show")).p(em(0.19)).rounded_full().bg(ca("glass-top", 0.55)).border_1().border_color(ca("accent", 0.14)).children(filters.into_iter().enumerate().map(|(i, f)| {
                 let on = f == self.filter;
                 let dot = f != Filter::All && lit.contains_key(f.key());
                 let label = t(&format!("inbox.filter.{}", f.key()));
@@ -302,7 +302,7 @@ impl InboxPage {
                 let v = items::short_version(it.rel.as_ref().map_or("", |r| r.version.as_str()));
                 tile(2.5, 0.75, rgb(0xffe08a).into(), rgb(0xb83c00).into()).text_color(dark).text_size(em(0.8125)).font_weight(FontWeight::EXTRA_BOLD).child(v).into_any_element()
             }
-            Kind::Dev => dev_avatar(2.5, 1.5, cx).into_any_element(),
+            Kind::Dev => dev_avatar(2.5, 1.5).into_any_element(),
             Kind::Comment => {
                 let w = items::comment_who(m, &it.v);
                 div().relative().size(em(2.5)).child(av_tile(&w, 2.5, cx)).child(sub(icon(icons::FEEDBACK, 0.8, c("accent")))).into_any_element()
@@ -418,9 +418,9 @@ impl InboxPage {
                 .items_baseline()
                 .justify_between()
                 .pt(em(if ix == 0 { 0.25 } else { 1.125 }))
-                .pr(em(0.75))
+                .pr(em(1.25))
                 .pb(em(0.5))
-                .pl(em(1.0))
+                .pl(em(1.875))
                 .text_color(c("accent-soft"))
                 .text_size(em(0.6875))
                 .font_weight(FontWeight::BOLD)
@@ -495,6 +495,9 @@ impl InboxPage {
             }
             Entry::Plain(text) => div().mt(em(3.5)).mx(em(1.0)).text_center().text_color(c("txt3")).text_size(em(0.8125)).child(text).into_any_element(),
             Entry::Skeleton => div()
+                .id("nf-skel")
+                .role(Role::Status)
+                .aria_label(t("inbox.loading"))
                 .children((0..3).map(|_| {
                     div().flex().gap(em(0.625)).p(em(0.75)).child(div().size(em(2.5)).ml(em(1.0)).rounded(em(0.75)).bg(ca("accent", 0.12))).child(
                         div().flex_1().child(div().h(em(0.9)).w(relative(0.55)).rounded(em(0.375)).bg(ca("accent", 0.12))).child(div().mt(em(0.5)).h(em(0.75)).w(relative(0.85)).rounded(em(0.375)).bg(ca("accent", 0.12))),
@@ -546,23 +549,25 @@ impl InboxPage {
 }
 
 fn chip(text: &str, star: bool) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(em(0.25))
-        .mt(em(0.44))
-        .self_start()
-        .px(em(0.5))
-        .py(em(0.125))
-        .rounded_full()
-        .bg(ca("amber", 0.12))
-        .border_1()
-        .border_color(ca("amber", 0.38))
-        .text_color(c("amber"))
-        .text_size(em(0.6875))
-        .font_weight(FontWeight::BOLD)
-        .when(star, |d| d.child(icon(icons::STAR_FILL, 0.7, c("amber"))))
-        .child(text.to_owned())
+    // The outer row lets the pill be as wide as its words, not the column.
+    div().flex().mt(em(0.44)).child(
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(em(0.25))
+            .px(em(0.5))
+            .py(em(0.125))
+            .rounded_full()
+            .bg(ca("amber", 0.12))
+            .border_1()
+            .border_color(ca("amber", 0.38))
+            .text_color(c("amber"))
+            .text_size(em(0.6875))
+            .font_weight(FontWeight::BOLD)
+            .when(star, |d| d.child(icon(icons::STAR_FILL, 0.7, c("amber"))))
+            .child(text.to_owned()),
+    )
 }
 
 impl Focusable for InboxPage {
@@ -626,7 +631,7 @@ impl Render for InboxPage {
                             .when(!narrow, |d| d.w(em(27.0)).min_w(em(20.0)).border_r_1().border_color(ca("accent", 0.14)))
                             .when(narrow, |d| d.flex_1())
                             .child(self.bar(cx))
-                            .child(div().relative().flex_1().min_h_0().px(em(0.5)).child(list.size_full()))
+                            .child(div().relative().flex_1().min_h_0().child(list.size_full()))
                             .children(pill),
                     )
                 })

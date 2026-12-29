@@ -7,7 +7,7 @@
 use crate::accounts::{ClaudeAccount, ClaudeAccounts, DEFAULT_ID};
 use crate::input::SessionBrief;
 use chrono::{DateTime, Datelike, Local, TimeZone};
-use orbiterm_base::{i18n, now_ms, prefs, t, tp};
+use orbiterm_base::{dates, now_ms, prefs, t, tp};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -209,10 +209,7 @@ pub fn clock_text_from(d: DateTime<Local>, now: f64, full: bool) -> String {
     if (d.timestamp_millis() as f64 - now) / 1000.0 < 20.0 * 3600.0 {
         return d.format("%H:%M").to_string();
     }
-    let days_en = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    let days_tr = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
-    let i = d.weekday().num_days_from_monday() as usize;
-    let day = if i18n::lang() == "tr" { days_tr[i] } else { days_en[i] };
+    let day = dates::weekday(d.weekday().num_days_from_monday() as usize);
     if full { format!("{day} {}", d.format("%H:%M")) } else { day.to_owned() }
 }
 
@@ -406,14 +403,6 @@ pub fn run_pending(pending: &HashMap<String, String>, panes: &[PaneBrief], accou
         }
     }
     (run, drop)
-}
-
-/// The account of a Claude session as a mark (None when there is only one account or the session is not Claude's).
-pub fn mark_of(b: &SessionBrief) -> Option<AcctMark> {
-    if !ClaudeAccounts::multiple() || b.id.starts_with("ai:") {
-        return None;
-    }
-    ClaudeAccounts::account(Some(if b.account.is_empty() { DEFAULT_ID } else { &b.account })).map(|a| AcctMark::new(&a))
 }
 
 /// The account of a pane: the brief's while it is live and not mid-switch (it may still be the leaving Claude's), else the

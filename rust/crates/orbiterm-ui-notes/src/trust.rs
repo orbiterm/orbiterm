@@ -136,6 +136,7 @@ impl NotePanel {
             .gap(pt(5.0))
             .mx(pt(4.0))
             .whitespace_nowrap()
+            .font_family(shape::sans())
             .text_size(pt(11.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color)
@@ -163,7 +164,9 @@ impl NotePanel {
         let url = self
             .shared()
             .and_then(|s| s.get("members")?.as_array()?.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(&p.id))?.get("avatar")?.as_str().map(str::to_owned));
-        face(&p.name, p.color, url.as_deref(), side, cx).ml(pt(-3.0)).border(px(1.5)).border_color(c("panel"))
+        // The ring is css's box-shadow: outside the circle, taking no room.
+        let (ring, r) = if self.window_note { ("glass-top", 2.0) } else { ("panel", 1.5) };
+        div().flex_none().p(pt(r)).mt(pt(-r)).mb(pt(-r)).mr(pt(-r)).ml(pt(-3.0 - r)).rounded_full().bg(c(ring)).child(face(&p.name, p.color, url.as_deref(), side, cx))
     }
 
     fn capsule(&self, chip: Option<&Chip>, cx: &mut Context<Self>) -> AnyElement {
@@ -246,6 +249,7 @@ impl NotePanel {
             .border_color(ca("accent", 0.3))
             .rounded_full()
             .when(!dim, |d| d.bg(ca("accent", 0.08)))
+            .font_family(shape::sans())
             .text_size(pt(size))
             .line_height(pt(size + 3.0))
             .font_weight(FontWeight::SEMIBOLD)
@@ -549,6 +553,7 @@ pub(crate) fn face(name: &str, color: Hsla, url: Option<&str>, side: f32, cx: &m
         .overflow_hidden()
         .bg(color)
         .text_color(rgb(0x1a1209))
+        .font_family(shape::sans())
         .text_size(pt(side * 0.55))
         .line_height(pt(side * 0.6))
         .font_weight(FontWeight::BOLD)

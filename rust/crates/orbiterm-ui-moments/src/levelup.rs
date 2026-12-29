@@ -12,10 +12,12 @@ use serde_json::Value;
 use std::time::{Duration, Instant};
 
 /// Keys do nothing this long when a level-up takes the screen, longer at a new rank.
-const LOCK_LEVEL_MS: u64 = 2500;
-const LOCK_RANK_MS: u64 = 3500;
+pub fn lock_ms(rank_up: bool) -> u64 {
+    if rank_up { 3500 } else { 2500 }
+}
+
 /// How long keys wait at a badge's reveal (and after a key brought its burst forward) before they count again.
-const KEY_GUARD: u64 = 250;
+pub const KEY_GUARD: u64 = 250;
 /// The title decrypts from here on, and lands here: the sound, and from then on the reading time.
 pub const DECRYPT_MS: u64 = 380;
 pub const LAND_MS: u64 = 940;
@@ -208,7 +210,7 @@ impl Moments {
         } else {
             self.enqueue_front(card);
         }
-        crate::play("fire");
+        orbiterm_ui::sound::play("fire");
         cx.notify();
         self.later(FIRE_MS, cx, |m, cx| {
             m.progress.flames = None;
@@ -253,13 +255,12 @@ impl Moments {
 
     /// The takeover of a level: it stays for the time its words take to read (3 s and 60 ms a letter, at most 10 s).
     pub(crate) fn begin_level(&mut self, from: i64, to: i64, rank_up: bool, cx: &mut Context<Self>) {
-        let lines = crate::screen::level_lines(from, to, rank_up, &self.world.me.handle);
+        let lines = crate::fanfare::level_lines(from, to, rank_up, &self.world.me.handle);
         let read_ms = (3000 + 60 * lines.chars() as u64).min(10_000);
-        let lock_ms = if rank_up { LOCK_RANK_MS } else { LOCK_LEVEL_MS };
-        self.begin(Kind::Level { from, to, rank_up, read_ms }, lock_ms, cx);
-        crate::play("glitch");
-        self.in_takeover(LAND_MS, cx, move |_, _| crate::play(if rank_up { "rankup" } else { "levelup" }));
-        self.in_takeover(lock_ms, cx, |m, cx| m.set_free(cx));
+        self.begin(Kind::Level { from, to, rank_up, read_ms }, lock_ms(rank_up), cx);
+        orbiterm_ui::sound::play("glitch");
+        self.in_takeover(LAND_MS, cx, move |_, _| orbiterm_ui::sound::play(if rank_up { "rankup" } else { "levelup" }));
+        self.in_takeover(lock_ms(rank_up), cx, |m, cx| m.set_free(cx));
         self.in_takeover(LAND_MS + read_ms, cx, |m, cx| m.go_out(cx));
     }
 
@@ -328,7 +329,14 @@ impl Moments {
         for b in new {
             merge(&mut w.list, b);
         }
-        self.play(cx);
+        // Names and pictures it doesn't have yet first, so that the reveal shows the badge itself.
+        let came: Vec<(String, i64)> = w.list.iter().map(|b| (b.id.clone(), b.tier)).collect();
+        let Some(here) = crate::badges().ask(&came, cx) else { return self.play(cx) };
+        cx.spawn(async move |this, cx| {
+            here.await;
+            let _ = this.update(cx, |m, cx| m.play(cx));
+        })
+        .detach();
     }
 
     /// A badge's reveal again (the inbox's "Replay animation"): now, even on do not disturb; nothing is awarded. Not over another
@@ -374,7 +382,7 @@ impl Moments {
         // Each sound starts so that its own moment falls on the burst.
         for (name, volume) in REVEAL_SOUNDS {
             let lead = (sound::moment(name) * 1000.0) as u64;
-            self.in_takeover_until_landed(impact.saturating_sub(lead), cx, move |_, _| crate::sample(name, volume, 0.0));
+            self.in_takeover_until_landed(impact.saturating_sub(lead), cx, move |_, _| orbiterm_ui::sound::sample(name, volume, 0.0));
         }
         self.in_takeover_until_landed(impact, cx, |m, cx| m.land(false, cx));
     }
@@ -395,7 +403,7 @@ impl Moments {
         let grand = matches!(t.kind, Kind::Reveal { grand: true, .. });
         if fast {
             for (name, volume) in REVEAL_SOUNDS {
-                crate::sample(name, volume, sound::moment(name));
+                orbiterm_ui::sound::sample(name, volume, sound::moment(name));
             }
         }
         cx.notify();

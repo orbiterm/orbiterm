@@ -119,10 +119,6 @@ impl ChatNames {
         STATE.lock().version
     }
 
-    pub fn resolve(id: &str, raw: &str) -> String {
-        Self::resolve_alt(id, None, raw)
-    }
-
     /// `alt`: the chat's other id (a live session's conversation).
     pub fn resolve_alt(id: &str, alt: Option<&str>, raw: &str) -> String {
         let s = STATE.lock();

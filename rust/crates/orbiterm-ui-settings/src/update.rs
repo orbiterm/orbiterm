@@ -149,7 +149,7 @@ impl Render for UpdateSheet {
             kit::sheet(u(460.0))
                 .aria_label(t("cloud.update.title"))
                 .child(
-                    kit::sheet_title(t("cloud.update.title"), false, cx)
+                    kit::sheet_title(t("cloud.update.title"), false)
                         .child(div().text_color(c("green")).child(format!("{} \u{2192}", host(cx).app_version())))
                         .child(div().text_color(c("green")).child(version.clone())),
                 )

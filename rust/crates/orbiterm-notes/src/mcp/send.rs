@@ -1,8 +1,11 @@
 //! The session tools: list, read, wait, and send a prompt with every safety check (Swift's `McpTools` extension).
 
 use super::{reply, Context, Host, Target, SHARED};
-use crate::redact::{redact_more, wrap};
-use crate::util::clip;
+use crate::mcp::wrap::wrap;
+use orbiterm_base::ais::{is_claude, other_ai};
+use orbiterm_base::folders::last_part;
+use orbiterm_base::mask::redact_more;
+use orbiterm_base::text::clip;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
@@ -55,17 +58,13 @@ pub fn find(host: &dyn Host, id: Option<&str>) -> Option<Target> {
     targets(host).into_iter().find(|t| t.brief.id == id)
 }
 
-fn folder_name(cwd: &str) -> String {
-    cwd.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
-}
-
 pub fn list_sessions(ctx: &Context, mode: &str, inside: bool) -> String {
     let rows: Vec<Value> = targets(&*ctx.host)
         .iter()
         .map(|t| {
             let b = &t.brief;
             // Masked before it is cut: a cut through a secret could leave part of it unrecognised.
-            let mut row = json!({ "id": b.id, "name": clip(&redact_more(&b.name), 40), "title": clip(&redact_more(&b.title), 100), "ai": ai(t), "folder": folder_name(&b.cwd), "status": status(b) });
+            let mut row = json!({ "id": b.id, "name": clip(&redact_more(&b.name), 40), "title": clip(&redact_more(&b.title), 100), "ai": ai(t), "folder": last_part(&b.cwd), "status": status(b) });
             if let Some(w) = b.waiting_for.as_deref().filter(|w| !w.is_empty()) {
                 row["waiting_for"] = clip(&redact_more(w), 80).into();
             }
@@ -233,10 +232,10 @@ pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, 
     let front = ctx.host.shell_pid(&t.screen).and_then(|sh| ctx.host.foreground_group(sh).filter(|f| *f != sh));
     let Some(front) = front else { return (Some("The AI isn't running in front of this session (only a shell is). Nothing was typed.".into()), 0) };
     let is_ai = match t.kind.as_str() {
-        "claude" => super::agents::is_claude(front),
-        "codex" => super::agents::other_ai(front) == Some("Codex"),
-        "cursor" => super::agents::other_ai(front) == Some("Cursor"),
-        _ => super::agents::other_ai(front) == Some("Antigravity"),
+        "claude" => is_claude(front),
+        "codex" => other_ai(front) == Some("Codex"),
+        "cursor" => other_ai(front) == Some("Cursor"),
+        _ => other_ai(front) == Some("Antigravity"),
     };
     if !is_ai {
         return (Some("The AI isn't running in front of this session (something else is). Nothing was typed.".into()), 0);
@@ -394,7 +393,7 @@ fn settings_bypass(t: &Target) -> Option<String> {
             }
         }
         "codex" => {
-            let mut files = vec![crate::ai::codex_home().join("config.toml")];
+            let mut files = vec![orbiterm_base::paths::codex().join("config.toml")];
             for d in &dirs {
                 files.push(d.join(".codex/config.toml"));
             }
@@ -409,7 +408,7 @@ fn settings_bypass(t: &Target) -> Option<String> {
         "cursor" => {
             // ~/.cursor/cli-config.json and the project's .cursor/cli.json: its approval mode must stay the allowlist, and no
             // permission rule may let every shell command run.
-            let mut files = vec![crate::ai::cursor_home().join("cli-config.json")];
+            let mut files = vec![orbiterm_base::paths::cursor().join("cli-config.json")];
             for d in &dirs {
                 files.push(d.join(".cursor/cli.json"));
             }

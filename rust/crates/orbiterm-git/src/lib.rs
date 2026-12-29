@@ -17,7 +17,6 @@ pub mod text;
 pub mod trash;
 pub mod worktrees;
 pub mod nudge;
-pub mod shellfiles;
 pub mod files;
 pub mod ship_sheet;
 pub mod model_source;

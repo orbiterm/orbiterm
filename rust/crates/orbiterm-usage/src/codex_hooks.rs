@@ -13,7 +13,9 @@
 //! from that copy's folder. Codex knows a hook it trusts by its place in the file, so no entry is ever taken out.
 
 use crate::copies::{self, Folder, Owner};
-use crate::support::{clip, edit_object, mtime_ms, read_object, read_text, sh_quote, sqlite_uri, write_script};
+use crate::support::{edit_object, read_object, read_text, sqlite_uri, write_script};
+use orbiterm_base::shell::shell_quote;
+use orbiterm_base::text::clip;
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -129,7 +131,7 @@ fn command(event: &str) -> String {
             format!("cmd.exe /d /c if exist \"{}\" {run} {event}", paths::data().join("codex-waiting").join("*.json").display())
         }
     } else {
-        format!("/bin/sh {} {event}", sh_quote(&script))
+        format!("/bin/sh {} {event}", shell_quote(&script))
     }
 }
 
@@ -203,7 +205,7 @@ pub fn waiting() -> HashMap<String, Waiting> {
             continue;
         }
         let path = e.path();
-        let Some(mtime) = mtime_ms(&path) else { continue };
+        let Some(mtime) = paths::modified_ms(&path) else { continue };
         if orbiterm_base::now_ms() - mtime > 86_400_000.0 {
             let _ = std::fs::remove_file(&path);
             continue;
@@ -257,7 +259,7 @@ pub fn answered_in(log: &Path, session: &str, since: f64) -> bool {
 /// taken its place meanwhile.
 pub fn drop_request(session: &str, since: f64) {
     let path = dir().join(format!("{session}.json"));
-    if mtime_ms(&path).is_some_and(|m| (m - since).abs() < 1.0) {
+    if paths::modified_ms(&path).is_some_and(|m| (m - since).abs() < 1.0) {
         let _ = std::fs::remove_file(path);
     }
 }

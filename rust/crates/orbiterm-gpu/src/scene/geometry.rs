@@ -156,35 +156,10 @@ impl Geometry {
         d.bounds = Some(b);
         b
     }
-    /// Triangle list `(a, b, c)` positions for picking.
-    pub fn triangles(&self) -> Vec<[Vec3; 3]> {
-        let d = self.0.lock();
-        let Some(a) = d.attributes.iter().find(|a| a.name == "position") else { return vec![] };
-        let pts: Vec<Vec3> = a.data.chunks_exact(3).map(|c| Vec3::new(c[0], c[1], c[2])).collect();
-        match &d.indices {
-            Some(i) => i.chunks_exact(3).map(|t| [pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]]).collect(),
-            None => pts.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
-        }
-    }
-    /// A copy with its own buffers.
-    pub fn deep_clone(&self) -> Geometry {
-        let d = self.0.lock();
-        Geometry(Arc::new(Mutex::new(GeometryData {
-            attributes: d.attributes.clone(),
-            indices: d.indices.clone(),
-            topology: d.topology,
-            draw_range: d.draw_range,
-            morph_targets: d.morph_targets.clone(),
-            version: 1,
-            bounds: None,
-            released: false,
-            gpu: None,
-        })))
-    }
     /// Drop the CPU copy of the vertex data once it is on the GPU (call after the first render). Keeps the bounding
     /// sphere, the attribute list and the draw range. With morph targets the base `position`/`normal` and the targets
-    /// stay (they are morphed on the CPU each time the weights change). `triangles()` finds nothing afterwards, and
-    /// an attribute changed later is uploaded alone. Does nothing (returns false) before the geometry was uploaded.
+    /// stay (they are morphed on the CPU each time the weights change). An
+    /// attribute changed later is uploaded alone. Does nothing (returns false) before the geometry was uploaded.
     pub fn release_cpu(&self) -> bool {
         let _ = self.bounding_sphere();
         let mut d = self.0.lock();

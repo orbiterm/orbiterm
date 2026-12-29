@@ -1,35 +1,9 @@
 //! What the moments need to know about the people around you: the friends and your own standing, read off the friends snapshot
 //! that `orbiterm_cloud::social::Friends` keeps (the app hands it over with `Moments::set_snapshot`).
 
-use orbiterm_ui_messages::data::preview;
+pub use orbiterm_base::json::{flag, int, millis, text};
+use orbiterm_cloud::social::preview;
 use serde_json::Value;
-
-pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("")
-}
-
-pub fn int(v: &Value, k: &str) -> i64 {
-    v.get(k).and_then(|n| n.as_i64().or_else(|| n.as_f64().map(|f| f as i64))).unwrap_or(0)
-}
-
-pub fn flag(v: &Value, k: &str) -> bool {
-    match v.get(k) {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
-
-/// A time the API sends (an ISO string or milliseconds), in milliseconds.
-pub fn millis(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::String(s)) => chrono::DateTime::parse_from_rfc3339(s).map_or(0, |d| d.timestamp_millis()),
-        Some(v) => v.as_f64().map_or(0, |n| n as i64),
-        None => 0,
-    }
-}
 
 /// Someone on a card: a friend, or whoever wrote or shared.
 #[derive(Clone, Debug, Default, PartialEq)]

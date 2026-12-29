@@ -114,11 +114,6 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// Shows a category without keeping it as the one Settings opens on.
-    pub fn show_pane(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.show(key, false, window, cx);
-    }
-
     /// Privacy, at the friends' board: where the attacks are switched on and off.
     pub(crate) fn show_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.show("privacy", true, window, cx);
@@ -454,8 +449,8 @@ impl Focusable for Sheet {
 }
 
 impl Render for Sheet {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = kit::sheet_title(t("cloud.settings.title"), true, cx);
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let title = kit::sheet_title(t("cloud.settings.title"), true);
         let foot = div()
             .flex()
             .flex_none()

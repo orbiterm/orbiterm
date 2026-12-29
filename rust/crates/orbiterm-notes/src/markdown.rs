@@ -2,9 +2,8 @@
 //! `fromText`, `fromLine`), and the links in a block's text (a link is kept in the note as Markdown, `[words](https://where)`).
 
 use crate::document::{Block, level};
-use crate::redact::replace_with;
 use crate::util::u16_of;
-use fancy_regex::Regex;
+use fancy_regex::{Captures, Regex};
 use std::sync::LazyLock;
 
 fn rx(p: &str) -> Regex {
@@ -107,7 +106,6 @@ pub fn to_text(list: &[Block], from: usize) -> String {
 // ---------- links ----------
 
 static LK_MD: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\[([^\[\]\n]+)\]\(((?:https?://|mailto:)[^\s()]+)\)"));
-static LK_EMPTY: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\[\]\((?:https?://|mailto:)[^\s()]*\)"));
 static LK_URL: LazyLock<Regex> = LazyLock::new(|| rx(r#"(?i)(?:https?://|www\.)[^\s<>"'`\[\]]+"#));
 
 /// A link in a text: its place `s..e` (UTF-16 units), `md` for a named one, with the words' place `ts..te`, and the address.
@@ -123,7 +121,7 @@ pub struct Link {
 
 /// The address a link goes to, or None when it's not one the notes open (only http, https and mailto).
 pub fn safe_href(s: &str) -> Option<String> {
-    let full = if s.len() >= 4 && s[..4].eq_ignore_ascii_case("www.") { format!("https://{s}") } else { s.to_owned() };
+    let full = if s.get(..4).is_some_and(|w| w.eq_ignore_ascii_case("www.")) { format!("https://{s}") } else { s.to_owned() };
     let u = url::Url::parse(&full).ok()?;
     match u.scheme() {
         "http" | "https" if u.host_str().is_some_and(|h| !h.is_empty()) => Some(u.as_str().to_owned()),
@@ -209,12 +207,22 @@ pub fn unlink(s: &str) -> String {
     replace_with(&LK_MD, s, |c| c[1].to_owned())
 }
 
-/// Named links with nothing between the brackets: they go whole. Returns the text without them.
-pub fn drop_empty_links(text: &str) -> String {
-    replace_with(&LK_EMPTY, text, |_| String::new())
-}
-
 /// The links drawn as links: not one with a secret in it, which stays plain text with the secret as dots.
 pub fn links_in(text: &str, masks: &[crate::secrets::Run]) -> Vec<Link> {
     scan(text).into_iter().filter(|k| !masks.iter().any(|x| k.s < x.e && k.e > x.s)).collect()
+}
+
+/// Replaces every match with what `f` makes of it; a pattern that gives up (too much backtracking) leaves the rest as it is.
+fn replace_with(re: &Regex, text: &str, mut f: impl FnMut(&Captures<'_, str>) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in re.captures_iter(text) {
+        let Ok(caps) = caps else { break };
+        let Some(m) = caps.get(0) else { continue };
+        out.push_str(&text[last..m.start()]);
+        out.push_str(&f(&caps));
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    out
 }

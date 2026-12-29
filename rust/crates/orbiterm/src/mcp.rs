@@ -4,7 +4,7 @@
 use crate::TRIAL;
 use crate::desk;
 use crate::hub::{Hub, HubEvent};
-use crate::ui::ask::{self, Kind};
+use crate::ui::ask::{self, Kind, Look};
 use crate::{tray, window};
 use gpui::*;
 use orbiterm_base::{prefs, proc, t, tp};
@@ -18,6 +18,7 @@ use orbiterm_notes::mcp::{self, Brief, Config, Context as Served, SHARED, connec
 use orbiterm_term::session;
 use orbiterm_ui_notes as notes;
 use orbiterm_ui_settings as settings;
+use orbiterm_usage::codex_hooks;
 use parking_lot::Mutex;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -94,8 +95,8 @@ impl mcp::Host for AppHost {
         self.engine.log_path_of_other(session_id)
     }
 
-    fn live_folders(&self) -> Vec<String> {
-        session::live().iter().map(|s| s.current_dir().to_string_lossy().into_owned()).collect()
+    fn codex_asks(&self, conv_id: &str) -> Option<String> {
+        codex_hooks::waiting().remove(conv_id).map(|w| w.command)
     }
 
     fn note_windows(&self) -> HashMap<String, (bool, bool)> {
@@ -149,7 +150,7 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
     let (asks, asked) = async_channel::unbounded();
     let host = Arc::new(AppHost { engine: hub.read(cx).engine.clone(), briefs: Mutex::default(), asks });
     let config = config();
-    let served = Arc::new(Served { config: config.clone(), host: host.clone(), library });
+    let served = Arc::new(Served { config: config.clone(), host: host.clone(), library: library.clone() });
     let server = Server::new(served.clone());
     cx.set_global(Running { desktop: Cell::new(None), config: config.clone(), served, server });
     cx.spawn(async move |cx| {
@@ -161,7 +162,7 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
     cx.subscribe(&hub, move |hub, event: &HubEvent, cx| {
         if matches!(event, HubEvent::State) {
             let briefs: Vec<Brief> = hub.read(cx).chats.briefs.values().filter(|b| b.live).map(brief).collect();
-            SHARED.note_briefs(&briefs);
+            SHARED.note_briefs(&briefs, &library);
             *host.briefs.lock() = briefs;
         }
     })
@@ -239,16 +240,7 @@ impl notes::Host for ForNotes {
     }
 
     fn projects(&self, cx: &App) -> Vec<(String, String)> {
-        let mut out: Vec<(String, String)> = Vec::new();
-        for b in Hub::global(cx).read(cx).chats.briefs.values().filter(|b| b.live && !b.cwd.is_empty()) {
-            let dir = projects::project_dir(&b.cwd);
-            if !out.iter().any(|(d, _)| *d == dir) {
-                let name = projects::project_name(&dir);
-                out.push((dir, name));
-            }
-        }
-        out.sort_by_key(|(_, name)| name.to_lowercase());
-        out
+        projects::choices(&Hub::global(cx).read(cx).shell_dirs())
     }
 
     fn desktop(&self, cx: &App) -> Option<notes::Desktop> {
@@ -271,7 +263,7 @@ impl notes::Host for ForNotes {
             // Seeing the chats is what the server is for: it asks as the settings do.
             let body = t(if cfg!(target_os = "macos") { "system.mcp.ask.watch.body.mac" } else { "system.mcp.ask.watch.body.win" });
             let buttons = vec![(t("common.cancel"), Kind::Plain), (t("system.mcp.ask.allow"), Kind::Plain)];
-            ask::ask(t("system.mcp.ask.watch.title"), body, buttons, window, cx, move |a, _, _| _ = tx.try_send(a == Some(1)));
+            ask::system(Look::Info).ask(t("system.mcp.ask.watch.title"), body, buttons, window, cx, move |a, _, _| _ = tx.try_send(a == Some(1)));
         }
         cx.spawn(async move |cx| {
             if answer.recv().await != Ok(true) {

@@ -17,8 +17,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
-        kCTFontWidthTrait,
+        CTFontDescriptor, TraitAccessors, kCTFontSlantTrait, kCTFontSymbolicTrait,
+        kCTFontWeightTrait, kCTFontWidthTrait,
     },
     line::CTLine,
     string_attributes::kCTFontAttributeName,
@@ -77,7 +77,15 @@ struct AppleTextSystemState {
     font_ids_by_postscript_name: HashMap<String, FontId>,
     font_ids_by_font_key: HashMap<FontKey, SmallVec<[FontId; 4]>>,
     postscript_names_by_font_id: HashMap<FontId, String>,
+    /// ORBITERM: the copies of fonts that are drawn thicker, for a bold their family doesn't have, and what each is a copy of.
+    thickened: HashMap<FontId, FontId>,
 }
+
+/// ORBITERM: the part of its size by which WebKit thickens a face, and widens each of its letters, when a bold (600 or more) is
+/// asked for and the family has none: a letter is drawn twice, this far apart.
+const THICKENED_BY: f32 = 1. / 36.;
+/// The weight from which a face counts as bold, in WebKit as in Chromium.
+const BOLD_FROM: f32 = 600.;
 
 impl AppleTextSystem {
     /// Create a new AppleTextSystem.
@@ -90,6 +98,7 @@ impl AppleTextSystem {
             font_ids_by_postscript_name: HashMap::default(),
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
+            thickened: HashMap::default(),
         }))
     }
 }
@@ -161,7 +170,7 @@ impl PlatformTextSystem for AppleTextSystem {
 
             let candidate_properties = candidates
                 .iter()
-                .map(|font_id| lock.fonts[font_id.0].properties())
+                .map(|font_id| properties(&lock.fonts[font_id.0]))
                 .collect::<SmallVec<[_; 4]>>();
 
             let ix = font_kit::matching::find_best_match(
@@ -173,7 +182,10 @@ impl PlatformTextSystem for AppleTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let mut font_id = candidates[ix];
+            if font.weight.0 >= BOLD_FROM && candidate_properties[ix].weight.0 < BOLD_FROM {
+                font_id = lock.thickened(font_id);
+            }
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -397,10 +409,41 @@ impl AppleTextSystemState {
         Ok(font_ids)
     }
 
+    /// ORBITERM: the thicker copy of a font, made when it is first asked for.
+    fn thickened(&mut self, plain: FontId) -> FontId {
+        if let Some((copy, _)) = self.thickened.iter().find(|(_, of)| **of == plain) {
+            return *copy;
+        }
+        let copy = FontId(self.fonts.len());
+        self.fonts.push(self.fonts[plain.0].clone());
+        if let Some(name) = self.postscript_names_by_font_id.get(&plain).cloned() {
+            self.postscript_names_by_font_id.insert(copy, name);
+        }
+        self.thickened.insert(copy, plain);
+        copy
+    }
+
+    /// ORBITERM: the thicker copy a shaped run is drawn with, when its text asks for one: also for a font that stood in for the text's own,
+    /// unless that is bold by itself or in colors.
+    fn thickened_run(&mut self, font_runs: &[FontRun], index: usize, shaped: FontId) -> Option<FontId> {
+        let mut end = 0;
+        let run = font_runs.iter().find(|run| {
+            end += run.len;
+            index < end
+        })?;
+        (self.thickened.contains_key(&run.font_id)
+            && !self.is_emoji(shaped)
+            && properties(&self.fonts[shaped.0]).weight.0 < BOLD_FROM)
+            .then(|| self.thickened(shaped))
+    }
+
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
-        Ok(size_from_vector2f(
-            self.fonts[font_id.0].advance(glyph_id.0)?,
-        ))
+        let font = &self.fonts[font_id.0];
+        let mut advance = size_from_vector2f(font.advance(glyph_id.0)?);
+        if self.thickened.contains_key(&font_id) {
+            advance.width += font.metrics().units_per_em as f32 * THICKENED_BY;
+        }
+        Ok(advance)
     }
 
     fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
@@ -443,6 +486,13 @@ impl AppleTextSystemState {
             HintingOptions::None,
             font_kit::canvas::RasterizationOptions::GrayscaleAa,
         )?);
+
+        // ORBITERM: room for the second drawing of a thickened letter.
+        let mut bounds = bounds;
+        if self.thickened.contains_key(&params.font_id) {
+            let by = f32::from(params.font_size) * THICKENED_BY * params.scale_factor;
+            bounds.size.width += DevicePixels(by.ceil() as i32);
+        }
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
         Ok(bounds.dilate(DevicePixels(1)))
@@ -521,17 +571,20 @@ impl AppleTextSystemState {
             } else {
                 cx.set_gray_fill_color(0.0, 1.0);
             }
-            self.fonts[params.font_id.0]
+            let place = CGPoint::new(
+                (subpixel_shift.x / params.scale_factor) as CGFloat,
+                (subpixel_shift.y / params.scale_factor) as CGFloat,
+            );
+            let font = self.fonts[params.font_id.0]
                 .native_font()
-                .clone_with_font_size(f32::from(params.font_size) as CGFloat)
-                .draw_glyphs(
-                    &[params.glyph_id.0 as CGGlyph],
-                    &[CGPoint::new(
-                        (subpixel_shift.x / params.scale_factor) as CGFloat,
-                        (subpixel_shift.y / params.scale_factor) as CGFloat,
-                    )],
-                    cx,
-                );
+                .clone_with_font_size(f32::from(params.font_size) as CGFloat);
+            let glyph = [params.glyph_id.0 as CGGlyph];
+            font.draw_glyphs(&glyph, &[place], cx.clone());
+            if self.thickened.contains_key(&params.font_id) {
+                let by = f32::from(params.font_size) * THICKENED_BY;
+                let beside = CGPoint::new(place.x + by as CGFloat, place.y);
+                font.draw_glyphs(&glyph, &[beside], cx);
+            }
 
             if params.is_emoji {
                 // Convert from RGBA with premultiplied alpha to BGRA with straight alpha.
@@ -598,6 +651,9 @@ impl AppleTextSystemState {
         let glyph_runs = line.glyph_runs();
         let mut runs = <Vec<ShapedRun>>::with_capacity(glyph_runs.len() as usize);
         let mut ix_converter = StringIndexConverter::new(text);
+        // ORBITERM: how much wider the thickened letters have made the line so far.
+        let mut wider = 0.;
+        let thickens = font_runs.iter().any(|run| self.thickened.contains_key(&run.font_id));
         for run in glyph_runs.into_iter() {
             let attributes = run.attributes().unwrap();
             let font = unsafe {
@@ -606,7 +662,18 @@ impl AppleTextSystemState {
                     .downcast::<CTFont>()
                     .unwrap()
             };
-            let font_id = self.id_for_native_font(font);
+            let mut font_id = self.id_for_native_font(font);
+            let mut thickened = false;
+            if thickens
+                && let Some(&first) = run.string_indices().first()
+            {
+                let mut place = StringIndexConverter::new(text);
+                place.advance_to_utf16_ix(usize::try_from(first).unwrap_or(0));
+                if let Some(copy) = self.thickened_run(font_runs, place.utf8_ix, font_id) {
+                    font_id = copy;
+                    thickened = true;
+                }
+            }
 
             let glyphs = match runs.last_mut() {
                 Some(run) if run.font_id == font_id => &mut run.glyphs,
@@ -632,17 +699,20 @@ impl AppleTextSystemState {
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
                 glyphs.push(ShapedGlyph {
                     id: GlyphId(glyph_id as u32),
-                    position: point(position.x as f32, position.y as f32).map(px),
+                    position: point(position.x as f32 + wider, position.y as f32).map(px),
                     index: ix_converter.utf8_ix,
                     is_emoji: self.is_emoji(font_id),
                 });
+                if thickened {
+                    wider += f32::from(font_size) * THICKENED_BY;
+                }
             }
         }
         let typographic_bounds = line.get_typographic_bounds();
         LineLayout {
             runs,
             font_size,
-            width: typographic_bounds.width.into(),
+            width: px(typographic_bounds.width as f32 + wider),
             ascent: max_ascent.into(),
             descent: max_descent.into(),
             len: text.len(),
@@ -731,6 +801,20 @@ fn bounds_from_rect_i(rect: RectI) -> Bounds<DevicePixels> {
 
 fn size_from_vector2f(vec: Vector2F) -> Size<f32> {
     size(vec.x(), vec.y())
+}
+
+/// ORBITERM: a face's properties with its weight as css counts it. font-kit reads between the marks of a scale of its own: the system's Medium
+/// is 530 there, so that 500 found the regular face, and its Heavy 780, so that 800 found Black.
+fn properties(font: &FontKitFont) -> font_kit::properties::Properties {
+    const CUTS: [(f64, f32); 9] = [
+        (-0.8, 100.), (-0.6, 200.), (-0.4, 300.), (0., 400.), (0.23, 500.), (0.3, 600.), (0.4, 700.), (0.56, 800.), (0.62, 900.),
+    ];
+    let mut properties = font.properties();
+    let is = font.native_font().all_traits().normalized_weight();
+    if let Some(cut) = CUTS.iter().min_by(|a, b| (a.0 - is).abs().total_cmp(&(b.0 - is).abs())) {
+        properties.weight = FontkitWeight(cut.1);
+    }
+    properties
 }
 
 fn fontkit_weight(value: FontWeight) -> FontkitWeight {

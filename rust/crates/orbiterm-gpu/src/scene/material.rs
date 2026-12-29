@@ -58,8 +58,6 @@ pub enum MaterialKind {
     Points,
     /// 1 px lines.
     Line,
-    /// Writes depth only (an occluder).
-    DepthOnly,
     /// A WGSL material of the scene's own.
     Custom,
 }
@@ -244,12 +242,6 @@ impl Material {
     pub fn line(color: Color) -> Material {
         let mut d = MaterialData::new(MaterialKind::Line);
         d.color = color;
-        Self::new(d)
-    }
-    pub fn depth_only() -> Material {
-        let mut d = MaterialData::new(MaterialKind::DepthOnly);
-        d.blending = Blending::None;
-        d.color_write = false;
         Self::new(d)
     }
     pub fn custom(shader: CustomShader) -> Material {

@@ -1,14 +1,15 @@
 //! How Clean Up is drawn (cleanup.css): the picture of memory, the groups with their rows, the bar at the bottom and the summary
 //! that names every item before anything ends. Sizes are the style sheet's rem.
 
-use crate::cleanup_page::{Chat, CleanupPage, Data, GIB, Mem, Phase, Prog, Wt, ago, fmt, span, tm, trash};
+use crate::cleanup_page::{CleanupPage, GIB, Phase, ago, fmt, span, tm, trash};
 use crate::host::host;
 use crate::icons;
 use crate::motion::{bezier, mix, out, part, slowly};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_model::util::lower;
+use orbiterm_base::i18n::lower;
+use orbiterm_engine::cleanup::{Chat, List, Mem, Program, Worktree};
 use orbiterm_ui::controls::{Look, off, pill};
 use orbiterm_ui::shape::{self, upper};
 use orbiterm_ui::{c, ca, layer, mono, one_line, panel};
@@ -100,14 +101,14 @@ impl CleanupPage {
         let mark = |svg, size, back: Hsla, line: Hsla, ink: Hsla| div().flex().flex_none().items_center().justify_center().size(r(1.0)).rounded_full().border(px(1.5)).border_color(line).bg(back).child(icon(svg, size, ink)).into_any_element();
         let good = |word| (c("accent-soft"), mark(icons::CHECK, 0.6, c("accent-soft"), c("accent-soft"), c("ink")), word);
         let failed = |word| (c("red-soft"), mark(icons::CROSS, 0.5, transparent_black(), c("red"), c("red")), word);
-        let (color, dot, word) = match st.state.as_str() {
+        let (color, dot, word) = match st.state {
             "now" => (c("hi"), spinner(self.turn(0.8, cx)).into_any_element(), now),
             "done" => good(done),
             "gone" => good(t("cleanup.step.alreadyGone")),
             "use" => failed(t("cleanup.step.stillInUse")),
             _ => failed(bad),
         };
-        let again = self.phase == Phase::Done && !matches!(st.state.as_str(), "now" | "done" | "gone");
+        let again = self.phase == Phase::Done && !matches!(st.state, "now" | "done" | "gone");
         let id = SharedString::from(format!("cu-again-{id}"));
         Some(
             div()
@@ -188,7 +189,7 @@ impl CleanupPage {
         let free = Self::chat_free(x);
         let status = self.step_of(&x.id, "end", cx).unwrap_or_else(|| match x.status.as_str() {
             "busy" => pill(t("cleanup.pill.working"), c("accent-soft")).into_any_element(),
-            "waiting" => pill(t("cleanup.pill.needsYou"), c("amber")).into_any_element(),
+            "waiting" => pill(t("cleanup.pill.needsYou"), c("ink")).border_color(c("warn")).bg(c("warn")).into_any_element(),
             _ => div().into_any_element(),
         });
         let when = match (&x.blocker, x.status.as_str()) {
@@ -217,7 +218,7 @@ impl CleanupPage {
         }
     }
 
-    fn prog_row(&self, p: &Prog, cx: &mut Context<Self>) -> Row {
+    fn prog_row(&self, p: &Program, cx: &mut Context<Self>) -> Row {
         let locked = self.prog_locked(p);
         let port = |x: &u16| div().px(r(0.375)).border_1().border_color(ca("accent-soft", 0.45)).rounded(r(0.3)).font_family(mono()).text_size(r(0.6875)).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).child(format!(":{x}"));
         let status = self.step_of(&p.id, "stop", cx).unwrap_or_else(|| match &p.note {
@@ -225,17 +226,17 @@ impl CleanupPage {
             Some(n) => state(icons::WARN, c("amber"), n.clone()),
             None => div().flex().gap(r(0.25)).children(p.ports.iter().map(port)).into_any_element(),
         });
-        let cpu = if p.busy == Some(true) { tp("cleanup.prog.busy", &[("cpu", &p.cpu.round().to_string())]) } else { tp("cleanup.prog.quiet", &[("span", &span(p.quiet_ms))]) };
-        let folder = p.folder.clone().unwrap_or_default();
-        let detail = match (&p.where_, p.chat.as_ref().and_then(|c| self.chat(c))) {
+        let cpu = if p.busy { tp("cleanup.prog.busy", &[("cpu", &p.cpu.round().to_string())]) } else { tp("cleanup.prog.quiet", &[("span", &span(p.quiet_ms))]) };
+        let folder = &p.folder;
+        let detail = match (&p.found, p.chat.as_ref().and_then(|c| self.chat(c))) {
             (Some(w), _) => format!("{w} · {folder}"),
             (_, Some(o)) => tp("cleanup.prog.inChat", &[("title", &o.title), ("folder", &o.folder), ("cpu", &cpu)]),
-            _ => tp("cleanup.prog.inTerminal", &[("folder", &folder), ("cpu", &cpu)]),
+            _ => tp("cleanup.prog.inTerminal", &[("folder", folder), ("cpu", &cpu)]),
         };
         Row {
             id: p.id.clone(),
-            tile: (prog_icon(p.kind.as_deref().unwrap_or_default()), c(if p.burn == Some(true) { "red-soft" } else { "accent-soft" })),
-            title: p.name.clone().unwrap_or_default(),
+            tile: (prog_icon(&p.kind), c(if p.burn { "red-soft" } else { "accent-soft" })),
+            title: p.name.clone(),
             detail: Words::default().add(&detail),
             kids: p.extra.clone().map(|e| vec![(e, None)]),
             status,
@@ -247,14 +248,14 @@ impl CleanupPage {
         }
     }
 
-    fn wt_row(&self, w: &Wt, cx: &mut Context<Self>) -> Row {
+    fn wt_row(&self, w: &Worktree, cx: &mut Context<Self>) -> Row {
         let users = self.wt_users(w);
         let free = self.wt_free(w);
         let last = w.last_ms.map_or_else(|| t("cleanup.wt.lastUnknown"), |m| tp("cleanup.wt.lastChange", &[("ago", &ago(m))]));
         let mut detail = format!("{} · {last}", w.repo);
-        let said = w.st.clone().unwrap_or_default();
+        let said = w.said.clone();
         let held = |text: String| state(icons::IN_USE, c("txt3"), text);
-        let (status, reason) = match w.state.as_str() {
+        let (status, reason) = match w.state {
             "gone" => (state(icons::CHECK, c("accent-soft"), t("cleanup.wt.gone")), String::new()),
             "locked" => (held(t("cleanup.wt.locked")), t("cleanup.wt.locked")),
             _ if w.detail.is_some() => {
@@ -333,7 +334,7 @@ impl CleanupPage {
         )
     }
 
-    fn groups(&self, d: &Data, narrow: bool, cx: &mut Context<Self>) -> Vec<Div> {
+    fn groups(&self, d: &List, narrow: bool, cx: &mut Context<Self>) -> Vec<Div> {
         let done = self.phase == Phase::Done;
         let ok = |id: &str| !done || self.steps.get(id).is_some_and(|s| s.state == "done" || s.state == "gone");
         let (cs, ps, _) = self.picked();
@@ -439,7 +440,7 @@ impl CleanupPage {
                         .flex_1()
                         .min_w_0()
                         .child(eyebrow(t("cleanup.hero.doneEyebrow")))
-                        .child(big(div()).child(Words::default().sized("cleanup.hero.freed", &[], &fmt(self.freed, false), c("hi")).el_runs(sans(), FontWeight::BOLD, c("hi"))))
+                        .child(big(div()).child(Words::default().add(&tp("cleanup.hero.freed", &[("size", &fmt(self.freed, false))])).el_runs(sans(), FontWeight::BOLD, c("hi"))))
                         .child(lead(text).mt(r(0.375)))
                         .child(lead(tm("cleanup.hero.diskClears", &[])).mt(r(0.25)).text_size(r(0.8125)).text_color(c("txt3"))),
                 ),

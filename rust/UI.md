@@ -12,7 +12,10 @@ Read `AGENTS.md` first: its rules hold here too. The screens are drawn with GPUI
   - `controls`: `button(id, label, Look::{Plain, Main, Danger, Quiet})`, `off`, `switch`, `segments`, `Select`, `row`
     (title and hint at the left, control at the right), `heading`, `pill`, `meter`, `avatar`, `empty`, `column`, `card`.
   - `ask`: `ask`, `confirm`, `say` (questions); `layer`: `sheet(view)`, `close_sheet`, `frame`, `toast`, `toast_error`;
-    `menu`: right-click menus; `chart`; `fmt`: numbers, money, times and dates in the app's language; `pictures`.
+    `menu`: `Menu::open`; `chart`; `fmt`: numbers, money, times and dates in the app's language; `pictures`.
+  - Menus and questions come in two kinds, and the old app says which one a place has: its pages' own are drawn (`Menu::open`,
+    `ask::ask`…), the system's are the system's (`Menu::system`, `Menu::mac_system` where only the Mac has one,
+    `ask::system(Look::…).ask`…). A run with `ORBITERM_HIDDEN` draws all of them.
   - `hub::Hub::global(cx)`: the engine's state, the chats list, the live log. Subscribe to `HubEvent`.
   - `online::Online::global(cx)`: the server's line: `state` (link, name, tag, XP…), `OnlineEvent::Live(json)`; `online::ask(cx, |client| …)`
     runs a call on a thread and gives a `Task` with its answer.

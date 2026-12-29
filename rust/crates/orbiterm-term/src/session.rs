@@ -3,13 +3,14 @@
 //! instead (`host`): then it goes on without the app, and the app attaches to it again at the next start.
 
 use crate::host::{self, Events, Link, Pump, wire::{Request, Response}};
+use orbiterm_base::shell::{self, quote};
 use orbiterm_base::{paths, proc};
 use parking_lot::{Condvar, Mutex};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, Weak, mpsc};
 use std::time::Duration;
@@ -133,7 +134,7 @@ impl Session {
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
         cmd.env_clear();
-        for (k, v) in environment(launch.account_dir.as_deref()) {
+        for (k, v) in shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path)) {
             cmd.env(k, v);
         }
         cmd.env("ORBITERM_SESSION", &state.name);
@@ -449,15 +450,10 @@ pub(crate) fn hang_up(shell: proc::Pid) {
     });
 }
 
-/// A shell-safe word: POSIX single quotes, or PowerShell's.
-pub fn quote(s: &str) -> String {
-    if cfg!(windows) { format!("'{}'", s.replace('\'', "''")) } else { format!("'{}'", s.replace('\'', "'\\''")) }
-}
-
 /// The user's shell and its arguments for a launch: with an AI it runs that first and stays when it exits.
 #[cfg(unix)]
 fn shell_command(launch: &Launch) -> (PathBuf, Vec<String>) {
-    let shell = user_shell();
+    let shell = shell::user_shell();
     let Some(command) = &launch.command else { return (shell, vec!["-il".into()]) };
     let mut words: Vec<String> = Vec::new();
     // Another Claude account: its folder is set on the command itself (the shell's rc files run after our environment and
@@ -475,7 +471,7 @@ fn shell_command(launch: &Launch) -> (PathBuf, Vec<String>) {
 /// PowerShell 7 when it's there, else Windows PowerShell.
 #[cfg(windows)]
 fn shell_command(launch: &Launch) -> (PathBuf, Vec<String>) {
-    let shell = user_shell();
+    let shell = shell::user_shell();
     let mut args = vec!["-NoLogo".to_owned()];
     if let Some(command) = &launch.command {
         let mut run = String::new();
@@ -488,93 +484,6 @@ fn shell_command(launch: &Launch) -> (PathBuf, Vec<String>) {
         args.extend(["-NoExit".to_owned(), "-Command".to_owned(), run]);
     }
     (shell, args)
-}
-
-/// The user's login shell.
-#[cfg(unix)]
-pub fn user_shell() -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
-    let shell = unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        (!pw.is_null() && !(*pw).pw_shell.is_null())
-            .then(|| PathBuf::from(std::ffi::OsStr::from_bytes(std::ffi::CStr::from_ptr((*pw).pw_shell).to_bytes())))
-    };
-    shell
-        .filter(|s| std::fs::metadata(s).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-        .unwrap_or_else(|| "/bin/zsh".into())
-}
-
-#[cfg(windows)]
-pub fn user_shell() -> PathBuf {
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        // Only folders on a drive: not the current one, and no network one that may be offline.
-        std::env::split_paths(&path).filter(|d| d.to_str().is_some_and(|d| d.as_bytes().get(1) == Some(&b':'))).map(|d| d.join("pwsh.exe")).find(|p| p.is_file())
-    });
-    on_path.unwrap_or_else(|| {
-        let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:\\Windows"), PathBuf::from);
-        root.join("System32\\WindowsPowerShell\\v1.0\\powershell.exe")
-    })
-}
-
-/// The app's environment minus anything that would make Claude think it runs inside another terminal or Claude.
-pub fn environment(account_dir: Option<&Path>) -> Vec<(String, String)> {
-    const DROP: [&str; 14] = [
-        "TERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TERM_PROGRAM_VERSION", "OLDPWD", "NO_COLOR", "LC_ALL",
-        "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION", "CLAUDE_PID", "TERM", "TERM_PROGRAM",
-    ];
-    const PREFIXES: [&str; 5] = ["ITERM_", "CLAUDECODE", "CLAUDE_CODE_", "CODEX_", "WT_"];
-    const OVERRIDES: [&str; 3] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
-    let same = |a: &str, b: &str| if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b };
-    let mut env: Vec<(String, String)> = std::env::vars_os()
-        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| {
-            // On Windows nothing sets these again, as a Mac's login shell does.
-            let kept = cfg!(windows) && ["CODEX_HOME", "CLAUDE_CODE_GIT_BASH_PATH"].iter().any(|x| same(k, x));
-            let upper = if cfg!(windows) { k.to_ascii_uppercase() } else { k.clone() };
-            let dropped = PREFIXES.iter().any(|p| upper.starts_with(p)) || DROP.iter().any(|d| same(k, d));
-            let overrides = account_dir.is_some() && OVERRIDES.iter().any(|o| same(k, o));
-            kept || !(dropped || overrides)
-        })
-        .collect();
-    let mut set = |key: &str, value: String| {
-        env.retain(|(k, _)| !same(k, key));
-        env.push((key.to_owned(), value));
-    };
-    if let Some(dir) = account_dir {
-        set("CLAUDE_CONFIG_DIR", dir.to_string_lossy().into_owned());
-    }
-    // Claude's full-screen renderer keeps the whole conversation scrollable inside Claude; the classic one redraws by
-    // clearing the screen, which takes the top of a long conversation out of the scrollback. A user who chose the classic
-    // one (/tui default) keeps it.
-    if claude_tui().as_deref() != Some("default") {
-        set("CLAUDE_CODE_NO_FLICKER", "1".into());
-    }
-    set("TERM", "xterm-256color".into());
-    set("COLORTERM", "truecolor".into());
-    set("TERM_PROGRAM", if cfg!(windows) { "Orbiterm" } else { "AtalaysTerminal" }.into());
-    if cfg!(unix) {
-        if !env.iter().any(|(k, _)| k == "LANG") {
-            env.push(("LANG".into(), "en_US.UTF-8".into()));
-        }
-        if !env.iter().any(|(k, _)| k == "HOME") {
-            env.push(("HOME".into(), paths::home().to_string_lossy().into_owned()));
-        }
-    }
-    if let Some(extra) = EXTRA_PATH.get() {
-        let separator = if cfg!(windows) { ';' } else { ':' };
-        match env.iter_mut().find(|(k, _)| same(k, "PATH")) {
-            Some((_, path)) => *path = format!("{path}{separator}{}", extra.display()),
-            None => env.push(("PATH".into(), format!("/usr/bin:/bin:/usr/sbin:/sbin{separator}{}", extra.display()))),
-        }
-    }
-    env
-}
-
-/// The renderer the user picked in Claude Code (`/tui`): "fullscreen", "default" or None.
-pub fn claude_tui() -> Option<String> {
-    let bytes = std::fs::read(paths::claude().join("settings.json")).ok()?;
-    serde_json::from_slice::<serde_json::Value>(&bytes).ok()?.get("tui")?.as_str().map(str::to_owned)
 }
 
 // ---------- in the session host ----------
@@ -661,7 +570,7 @@ impl Session {
         let Some(r) = &self.remote else { anyhow::bail!("not a session of the host") };
         let launch = self.launch.lock().clone();
         let (program, args) = shell_command(&launch);
-        let mut env = environment(launch.account_dir.as_deref());
+        let mut env = shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path));
         let (name, size) = { let s = self.state.lock(); (s.name.clone(), s.size) };
         env.retain(|(k, _)| k != "ORBITERM_SESSION");
         env.push(("ORBITERM_SESSION".into(), name.clone()));

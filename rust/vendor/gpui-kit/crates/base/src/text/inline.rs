@@ -1620,7 +1620,9 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
             let end_x = glyphs
                 .get(to)
                 .map_or(layout.width, |glyph| glyph.position.x);
-            let shift = aligned_row_left(align, align_width, end_x - start_x) - start_x;
+            // ORBITERM: the spaces that hang over a row's end aren't selected, nor in its width.
+            let text_end = end_x - line.hanging(row_in_line);
+            let shift = aligned_row_left(align, align_width, text_end - start_x) - start_x;
             for ix in from..to {
                 let glyph = glyphs[ix];
                 let right = if ix + 1 < to {
@@ -1631,8 +1633,8 @@ fn glyph_boxes(text_layout: &TextLayout, align: TextAlign, align_width: Pixels) 
                 boxes.push(GlyphBox {
                     text: line_start + glyph.index..line_start + glyph.index,
                     row: row + row_in_line,
-                    left: shift + glyph.position.x,
-                    right: shift + right,
+                    left: shift + glyph.position.x.min(text_end),
+                    right: shift + right.min(text_end),
                 });
             }
             from = to;

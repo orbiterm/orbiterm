@@ -83,6 +83,7 @@
   "shellTabStops": "The shell in this tab stops; the other tabs keep running.",
   "claudeTabStops": "Claude in this tab stops; the other tabs keep running. The conversation stays saved.",
   "toolStops": "{tool} in this window stops. The conversation stays saved.",
+  "toolStops.beside": " The other panes in this window stop too.",
   "toolStops.parked": " Panes closed from this window earlier, still running, stop too.",
   "toolStops.others": " The other tabs and panes keep running.",
   "theAI": "The AI",

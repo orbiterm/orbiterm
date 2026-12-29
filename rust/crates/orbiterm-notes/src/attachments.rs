@@ -1,19 +1,15 @@
 //! Files in notes (Attachments.swift): kept encrypted in the notes' folder by their sha256; programs and installers are refused.
 
 use crate::store::Store;
-use crate::util::valid_sha;
+use crate::util::sha256_hex;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_FILE: usize = 20 * 1024 * 1024;
 /// Programs and installers: not added, to keep friends safe.
 const BLOCKED: &[&str] = &[
     "exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "hta", "lnk", "cpl", "jar", "app", "pkg", "dmg", "command", "js", "jse", "wsf", "wsh", "vbe", "reg", "url", "msix", "msp", "appx", "appinstaller", "iso", "img", "vhd", "vhdx", "terminal", "webloc", "inetloc", "fileloc", "workflow", "action", "sh", "scpt",
 ];
-
-pub fn hex(d: &[u8]) -> String {
-    Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect()
-}
 
 pub fn ext(name: &str) -> String {
     std::path::Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase()
@@ -54,10 +50,11 @@ pub fn picture_type(d: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// A name safe to show and to save under (no control or direction characters, no / \ : * ? " < > |, no leading dot).
+/// A name safe to show and to save under, by the server's rules: NFC, no control or direction characters, no / \ : * ? " < > |,
+/// no leading dot.
 pub fn clean_name(raw: &str) -> String {
     let mut n: String = raw
-        .chars()
+        .nfc()
         .filter(|c| {
             let v = *c as u32;
             !(v < 0x20 || (0x7f..=0x9f).contains(&v) || (0x200b..=0x200f).contains(&v) || (0x202a..=0x202e).contains(&v) || (0x2066..=0x2069).contains(&v) || v == 0xfeff)
@@ -81,17 +78,29 @@ pub fn clean_name(raw: &str) -> String {
 
 fn mime_of(name: &str) -> &'static str {
     match ext(name).as_str() {
-        "txt" | "md" => "text/plain",
-        "pdf" => "application/pdf",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "svg" => "image/svg+xml",
-        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "txt" | "log" => "text/plain",
+        "md" | "markdown" => "text/markdown",
         "csv" => "text/csv",
+        "json" => "application/json",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
         "zip" => "application/zip",
-        "html" => "text/html",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         _ => "application/octet-stream",
     }
 }
@@ -117,7 +126,7 @@ pub fn add(data: &[u8], name: &str, mime: Option<&str>, store: &Store) -> Value 
     if m.starts_with("image/") {
         m = picture_type(data).map_or_else(|| if m == "image/svg+xml" { m.clone() } else { "application/octet-stream".into() }, str::to_owned);
     }
-    let sha = hex(data);
+    let sha = sha256_hex(data);
     if !store.put_file(data, &sha) {
         return json!({ "error": "disk" });
     }
@@ -133,7 +142,3 @@ pub fn save_name(raw: &str) -> String {
     n
 }
 
-/// The shas the notes' blocks name (a file block's `f.sha`), for the sweep after a save.
-pub fn referenced(notes: &[crate::note::Note]) -> std::collections::HashSet<String> {
-    notes.iter().flat_map(crate::note::blocks_in).filter_map(|b| b.get("f")?.get("sha")?.as_str().filter(|s| valid_sha(s)).map(str::to_owned)).collect()
-}

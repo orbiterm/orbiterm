@@ -6,6 +6,11 @@
 //! `notewin.ai.write.*`.
 
 use crate::servers;
+use orbiterm_base::paths;
+#[cfg(windows)]
+use orbiterm_base::program;
+#[cfg(not(windows))]
+use orbiterm_base::shell;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -59,15 +64,7 @@ pub enum Tool {
 pub const TOOLS: [Tool; 4] = [Tool::Claude, Tool::Codex, Tool::Agy, Tool::Cursor];
 
 fn home() -> &'static Path {
-    orbiterm_base::paths::home()
-}
-
-pub fn codex_home() -> PathBuf {
-    std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".codex"))
-}
-
-pub fn cursor_home() -> PathBuf {
-    std::env::var_os("CURSOR_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".cursor"))
+    paths::home()
 }
 
 fn json_file(path: &Path) -> Option<Map<String, Value>> {
@@ -96,29 +93,38 @@ impl Tool {
     /// Whether the tool is on this computer at all.
     pub fn present(self) -> bool {
         match self {
-            Tool::Claude => orbiterm_base::paths::claude().exists() || home().join(".claude.json").exists(),
-            Tool::Codex => codex_home().exists(),
+            Tool::Claude => paths::claude().exists() || home().join(".claude.json").exists(),
+            Tool::Codex => paths::codex().exists(),
             Tool::Agy => ["antigravity-cli", "antigravity", "antigravity-ide"].iter().any(|d| home().join(".gemini").join(d).exists()) || home().join(".gemini/config").exists(),
-            Tool::Cursor => cursor_home().exists(),
+            Tool::Cursor => paths::cursor().exists(),
         }
+    }
+
+    fn adding<'a>(self, name: &'a str, launcher: &'a str) -> Vec<&'a str> {
+        match self {
+            Tool::Claude => vec!["mcp", "add", "--scope", "user", name, "--", launcher],
+            Tool::Codex => vec!["mcp", "add", name, "--", launcher],
+            Tool::Agy | Tool::Cursor => vec!["mcp", "add", name, launcher],
+        }
+    }
+
+    fn removing(self, name: &str) -> Vec<&str> {
+        if self == Tool::Claude { vec!["mcp", "remove", "--scope", "user", name] } else { vec!["mcp", "remove", name] }
     }
 
     /// Adds `launcher` under `name` through the tool's own command. True when it did.
     pub fn add(self, name: &str, launcher: &str) -> bool {
-        match self {
-            Tool::Claude => run(self, &["mcp", "add", "--scope", "user", name, "--", launcher]),
-            Tool::Codex => run(self, &["mcp", "add", name, "--", launcher]),
-            Tool::Agy => run(self, &["mcp", "add", name, launcher]),
-            Tool::Cursor => cursor_set(name, Some(launcher)),
-        }
+        if self == Tool::Cursor { cursor_set(name, Some(launcher)) } else { run(self, &[&self.adding(name, launcher)]) }
+    }
+
+    /// `launcher` in the place of what is under `name`. The tools only take out and add: both in one command line, which goes on
+    /// when the app quits in the middle.
+    pub fn replace(self, name: &str, launcher: &str) -> bool {
+        if self == Tool::Cursor { cursor_set(name, Some(launcher)) } else { run(self, &[&self.removing(name), &self.adding(name, launcher)]) }
     }
 
     pub fn remove(self, name: &str) -> bool {
-        match self {
-            Tool::Claude => run(self, &["mcp", "remove", "--scope", "user", name]),
-            Tool::Codex | Tool::Agy => run(self, &["mcp", "remove", name]),
-            Tool::Cursor => cursor_set(name, None),
-        }
+        if self == Tool::Cursor { cursor_set(name, None) } else { run(self, &[&self.removing(name)]) }
     }
 
     /// What the tool has under `name` now: the command it runs, None when none (read from its own settings file).
@@ -129,17 +135,17 @@ impl Tool {
             Some(s.get("command").and_then(Value::as_str).unwrap_or("").to_owned())
         };
         match self {
-            Tool::Claude => from(orbiterm_base::paths::claude().join(".claude.json")).or_else(|| from(home().join(".claude.json"))),
+            Tool::Claude => from(paths::claude().join(".claude.json")).or_else(|| from(home().join(".claude.json"))),
             Tool::Agy => from(home().join(".gemini/config/mcp_config.json")),
             Tool::Codex => codex_command(name),
-            Tool::Cursor => from(cursor_home().join("mcp.json")),
+            Tool::Cursor => from(paths::cursor().join("mcp.json")),
         }
     }
 }
 
 /// `command = "…"` under `[mcp_servers.<name>]` in Codex's config.toml.
 pub fn codex_command(name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(codex_home().join("config.toml")).ok()?;
+    let text = std::fs::read_to_string(paths::codex().join("config.toml")).ok()?;
     let mut inside = false;
     for raw in text.split('\n') {
         let line = raw.trim();
@@ -163,61 +169,64 @@ pub fn codex_command(name: &str) -> Option<String> {
 
 /// Our server in Cursor's mcp.json, or out of it (`launcher` None).
 pub fn cursor_set(name: &str, launcher: Option<&str>) -> bool {
-    servers::set(&cursor_home().join("mcp.json"), name, launcher.map(|l| json!({ "command": l })))
+    servers::set(&paths::cursor().join("mcp.json"), name, launcher.map(|l| json!({ "command": l })))
 }
 
-/// One of a tool's own commands, from the user's login shell (where the tool is on the PATH). True when it worked.
+/// A tool's own commands, one after the other, from the user's login shell (where the tool is on the PATH). True when the last worked.
 #[cfg(not(windows))]
-fn run(tool: Tool, args: &[&str]) -> bool {
-    let quote = |s: &&str| format!("'{}'", s.replace('\'', "'\\''"));
-    let line = format!("{} {}", tool.name(), args.iter().map(quote).collect::<Vec<_>>().join(" "));
-    let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
-    let mut c = Command::new(shell);
+fn run(tool: Tool, commands: &[&[&str]]) -> bool {
+    let one = |args: &&[&str]| format!("{} {}", tool.name(), args.iter().map(|a| shell::quote(a)).collect::<Vec<_>>().join(" "));
+    let line = commands.iter().map(one).collect::<Vec<_>>().join("; ");
+    let mut c = Command::new(shell::user_shell());
     c.args(["-ilc", &line]);
     finish(c, tool)
 }
 
-/// One of a tool's own commands, run directly. npm's tools are .cmd files, which go through cmd.exe with every word in double quotes;
-/// a word cmd.exe would still read something into isn't run at all (windows/src/notesai.js).
+/// A tool's own commands, one after the other; true when the last worked. One is run directly. npm's tools (.cmd files) and more than
+/// one command go through cmd.exe with every word in double quotes; a word cmd.exe would still read something into isn't given to it
+/// (windows/src/notesai.js).
 #[cfg(windows)]
-fn run(tool: Tool, args: &[&str]) -> bool {
+fn run(tool: Tool, commands: &[&[&str]]) -> bool {
     use std::os::windows::process::CommandExt;
-    let Some(program) = program(tool) else { return false };
+    let Some(program) = program_of(tool) else { return false };
+    let script = program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    let name = program.to_string_lossy();
+    let safe = !commands.iter().copied().flatten().copied().chain([&*name]).any(|w| w.contains(['"', '%', '!', '\r', '\n', '\0']));
+    if !safe && commands.len() > 1 {
+        return commands.iter().fold(false, |_, one| run(tool, &[one]));
+    }
     let mut c;
-    if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")) {
-        let program = program.to_string_lossy();
-        let words: Vec<&str> = std::iter::once(&*program).chain(args.iter().copied()).collect();
-        if words.iter().any(|w| w.contains(['"', '%', '!', '\r', '\n', '\0'])) {
+    if script || commands.len() > 1 {
+        if !safe {
             return false;
         }
-        let line = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
+        let one = |args: &&[&str]| std::iter::once(&*name).chain(args.iter().copied()).map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
+        let line = commands.iter().map(one).collect::<Vec<_>>().join(" & ");
         let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         c = Command::new(root.join("System32").join("cmd.exe"));
         // /s: cmd.exe takes off the outer quotes and runs the line between as it is. /v:off: no !delayed! expansion.
         c.raw_arg(format!("/d /v:off /s /c \"{line}\""));
     } else {
-        c = Command::new(program);
-        c.args(args);
+        c = Command::new(&program);
+        c.args(commands.iter().copied().flatten());
     }
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    c.current_dir(home()).creation_flags(CREATE_NO_WINDOW);
+    c.current_dir(home());
+    program::no_window(&mut c);
     finish(c, tool)
 }
 
-/// The tool's program: on the PATH, else where its installer puts it (the app may have started before the install).
+/// The tool's program: where its installer puts it (the app may have started before the install), else on the PATH.
 #[cfg(windows)]
-fn program(tool: Tool) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+fn program_of(tool: Tool) -> Option<PathBuf> {
     let env = |k: &str, or: &str| std::env::var_os(k).map_or_else(|| home().join(or), PathBuf::from);
-    let (roaming, local) = (env("APPDATA", r"AppData\Roaming"), env("LOCALAPPDATA", r"AppData\Local"));
-    let mut places: Vec<PathBuf> = [".exe", ".cmd"].iter().flat_map(|ext| std::env::split_paths(&path).map(move |d| d.join(format!("{}{ext}", tool.name())))).collect();
-    places.extend(match tool {
-        Tool::Claude => vec![home().join(r".local\bin\claude.exe"), roaming.join(r"npm\claude.cmd")],
-        Tool::Codex => vec![roaming.join(r"npm\codex.cmd")],
-        Tool::Agy => vec![local.join(r"agy\bin\agy.exe")],
+    let npm = env("APPDATA", r"AppData\Roaming").join("npm");
+    let own = match tool {
+        Tool::Claude => vec![home().join(r".local\bin"), npm],
+        Tool::Codex => vec![npm],
+        Tool::Agy => vec![env("LOCALAPPDATA", r"AppData\Local").join(r"agy\bin")],
         Tool::Cursor => vec![],
-    });
-    places.into_iter().find(|p| p.is_absolute() && p.is_file())
+    };
+    program::find(&[tool.name()], &own)
 }
 
 fn finish(mut c: Command, tool: Tool) -> bool {
@@ -253,11 +262,16 @@ pub fn sync(name: String, launcher: Option<PathBuf>, done: impl FnOnce() + Send 
                 if on && now.as_deref().is_some_and(|n| same_path(n, &launcher)) {
                     continue;
                 }
-                // (Cursor's gets the new launcher in its place.)
-                if now.is_some() && !(on && tool == Tool::Cursor) {
-                    tool.remove(&name);
-                }
-                if on && !tool.add(&name, &launcher) {
+                let took = match (on, now) {
+                    (true, Some(_)) => tool.replace(&name, &launcher),
+                    (true, None) => tool.add(&name, &launcher),
+                    (false, Some(_)) => {
+                        tool.remove(&name);
+                        true
+                    }
+                    (false, None) => true,
+                };
+                if !took {
                     tracing::warn!("{} didn't take the notes' server", tool.name());
                 }
             }
@@ -270,11 +284,3 @@ pub fn sync(name: String, launcher: Option<PathBuf>, done: impl FnOnce() + Send 
     }
 }
 
-/// For Settings: the mode, whether the server is in this build, and which tools have it.
-pub fn state(name: &str, has_launcher: bool) -> Value {
-    let mut tools = Map::new();
-    for t in TOOLS.iter().copied().filter(|t| t.present()) {
-        tools.insert(t.name().into(), t.registered(name).is_some().into());
-    }
-    json!({ "mode": mode().name(), "ready": has_launcher, "tools": tools, "outsideWriteNeedsType": false })
-}

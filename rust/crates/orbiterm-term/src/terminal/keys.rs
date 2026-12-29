@@ -96,6 +96,15 @@ pub(super) fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
+    #[cfg(target_os = "macos")]
+    {
+        vt.option_as_alt = match gpui_macos::option_as_alt() {
+            gpui_macos::OptionAsAlt::None => GHOSTTY_OPTION_AS_ALT_FALSE,
+            gpui_macos::OptionAsAlt::Both => GHOSTTY_OPTION_AS_ALT_TRUE,
+            gpui_macos::OptionAsAlt::Left => GHOSTTY_OPTION_AS_ALT_LEFT,
+            gpui_macos::OptionAsAlt::Right => GHOSTTY_OPTION_AS_ALT_RIGHT,
+        };
+    }
     Some(vt.encode_key(key, mods, consumed, text.as_deref(), unshifted))
 }
 

@@ -3,13 +3,14 @@
 
 use crate::host::host;
 use crate::motion::{bezier, into, mix, out, part, slowly};
-use crate::places::{self, Entry, Listing, Place, Places};
-use crate::slots::{self, Set, Shown, Slot};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
-use orbiterm_base::{now_ms, paths, t, tp};
+use orbiterm_base::folders::tildify;
+use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
+use orbiterm_model::places::{self, Entry, Listing, Place, Places};
+use orbiterm_model::slots::{self, Set, Shown, Slot};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_ui::controls::{Look, button, off};
 use orbiterm_ui::menu::{Item, Menu};
@@ -17,7 +18,6 @@ use orbiterm_ui::scope::cpx;
 use orbiterm_ui::shape::spaced;
 use orbiterm_ui::{c, ca, em, icon, layer, mono, one_line};
 use std::collections::HashMap;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 mod view;
@@ -67,6 +67,8 @@ pub struct Picker {
     fwd: Vec<String>,
     show_hidden: bool,
     filter: Entity<InputState>,
+    /// The window's own: keys reach the picker wherever Tab has put the focus, as main's listener is on the whole page.
+    root: FocusHandle,
     query: String,
     places: Option<Places>,
     slots: Vec<Option<Shown>>,
@@ -115,6 +117,11 @@ pub fn close_picker(window: &mut Window, cx: &mut App) {
 pub fn open_picker(options: Options, window: &mut Window, cx: &mut App) {
     let title = t(if options.worktree { "overlay.worktree.title" } else { "overlay.terminal.title" });
     show(Picker::make(title, t("overlay.choose"), options.worktree, true, "~/Documents/Repos".into(), None, None, window, cx), window, cx);
+}
+
+/// Whether the window has the folder picker open (a name sheet over it says "Back" where it would say "Cancel").
+pub fn picker_open(window: &Window, cx: &App) -> bool {
+    current(cx).is_some_and(|(at, _)| at == window.window_handle())
 }
 
 /// The picker to choose one folder (the Ring's empty slice): `on_pick` gets it, `on_cancel` runs when it is left.
@@ -172,6 +179,7 @@ impl Picker {
                 fwd: Vec::new(),
                 show_hidden: false,
                 filter,
+                root: cx.focus_handle(),
                 query: String::new(),
                 places: None,
                 slots: Vec::new(),
@@ -470,7 +478,9 @@ impl Picker {
                 let _ = this.update(cx, |p, cx| f(p, i, window, cx));
             }
         };
-        let mut items = vec![Item::Off(s.display.clone().into()), Item::new(t("picker.menu.terminal"), go(|p, i, window, cx| p.tile_click(i, window, cx)))];
+        // The path is the menu's title, cut at the end where main cuts it (about 260 px).
+        let shown: String = if s.display.chars().count() > 44 { s.display.chars().take(43).collect::<String>() + "\u{2026}" } else { s.display.clone() };
+        let mut items = vec![Item::off(shown.into()), Item::new(t("picker.menu.terminal"), go(|p, i, window, cx| p.tile_click(i, window, cx)))];
         if s.git && !s.missing && self.wt_ok {
             items.push(Item::new(t("picker.menu.worktree"), go(|p, i, window, cx| {
                 let dir = p.slots[i].as_ref().map(|s| s.dir.clone());
@@ -532,12 +542,6 @@ fn since(ms: f64) -> String {
     }
 }
 
-/// The path cut from its left, so the folder's own name always shows.
-fn tail(path: &str, keep: usize) -> String {
-    let n = path.chars().count();
-    if n <= keep { path.to_owned() } else { format!("…{}", path.chars().skip(n - keep + 1).collect::<String>()) }
-}
-
 fn glyph(icon: Option<&str>) -> &'static str {
     match icon {
         Some("home") => "⌂",
@@ -550,7 +554,7 @@ fn glyph(icon: Option<&str>) -> &'static str {
 }
 
 fn tild(path: &str) -> String {
-    paths::tilde(Path::new(path))
+    tildify(path)
 }
 
 /// The folder a shown path is in: "~/Repos" for "~/Repos/app", "/" for "/app", a drive's root as "C:\".
@@ -609,7 +613,7 @@ impl Render for Picker {
         } else {
             window_el.into_any_element()
         };
-        let focus = self.filter.read(cx).focus_handle(cx);
+        let focus = self.root.clone();
         let dim = 0.32 * part(self.opened, 0.0, 200.0) * (1.0 - self.closing.map_or(0.0, |c| part(c, 200.0, 250.0)));
         div()
             .id("picker")

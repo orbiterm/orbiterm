@@ -84,6 +84,7 @@ impl OrbChip {
     /// left the old one.
     fn show(&mut self, delta: i64, cx: &mut Context<Self>) {
         let from = self.number();
+        orbiterm_ui::announce::announce(tp("cloud.orb.live", &[("delta", &orbs::orb_text(delta, true)), ("balance", &orbs::orb_text(self.balance(), false))]), orbiterm_ui::announce::Weight::Soon, cx);
         let wait = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(1100)).await;
             let _ = this.update(cx, |this, cx| {
@@ -191,7 +192,7 @@ impl Render for OrbChip {
         let gain = change.is_some_and(|d| d > 0);
         let number = match change {
             Some(d) => div().text_color(c(if d > 0 { "amber" } else { "red-soft" })).font_weight(FontWeight::BOLD).child(format!("{}{}", if d < 0 { '\u{2212}' } else { '+' }, orbs::orb_num(d.abs()))),
-            None => div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(orbs::orb_num(self.number())),
+            None => div().text_color(c("hi")).font_weight(FontWeight(650.0)).child(orbs::orb_num(self.number())),
         };
         let icon = coin(18.0);
         let icon = if gain {
@@ -246,7 +247,7 @@ impl Render for OrbChip {
             .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(icon)
-            .child(number.text_size(u(14.0)))
+            .child(number.text_size(u(14.0)).font_features(FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))))
             .children(light);
         let at = self.at.get();
         let pop = self.open.then(|| {

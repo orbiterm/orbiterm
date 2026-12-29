@@ -6,11 +6,9 @@ use crate::{cleanup, desk};
 use gpui::*;
 use orbiterm_base::{paths, proc};
 use orbiterm_cloud::platform;
-use orbiterm_engine::runaways::{Item, Left};
-use orbiterm_engine::support::tildify;
-use orbiterm_ui::online::{Online, OnlineEvent};
-use orbiterm_map::map;
-use serde_json::{Value, json};
+use orbiterm_engine::runaways::Left;
+use orbiterm_base::folders::tildify;
+use orbiterm_map::map::{self, TermIn};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -50,21 +48,7 @@ impl map::Host for ForMap {
 
 pub fn init(cx: &mut App) {
     map::set_host(Rc::new(ForMap), cx);
-    cleanup::on_runaways(tell_runaways, cx);
-    if let Some(online) = Online::global(cx) {
-        cx.subscribe(&online, |_, event: &OnlineEvent, cx| {
-            if matches!(event, OnlineEvent::Live(v) if v["type"] == "nudge") {
-                map::nudge_core(cx);
-            }
-        })
-        .detach();
-    }
-}
-
-fn tell_runaways(found: &[Item], cx: &mut App) {
-    if let Ok(json) = serde_json::to_string(found) {
-        map::set_runaways(&json, cx);
-    }
+    cleanup::on_runaways(map::set_runaways, cx);
 }
 
 /// The map is on the screen (the dashboard's panel draws it): the terminals and the runaways are looked at while it is.
@@ -72,7 +56,7 @@ pub fn watch(cx: &mut App) {
     if FEEDING.replace(true) {
         return;
     }
-    tell_runaways(&cleanup::found(cx).0, cx);
+    map::set_runaways(&cleanup::found(cx).0, cx);
     feed(cx);
 }
 
@@ -80,18 +64,18 @@ pub fn watch(cx: &mut App) {
 /// nobody has touched the computer.
 fn feed(cx: &mut App) {
     FEED.set(Some(cx.spawn(async move |cx| {
-        let (mut before, mut told) = (Use::new(), String::new());
+        let (mut before, mut told) = (Use::new(), None);
         while cx.update(|cx| map::shown(cx)) {
             let (shells, left) = cx.update(|cx| (plain_shells(cx), cleanup::found(cx).1));
-            let (now, json, idle) = cx.background_spawn(async move { measure(shells, left, before) }).await;
+            let (now, cars, idle) = cx.background_spawn(async move { measure(shells, left, before) }).await;
             before = now;
             cx.update(|cx| {
-                if json != told {
-                    map::set_terminals(&json, cx);
+                if told.as_ref() != Some(&cars) {
+                    map::set_terminals(cars.clone(), cx);
                 }
                 map::set_idle(idle, cx);
             });
-            told = json;
+            told = Some(cars);
             cx.background_executor().timer(Duration::from_secs(2)).await;
         }
         FEEDING.set(false);
@@ -108,7 +92,7 @@ fn plain_shells(cx: &mut App) -> Vec<(String, proc::Pid, String)> {
 type Use = HashMap<proc::Pid, (u64, Instant)>;
 
 /// The map's cars, and what each program had used of the processor by now.
-fn measure(shells: Vec<(String, proc::Pid, String)>, left: Vec<Left>, before: Use) -> (Use, String, f64) {
+fn measure(shells: Vec<(String, proc::Pid, String)>, left: Vec<Left>, before: Use) -> (Use, Vec<TermIn>, f64) {
     let mut now = Use::new();
     // Percent of a core since the last look.
     let mut busy = |key: proc::Pid, all: &[proc::Pid]| {
@@ -118,25 +102,31 @@ fn measure(shells: Vec<(String, proc::Pid, String)>, left: Vec<Left>, before: Us
         before.get(&key).filter(|b| used >= b.0).map_or(0.0, |b| (used - b.0) as f64 / at.duration_since(b.1).as_nanos().max(1) as f64 * 100.0).round()
     };
     let folder = |cwd: &str| Path::new(cwd).file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let mut cars: Vec<Value> = Vec::new();
+    let mut cars: Vec<TermIn> = Vec::new();
     for (id, shell, cwd) in shells {
         let cwd = proc::cwd(shell).map_or(cwd, |p| p.to_string_lossy().into_owned());
         let cwd = if cwd.is_empty() { paths::home().to_string_lossy().into_owned() } else { cwd };
         let jobs = proc::descendants(shell, 8);
-        let cpu = if jobs.is_empty() { 0.0 } else { busy(shell, &jobs) };
+        let cpu = if jobs.is_empty() { 0.0 } else { busy(shell, &jobs) as f32 };
         let cmd = jobs.first().and_then(|p| proc::arguments(*p)).map(label).unwrap_or_default();
-        cars.push(json!({ "id": id, "cwd": tildify(Some(&cwd)), "dir": folder(&cwd), "cmd": cmd, "running": !jobs.is_empty(), "cpu": cpu }));
+        cars.push(TermIn { id, cwd: tildify(&cwd), dir: folder(&cwd), cmd, running: !jobs.is_empty(), cpu, ..Default::default() });
     }
     for l in left {
         let all: Vec<proc::Pid> = std::iter::once(l.pid).chain(proc::descendants(l.pid, 8)).collect();
         let cpu = busy(l.pid, &all);
-        cars.push(json!({
-            "id": format!("left:{}:{}", l.pid, l.started as i64), "cwd": tildify(Some(&l.cwd)), "dir": folder(&l.cwd),
-            "cmd": label(l.args), "running": true, "cpu": cpu, "left": true, "pid": l.pid, "started": l.started,
-        }));
+        cars.push(TermIn {
+            id: format!("left:{}:{}", l.pid, l.started as i64),
+            cwd: tildify(&l.cwd),
+            dir: folder(&l.cwd),
+            cmd: label(l.args),
+            running: true,
+            cpu: cpu as f32,
+            left: true,
+            pid: Some(l.pid.into()),
+        });
     }
-    cars.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    (now, Value::Array(cars).to_string(), platform::idle_seconds())
+    cars.sort_by(|a, b| a.id.cmp(&b.id));
+    (now, cars, platform::idle_seconds())
 }
 
 /// A command line as a car's sign: programs without their folders, `node` before a script left out, 48 characters.

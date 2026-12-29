@@ -12,10 +12,7 @@ pub fn u(size: f32) -> Rems {
     em(size / orbiterm_ui::TEXT)
 }
 
-/// The font of labels and hints: the interface font, and the system's where that is the monospaced one.
-pub fn sans() -> SharedString {
-    shape::ui_font().unwrap_or_else(|| shape::family_of("system"))
-}
+pub use orbiterm_ui::shape::sans;
 
 /// A group: its heading over a box with its rows.
 pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
@@ -329,20 +326,6 @@ pub fn over_dimmed(free: bool, focus: &FocusHandle, alpha: f32) -> Stateful<Div>
         .when(free, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| layer::close_sheet(window, cx)))
 }
 
-const LOGO: &[u8] = include_bytes!("../../../../mac/Resources/web/logo.png");
-
-struct Logo(Option<std::sync::Arc<RenderImage>>);
-impl Global for Logo {}
-
-/// The app's logo as a picture, decoded once.
-pub fn logo(cx: &mut App) -> Option<std::sync::Arc<RenderImage>> {
-    if cx.try_global::<Logo>().is_none() {
-        let made = orbiterm_ui::pictures::decode(LOGO, 96).ok().map(std::sync::Arc::new);
-        cx.set_global(Logo(made));
-    }
-    cx.global::<Logo>().0.clone()
-}
-
 /// The glass of a dialog: dark from the top, the accent's glow in the top two fifths.
 pub fn glass(d: Div) -> Div {
     orbiterm_ui::layer::dialog_ground(d)
@@ -381,13 +364,13 @@ pub fn lights() -> Div {
         .flex()
         .gap(u(8.0))
         .mr(u(4.0))
-        .child(div().id("sheet-close").flex_none().size(u(12.0)).rounded_full().bg(rgb(0xff5f57)).cursor(shape::pointer()).aria_label(orbiterm_base::t("common.close")).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+        .child(div().id("sheet-close").flex_none().size(u(12.0)).rounded_full().bg(rgb(0xff5f57)).cursor(shape::pointer()).aria_label(orbiterm_base::t("common.close")).tooltip(orbiterm_ui::tip(orbiterm_base::t("cheatsheet.close"))).on_click(|_, window, cx| layer::close_sheet(window, cx)))
         .child(light())
         .child(light())
 }
 
 /// The title bar of a sheet: the logo and the name, with the window's lights where today's page has them.
-pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool, cx: &mut App) -> Div {
+pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool) -> Div {
     div()
         .flex()
         .flex_none()
@@ -400,7 +383,7 @@ pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool, cx: &mut A
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
         .child(orbiterm_ui::chrome::title_grid())
         .when(with_lights, |d| d.child(lights()))
-        .children(logo(cx).map(|l| img(l).h(u(16.0)).w(u(16.0 * 404.0 / 320.0)).flex_none()))
+        .children(orbiterm_ui::pictures::title_logo(16.0, u))
         .child(shape::spaced(&title.into(), 0.14, u(12.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).line_height(relative(1.4)))
 }
 

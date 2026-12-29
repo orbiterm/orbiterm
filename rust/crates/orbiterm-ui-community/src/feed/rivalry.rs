@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_cloud::{social, xp};
+use orbiterm_ui::person::rank_color;
 use orbiterm_ui::{self as ui, c, em, online};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -88,11 +89,6 @@ impl Rivalry {
     }
 }
 
-fn rank_color(level: i64) -> Hsla {
-    let (r, g, b) = xp::rank(level.max(1)).color;
-    rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
-}
-
 /// The rounded square with a picture or the first letter (leaderboard.css `.bd-av`).
 fn avatar(p: &Person, name: &str, rc: Hsla, cx: &mut App) -> Div {
     let picture = p.avatar.as_deref().and_then(|u| ui::pictures::picture(u, 96, cx));
@@ -117,7 +113,9 @@ impl Render for Rivalry {
         let me_name = t("community.you");
         let their = self.friend.name.clone();
         let aria = tp("community.h2h.aria", &[("you", &you.to_string()), ("name", &their), ("them", &them.to_string())]);
-        let (my_av, their_av) = (avatar(&self.me, &me_name, rank_color(self.me.level), cx), avatar(&self.friend, &their, rc, cx));
+        // Your own name, as the saved one when the profile gave none: the picture's letter is its first.
+        let mine = if self.me.name.is_empty() { online::Online::global(cx).and_then(|o| o.read(cx).state.hacker_name.clone()).unwrap_or_else(|| me_name.clone()) } else { self.me.name.clone() };
+        let (my_av, their_av) = (avatar(&self.me, &mine, rank_color(self.me.level), cx), avatar(&self.friend, &their, rc, cx));
         let side = |name: String, xp: i64| {
             div()
                 .flex_1()

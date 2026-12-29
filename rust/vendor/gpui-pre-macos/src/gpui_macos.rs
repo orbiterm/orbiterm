@@ -43,6 +43,7 @@ pub(crate) use platform::*;
 pub(crate) use window::*;
 
 pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
+// ORBITERM: `ask_before_quitting`.
 pub use platform::{MacPlatform, ask_before_quitting};
 
 trait BoolExt {

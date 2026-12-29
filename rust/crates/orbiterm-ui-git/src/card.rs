@@ -154,7 +154,7 @@ impl SourceControl {
                 .child(al_toggle("whitespace", "whitespace", t("git.showWhitespace"), !st.ignore_trim).act(cx, |this, _, _, cx| this.set_toggles(|t| t.ignore_trim = !t.ignore_trim, cx)))
                 .child(al_toggle("collapse", "map", t("git.collapseUnchanged"), st.collapse).act(cx, |this, _, _, cx| this.set_toggles(|t| t.collapse = !t.collapse, cx)))
                 .child(al_toggle("inline", if st.inline { "diff-single" } else { "split-horizontal" }, t("git.toggleInline"), st.inline).act(cx, |this, _, _, cx| this.set_toggles(|t| t.inline = !t.inline, cx)))
-                .child(al("editor-menu", "ellipsis", t("git.moreActions")).act(cx, Self::diff_menu));
+                .child(al("editor-menu", "ellipsis", t("git.moreActions")).act_menu(cx, Self::diff_menu));
         };
         let editor = &self.files.read(cx).editor;
         let mode = editor.tab(id).map_or(Mode::Code, |t| t.mode);
@@ -203,7 +203,7 @@ impl SourceControl {
         }
     }
 
-    fn diff_menu(&mut self, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn diff_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let st = self.toggles(cx);
         let items = vec![
             Self::item(cx, t(if st.inline { "git.menu.sideBySide" } else { "git.menu.inline" }), |this, _, cx| this.set_toggles(|t| t.inline = !t.inline, cx)),
@@ -212,7 +212,7 @@ impl SourceControl {
             Item::Separator,
             Self::item(cx, t("git.openFile"), |this, window, cx| this.open_diffs_file(window, cx)),
         ];
-        self.open_menu(items, ev, window, cx);
+        self.open_menu(items, at, window, cx);
     }
 
     // ---------- the path ----------

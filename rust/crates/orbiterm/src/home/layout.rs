@@ -159,8 +159,15 @@ impl Layout {
 
     /// Its share of the area's room; 0: as tall as what is in it.
     pub fn share(&self, id: &'static str, area: Area) -> f32 {
-        let own = own_share(id);
-        self.kept.grow.get(id).copied().unwrap_or(if own == 0.0 && area == Area::Bottom { 1.0 } else { own }) as f32
+        let of = |id: &'static str| {
+            let own = own_share(id);
+            self.kept.grow.get(id).copied().unwrap_or(if own == 0.0 && area == Area::Bottom { 1.0 } else { own })
+        };
+        let mine = of(id);
+        // Shares kept as parts of 1 (the file carries them so) sum to less when a panel is hidden, and a flex line whose grows
+        // sum below 1 leaves the rest of the room empty: they are taken as parts of what is shown.
+        let shown: f64 = self.all(area).iter().filter(|p| !self.hidden(p)).map(|p| of(*p)).sum();
+        (if shown > 0.0 && shown < 1.0 { mine / shown } else { mine }) as f32
     }
 
     /// Puts a panel before `before` in an area, at its end when there is none.

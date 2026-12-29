@@ -53,7 +53,7 @@ impl Rest {
 /// Where the pointer is, the window under it, what the dragged one would become there, and whether that is well inside.
 fn hit(dragged: &WeakEntity<Workspace>, window: &Window, cx: &mut App) -> Option<(Point<Pixels>, Entity<Workspace>, Landing, bool)> {
     let at = native::pointer(window)?;
-    let (to, inside) = Desk::global(cx).update(cx, |d, cx| d.under(at, window, cx))?;
+    let (to, inside) = Desk::global(cx).update(cx, |d, cx| d.under(at, window, true, cx))?;
     let (landing, deep) = to.read(cx).landing(inside)?;
     // As the window can: all its tabs for the tabs, its tab in front for a split.
     let dragged = dragged.upgrade()?;

@@ -2,7 +2,8 @@
 //! they write times and names.
 
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
-use orbiterm_base::{i18n, t, tp};
+use orbiterm_base::{dates, i18n, t, tp};
+pub use orbiterm_base::json::{flag, int as count, millis, text};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -11,33 +12,6 @@ static MODERATING: AtomicBool = AtomicBool::new(false);
 
 pub fn set_moderating(on: bool) {
     MODERATING.store(on, Ordering::Relaxed);
-}
-
-pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
-    v.get(k).and_then(Value::as_str).unwrap_or("")
-}
-
-pub fn count(v: &Value, k: &str) -> i64 {
-    v.get(k).and_then(Value::as_i64).unwrap_or(0)
-}
-
-pub fn flag(v: &Value, k: &str) -> bool {
-    match v.get(k) {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(_) => true,
-    }
-}
-
-/// A time the API sends (an ISO string, or milliseconds) in milliseconds.
-pub fn millis(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::String(s)) => DateTime::parse_from_rfc3339(s).map_or(0, |d| d.timestamp_millis()),
-        Some(v) => v.as_f64().map_or(0, |n| n as i64),
-        None => 0,
-    }
 }
 
 pub fn tag4(n: i64) -> String {
@@ -51,6 +25,8 @@ pub struct Person {
     pub name: String,
     pub tag: i64,
     pub level: i64,
+    /// `xp.level` of the person's own object: the notice cards read only this.
+    pub xp_level: i64,
     pub avatar: Option<String>,
     pub admin: bool,
 }
@@ -61,7 +37,8 @@ impl Person {
             id: text(v, "id").into(),
             name: text(v, "name").into(),
             tag: count(v, "tag"),
-            level: count(v, "level").max(count(&v["xp"], "level")),
+            level: count(v, "level"),
+            xp_level: count(&v["xp"], "level"),
             avatar: v.get("avatar").and_then(Value::as_str).filter(|a| !a.is_empty()).map(str::to_owned),
             admin: v.get("admin") == Some(&Value::Bool(true)),
         }
@@ -282,28 +259,6 @@ impl Me {
     }
 }
 
-// ----- how a friend's state reads -----
-
-pub fn presence_label(presence: &str, afk: bool) -> String {
-    if afk && presence == "idle" {
-        return t("social.presence.afk");
-    }
-    match presence {
-        "online" | "idle" | "dnd" | "invisible" | "offline" => t(&format!("social.presence.{presence}")),
-        other => other.to_owned(),
-    }
-}
-
-/// The colour token of a presence (`--st` in messages.css).
-pub fn presence_token(presence: &str) -> &'static str {
-    match presence {
-        "online" => "green",
-        "idle" => "amber",
-        "dnd" => "red",
-        _ => "dim",
-    }
-}
-
 // ----- times -----
 
 fn local(ms: i64) -> DateTime<Local> {
@@ -312,19 +267,6 @@ fn local(ms: i64) -> DateTime<Local> {
 
 pub fn now() -> i64 {
     Local::now().timestamp_millis()
-}
-
-/// "3:45 PM", in Turkish "15:45".
-pub fn clock(ms: i64) -> String {
-    let d = local(ms);
-    if i18n::lang() == "tr" {
-        return format!("{:02}:{:02}", d.hour(), d.minute());
-    }
-    let h = match d.hour() % 12 {
-        0 => 12,
-        h => h,
-    };
-    format!("{h}:{:02} {}", d.minute(), if d.hour() < 12 { "AM" } else { "PM" })
 }
 
 /// A line's own time beside it, the clock without AM/PM.
@@ -340,22 +282,15 @@ pub fn gutter(ms: i64) -> String {
     format!("{h}:{:02}", d.minute())
 }
 
-const WEEKDAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const WEEKDAYS_TR: [&str; 7] = ["Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"];
-const MONTHS_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const MONTHS_TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
-
 fn weekday_long(d: &DateTime<Local>) -> &'static str {
-    (if i18n::lang() == "tr" { WEEKDAYS_TR } else { WEEKDAYS_EN })[d.weekday().num_days_from_monday() as usize]
+    dates::weekday(d.weekday().num_days_from_monday() as usize)
 }
 
 /// A day's line: "Wednesday, November 12, 2025", in Turkish "12 Kasım 2025 Çarşamba".
 pub fn day_line(ms: i64) -> String {
     let d = local(ms);
-    if i18n::lang() == "tr" {
-        return format!("{} {} {} {}", d.day(), MONTHS_TR[d.month0() as usize], d.year(), weekday_long(&d));
-    }
-    format!("{}, {} {}, {}", weekday_long(&d), MONTHS_EN[d.month0() as usize], d.day(), d.year())
+    let (day, name) = (dates::day_text(d.day(), d.month(), Some(d.year())), weekday_long(&d));
+    if i18n::lang() == "tr" { format!("{day} {name}") } else { format!("{name}, {day}") }
 }
 
 fn days_ago(ms: i64) -> i64 {
@@ -373,7 +308,7 @@ fn medium_date(ms: i64) -> String {
 /// A block's stamp: "3:45 PM" today, "Yesterday 3:45 PM", the weekday within five days, else the date.
 pub fn stamp(ms: i64) -> String {
     let n = days_ago(ms);
-    let time = clock(ms);
+    let time = orbiterm_ui::fmt::time_of_day(ms as f64);
     if n <= 0 {
         time
     } else if n == 1 {
@@ -387,7 +322,7 @@ pub fn stamp(ms: i64) -> String {
 
 /// A time's tooltip: the date and the clock.
 pub fn full(ms: i64) -> String {
-    format!("{}, {}", medium_date(ms), clock(ms))
+    format!("{}, {}", medium_date(ms), orbiterm_ui::fmt::time_of_day(ms as f64))
 }
 
 /// The day a time falls on, to tell where a new day starts.
@@ -420,83 +355,7 @@ pub fn request_when(ms: i64) -> String {
     if days_ago(ms) == 1 { t("common.time.yesterday") } else { day_month(ms) }
 }
 
-/// "just now", "3 min ago", "2 h ago" (the notices' "last said … · {ago}").
-pub fn ago(ms: i64) -> String {
-    let m = ((now() - ms) / 60_000).max(0);
-    if m < 1 {
-        t("common.time.now")
-    } else if m < 60 {
-        tp("common.time.min", &[("count", &m.to_string())])
-    } else if m < 1440 {
-        tp("common.time.hour", &[("count", &(m / 60).to_string())])
-    } else {
-        tp("common.time.day", &[("count", &(m / 1440).to_string())])
-    }
-}
-
 /// "42 min", "1h 20m": a friend's seconds today.
 pub fn active(seconds: i64) -> String {
     orbiterm_cloud::xp::dur(seconds)
-}
-
-// ----- text that holds <b>, <em>, <q> from the catalogs -----
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Tone {
-    Plain,
-    Bold,
-    Quote,
-}
-
-/// A catalog text's few tags (`<b>`, `<em>`, `<q>`) read into pieces, and only then its `{values}` put in: a name or a message
-/// that holds a tag stays text.
-pub fn rich(src: &str, values: &[(&str, &str)]) -> Vec<(String, Tone)> {
-    let mut out: Vec<(String, Tone)> = Vec::new();
-    let mut tone = Tone::Plain;
-    let mut rest = src;
-    let mut push = |text: &str, tone: Tone| {
-        if text.is_empty() {
-            return;
-        }
-        let mut text = text.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-        // One pass from the left: a value that holds "{ago}" isn't filled in again.
-        let mut from = 0;
-        while let Some((at, (key, value))) = values.iter().filter_map(|v| text[from..].find(&format!("{{{}}}", v.0)).map(|i| (i + from, v))).min_by_key(|(i, _)| *i) {
-            text.replace_range(at..at + key.len() + 2, value);
-            from = at + value.len();
-        }
-        out.push((text, tone));
-    };
-    while let Some(open) = rest.find('<') {
-        let Some(close) = rest[open..].find('>') else { break };
-        let next = match &rest[open + 1..open + close] {
-            "b" | "em" => Tone::Bold,
-            "q" => Tone::Quote,
-            _ => Tone::Plain,
-        };
-        push(&rest[..open], tone);
-        if next == Tone::Quote {
-            push("\u{201C}", tone);
-        } else if tone == Tone::Quote {
-            push("\u{201D}", next);
-        }
-        tone = next;
-        rest = &rest[open + close + 1..];
-    }
-    push(rest, tone);
-    out
-}
-
-/// The same without its tags.
-pub fn plain(src: &str, values: &[(&str, &str)]) -> String {
-    rich(src, values).into_iter().map(|s| s.0).collect()
-}
-
-/// What a message says in one line, for previews: code says so, an older encrypted one says that.
-pub fn preview(body: &str, sealed: bool) -> String {
-    if sealed {
-        return t("social.preview.sealed");
-    }
-    let text = crate::text::strip_code(body);
-    if text.is_empty() && body.contains("```") { t("social.preview.code") } else { text }
 }

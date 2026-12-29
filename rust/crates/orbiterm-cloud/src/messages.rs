@@ -2,6 +2,7 @@
 //! the data side of messages.js and Messages.swift (the windows are the UI's). The old end-to-end copies are `unseal`'s.
 
 use crate::client::{ApiError, ApiResult, Client, enc};
+use orbiterm_base::text::cut_utf16;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -82,7 +83,7 @@ pub fn send(c: &Client, friend: &str, uuid: &str, body: &str, reply: Option<&Rep
     }
     let mut b = json!({ "to": friend, "body": body, "uuid": uuid });
     if let Some(r) = reply {
-        b["reply"] = json!({ "uuid": r.uuid, "mine": r.mine, "text": cut(r.text, QUOTE_MAX) });
+        b["reply"] = json!({ "uuid": r.uuid, "mine": r.mine, "text": cut_utf16(r.text, QUOTE_MAX) });
     }
     #[derive(Default, Deserialize)]
     #[serde(default)]
@@ -90,17 +91,6 @@ pub fn send(c: &Client, friend: &str, uuid: &str, body: &str, reply: Option<&Rep
         message: Message,
     }
     c.post::<Answer>("v1/messages", &b).map(|a| a.message)
-}
-
-/// The start of a text, at most `max` UTF-16 units (JavaScript's and the API's length), never half a character.
-pub(crate) fn cut(s: &str, max: usize) -> String {
-    let mut n = 0;
-    s.chars()
-        .take_while(|c| {
-            n += c.len_utf16();
-            n <= max
-        })
-        .collect()
 }
 
 /// Marks a chat read up to now, its attacks and nudges too.

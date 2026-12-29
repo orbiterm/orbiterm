@@ -5,13 +5,14 @@ use crate::activity;
 use crate::desk::{self, Desk};
 use crate::home::Home;
 use crate::hub::{Hub, HubEvent};
+use crate::ui::announce::{Weight, announce};
 use crate::ui::online::{Online, OnlineEvent};
 use crate::window::{self, main_workspace};
 use crate::workspace::Workspace;
 use crate::{native, pin};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::prefs;
+use orbiterm_base::{prefs, t};
 use orbiterm_cloud::platform;
 use orbiterm_ui_settings::{self as settings, Changed, MascotAsset};
 use orbiterm_mascot::{self as mascot, Asset};
@@ -157,6 +158,25 @@ fn tell_profile(cx: &mut App) {
     orbiterm_ui_profile::profile::set_own_mascot(Some(level), cx);
 }
 
+thread_local! {
+    /// The last word on her download: 0 missing, 1 on its way, 2 failed, 3 here.
+    static SAID: Cell<Option<u8>> = const { Cell::new(None) };
+}
+
+/// A screen reader hears that her download began, ended or failed.
+fn say_download(cx: &App) {
+    let (now, key) = match mascot::mascot_asset(cx) {
+        Some(Asset::Missing) => (0, ""),
+        Some(Asset::Downloading { .. }) => (1, "cloud.mascot.downloading"),
+        Some(Asset::Failed) => (2, "cloud.mascot.failedShort"),
+        Some(Asset::Ready) => (3, "cloud.mascot.ready"),
+        None => return,
+    };
+    if SAID.replace(Some(now)).is_some_and(|before| before != now) && !key.is_empty() {
+        announce(t(key), Weight::Soon, cx);
+    }
+}
+
 pub fn init(window: &mut Window, cx: &mut App) {
     mascot::init(
         Rc::new(Hands),
@@ -165,6 +185,7 @@ pub fn init(window: &mut Window, cx: &mut App) {
             crate::keys::bind(cx);
             wake(cx);
             tell_profile(cx);
+            say_download(cx);
         },
         cx,
     );

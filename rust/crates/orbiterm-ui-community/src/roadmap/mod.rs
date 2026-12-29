@@ -328,23 +328,6 @@ impl Roadmap {
         .detach();
     }
 
-    // ----- for pictures and programs that only draw -----
-
-    /// Puts an update list into the open sheet, as if the server had answered.
-    pub fn preview_updates(&mut self, id: i64, list: Vec<Update>) {
-        self.ups = (id, Ups::Ready(list));
-    }
-
-    /// Shows the reward of a merged task.
-    pub fn preview_reward(&mut self, id: i64) {
-        self.reward = id;
-    }
-
-    /// Shows the line of a fourth tap.
-    pub fn preview_nudge(&mut self) {
-        self.nudge = true;
-    }
-
     // ----- the sheet -----
 
     /// Opens (or, with 0, closes) a task's sheet.

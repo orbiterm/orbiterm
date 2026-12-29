@@ -13,14 +13,16 @@ use orbiterm_base::{proc, t, tp};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_git::nudge::{self, Offer};
 use orbiterm_git::ship::{ChecksKind, Phase, WorktreeStatus, phase};
-use orbiterm_git::ship_state::create_keys;
+use orbiterm_git::ship_state::{ShipEvent, create_keys};
 use orbiterm_git::worktrees::{self as trees, Created, WorktreeInfo};
 use orbiterm_git::{model_source, ship_state};
 use orbiterm_model::accounts::{ClaudeAccounts, DEFAULT_ID};
 use orbiterm_model::launch::{self, AccountPick};
+use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_model::streamer;
 use orbiterm_notes::mcp::SHARED;
 use orbiterm_term::session;
+use orbiterm_ui::announce::{Weight, announce};
 use orbiterm_ui_git::{self as git, Moving, NewOptions};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -56,6 +58,10 @@ pub fn init(cx: &mut App) {
         cx.spawn(async move |cx| {
             while let Ok(event) = events.recv().await {
                 cx.update(|cx| {
+                    // Checks finishing is said once: the colour isn't the only sign.
+                    if let ShipEvent::Announce(text) = &event {
+                        announce(text.as_str(), Weight::Next, cx);
+                    }
                     git::on_ship_event(&event, cx);
                     accounts::draw_again(cx);
                     crate::keys::sync(cx);
@@ -125,6 +131,11 @@ pub fn refresh(cx: &mut App) {
         }
     }
     if offers != before {
+        for (name, o) in &offers {
+            if before.get(name).is_none_or(|b| b.sid != o.sid) {
+                announce(spoken(o), Weight::Next, cx);
+            }
+        }
         state(cx).offers = offers;
         accounts::draw_again(cx);
     }
@@ -183,6 +194,17 @@ fn review(name: &str, brief: Option<&SessionBrief>, shown: Option<&Offer>, all: 
     (!rest.is_empty()).then(|| nudge::offer(me, ai, &tree.top, &rest, streamer::on()))
 }
 
+/// What a screen reader says when the note comes.
+fn spoken(o: &Offer) -> String {
+    match &o.opened_in {
+        Some(branch) => tp("chat.nudge.opened", &[("name", branch)]),
+        None => {
+            let (main, rest) = o.line();
+            format!("{main} {rest}{}", t("chat.nudge.menuHint"))
+        }
+    }
+}
+
 fn drop_offer(name: &str, cx: &mut App) {
     state(cx).offers.remove(name);
     accounts::draw_again(cx);
@@ -205,7 +227,7 @@ pub fn note(name: &str, width: f32, cx: &mut App) -> Option<AnyElement> {
         strip(c("accent"), icons::BRANCH, main, if width < 34.0 { String::new() } else { rest }, spoken)
             .child(strip_button("nudge-yes", go, true, Some(help)).on_click(move |_, window, cx| {
                 if opened {
-                    desk::with(&yes, window, cx, |w, id, window, cx| w.ask_end(id, window, cx));
+                    desk::with(&yes, window, cx, |w, id, window, cx| w.ask_end_opened(id, window, cx));
                 } else {
                     move_chat(&yes, window, cx);
                 }
@@ -324,8 +346,13 @@ pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
             })
         })
         .child(busy.unwrap_or(face.label));
+    let place = menu::ButtonPlace::default();
+    let under = place.clone();
+    let more_label = if streamer::on() { t("wtship.chip.more.label") } else { tp("wtship.chip.more.labelBranch", &[("branch", &tree.branch)]) };
     let more = div()
         .id("ship-more")
+        .relative()
+        .child(place.mark())
         .flex()
         .items_center()
         .justify_center()
@@ -335,11 +362,13 @@ pub fn button(f: &Facts, _: &mut App) -> Option<AnyElement> {
         .border_color(ca("accent", 0.5))
         .cursor_pointer()
         .hover(|s| s.bg(ca("accent", 0.14)))
-        .aria_label(SharedString::from(t("wtship.chip.more.label")))
+        .aria_label(SharedString::from(more_label))
         .tooltip(ui::tip(t("wtship.chip.more.tip")))
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            open_menu(&session, &top, ev.position(), window, cx);
+            // Windows' hangs from the button, the Mac's from the pointer.
+            let at = if cfg!(windows) { under.below(px(2.0)) } else { ev.position() + point(px(0.0), px(6.0)) };
+            open_menu(&session, &top, at, window, cx);
         })
         .child(icon(icons::CHEVRON_DOWN, 0.65, soft));
     Some(
@@ -368,12 +397,16 @@ fn step(id: &str, top: &str, session: &str, window: &mut Window, cx: &mut App) {
 
 fn open_menu(session: &str, top: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
     let mut items = Vec::new();
-    for i in model_source::ship().items(top, streamer::on(), create_keys()) {
+    // On Windows the user can give it other keys.
+    let own = Shortcuts::new(Platform::current());
+    let keys = if cfg!(windows) { own.label(&own.combo("createPR")) } else { create_keys().to_owned() };
+    for i in model_source::ship().items(top, streamer::on(), &keys) {
         if i.after {
             items.push(menu::Item::Separator);
         }
         let (top, from) = (top.to_owned(), session.to_owned());
-        items.push(if i.enabled { menu::Item::new(i.title, move |window, cx| step(i.id, &top, &from, window, cx)) } else { menu::Item::Off(i.title.into()) });
+        let item = menu::Item::new(i.title, move |window, cx| step(i.id, &top, &from, window, cx));
+        items.push(item.keys(i.key.unwrap_or_default()).why(i.tip.unwrap_or_default()).only_if(i.enabled));
     }
     desk::with(session, window, cx, |w, _, window, cx| w.show_menu(items, at, window, cx));
 }
@@ -406,7 +439,7 @@ pub fn start_told(dir: &str, account: Option<&str>, window: &mut Window, cx: &mu
 
 /// The name sheet for a new worktree of the repo a folder is in.
 pub fn new_worktree(dir: &str, account: Option<&str>, window: &mut Window, cx: &mut App) {
-    let options = NewOptions { dir: dir.to_owned(), ai: None, account: account.map(str::to_owned), moving: None };
+    let options = NewOptions { dir: dir.to_owned(), ai: None, account: account.map(str::to_owned), moving: None, back: orbiterm_ui_overlay::picker_open(window, cx) };
     let opened = |made: &Created, ai: &str, account: Option<&str>, window: &mut Window, cx: &mut App| {
         orbiterm_ui_overlay::close_picker(window, cx);
         // Leaving the sheet's account as it was is no pick of one; another is.
@@ -425,7 +458,7 @@ fn move_chat(name: &str, window: &mut Window, cx: &mut App) {
     let own = (ai == "claude" && ClaudeAccounts::multiple()).then(|| if b.account.is_empty() { DEFAULT_ID.to_owned() } else { b.account.clone() });
     let folder = std::path::Path::new(&tree.top).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let moving = Moving { session: name.to_owned(), sid: b.id.clone(), tool: ai_name(&b).to_owned(), folder };
-    let options = NewOptions { dir: b.cwd.clone(), ai: Some(ai.to_owned()), account: own.clone(), moving: Some(moving) };
+    let options = NewOptions { dir: b.cwd.clone(), ai: Some(ai.to_owned()), account: own.clone(), moving: Some(moving), back: false };
     let name = name.to_owned();
     let opened = move |made: &Created, picked: &str, account: Option<&str>, window: &mut Window, cx: &mut App| {
         if let Some(a) = account.filter(|a| own.as_deref() != Some(*a)) {
@@ -443,6 +476,10 @@ fn move_chat(name: &str, window: &mut Window, cx: &mut App) {
             others: Vec::new(),
             opened_in: Some(i.map_or_else(|| made.branch.clone(), |i| i.branch)),
         };
+        let again = state(cx).offers.get(&name).is_some_and(|o| o.sid == offer.sid);
+        if !again {
+            announce(spoken(&offer), Weight::Next, cx);
+        }
         state(cx).offers.insert(name.clone(), offer);
         accounts::draw_again(cx);
     };

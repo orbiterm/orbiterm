@@ -5,15 +5,19 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use md5::{Digest, Md5};
-use orbiterm_usage::{cursor_hooks, token_ledger};
+use orbiterm_usage::cursor_hooks;
 use serde_json::Value;
 
-use crate::chat_paths::{cursor_home, cursor_project_slug};
+use crate::chat_paths::cursor_project_slug;
 use crate::claude::file_stat;
 use crate::model::{CursorSub, OtherAI, Pending, Tokens, id_key};
 use crate::record::Input;
 use crate::state::{MIN, State};
+use crate::shellfiles::command_files;
 use crate::support::*;
+use orbiterm_base::{now_ms, paths};
+use orbiterm_base::text::{clip as clips, fnv};
+use orbiterm_usage::support::int;
 use crate::view::{AgentView, Event, EventC};
 
 /// What the Windows side looks up by hand: where a chat's transcripts and meta.json are (its folder key isn't guessable
@@ -37,7 +41,7 @@ pub(crate) fn cursor_ask_after(cat: &str) -> Option<f64> {
 }
 
 pub(crate) fn cursor_chats_root() -> String {
-    format!("{}/chats", cursor_home().to_string_lossy())
+    format!("{}/chats", paths::cursor().to_string_lossy())
 }
 
 /// Cursor files a chat under the md5 of its folder's path.
@@ -169,7 +173,7 @@ pub(crate) fn cursor_call(name: &str, input: Option<&Value>, at: f64, cwd: &str,
 fn cursor_internal(p: &Value) -> bool {
     let input = p.get("tool_input").filter(|i| i.is_object()).unwrap_or(&Value::Null);
     let f = input.get("file_path").and_then(Value::as_str).or(input.get("path").and_then(Value::as_str)).or(p.get("file_path").and_then(Value::as_str)).unwrap_or("");
-    let (mut f, mut home) = (f.replace('\\', "/"), cursor_home().to_string_lossy().replace('\\', "/"));
+    let (mut f, mut home) = (f.replace('\\', "/"), paths::cursor().to_string_lossy().replace('\\', "/"));
     if cfg!(windows) {
         f = f.to_lowercase();
         home = home.to_lowercase();
@@ -340,7 +344,7 @@ impl State {
         if let Some(b) = self.cursor.tr_base.get(&o.id) {
             return Some(b.clone());
         }
-        let projects = format!("{}/projects", cursor_home().to_string_lossy());
+        let projects = format!("{}/projects", paths::cursor().to_string_lossy());
         let guess = format!("{projects}/{}/agent-transcripts/{conv}", cursor_project_slug(&o.cwd));
         if !cfg!(windows) || Path::new(&guess).exists() {
             return Some(guess);
@@ -580,7 +584,7 @@ impl State {
             "afterAgentResponse" => {
                 if sub.is_none()
                     && let Some(text) = p.get("text").and_then(Value::as_str) {
-                        self.other_text(o, &format!("{turn_key}:say:{}", token_ledger::hash(text)), "say", text, ts);
+                        self.other_text(o, &format!("{turn_key}:say:{}", fnv(text)), "say", text, ts);
                     }
             }
             "stop" => {
@@ -643,7 +647,7 @@ impl State {
                     if call.n == "Task" {
                         let empty = Value::Null;
                         let input = p.get("tool_input").filter(|i| i.is_object()).unwrap_or(&empty);
-                        let sid = format!("{:08x}", token_ledger::hash(id) as u32);
+                        let sid = format!("{:08x}", fnv(id) as u32);
                         let mut s = o.cursor_subs.get(&sid).cloned().unwrap_or_else(|| CursorSub { id: sid.clone(), ..Default::default() });
                         s.call_id = id.to_owned();
                         if let Some(t) = input.get("subagent_type").and_then(Value::as_str) {

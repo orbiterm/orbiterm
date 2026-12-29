@@ -91,11 +91,8 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    use std::os::windows::process::CommandExt;
-
     /// What can't be read counts: a PC whose PowerShell may not run the lookup lost every tool's time otherwise.
     pub const UNREAD: bool = true;
-    const NO_WINDOW: u32 = 0x0800_0000;
 
     /// The organisation in the maker's certificate.
     pub fn maker(tool: &str) -> Option<&'static str> {
@@ -113,12 +110,10 @@ mod sys {
         // The path goes in the environment: it can hold any character. Without PSModulePath, which one left by PowerShell 7
         // points at modules this one can't load.
         let script = "$s = Get-AuthenticodeSignature -LiteralPath $env:ATL_VENDOR_FILE; \"$($s.Status)|$($s.SignerCertificate.Subject)\"";
-        let out = std::process::Command::new(shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .env_remove("PSModulePath")
-            .env("ATL_VENDOR_FILE", path)
-            .creation_flags(NO_WINDOW)
-            .output();
+        let mut ask = std::process::Command::new(shell);
+        ask.args(["-NoProfile", "-NonInteractive", "-Command", script]).env_remove("PSModulePath").env("ATL_VENDOR_FILE", path);
+        orbiterm_base::program::no_window(&mut ask);
+        let out = ask.output();
         let Ok(out) = out else { return UNREAD };
         let text = String::from_utf8_lossy(&out.stdout);
         let Some((status, subject)) = text.trim().split_once('|') else { return UNREAD };

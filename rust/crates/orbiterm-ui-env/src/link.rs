@@ -51,7 +51,7 @@ pub(crate) fn pane(m: &Arc<LinkModel>, scroll: &ScrollHandle, cx: &mut App) -> A
     let st = m.state();
     let wide = |d: Div| div().px(r(2.5)).child(d.max_w(r(42.0)).mx_auto());
     let (content, foot) = match (&st.phase, &st.outcome) {
-        (Phase::Done, Some(o)) => (done(&st, o, cx), div().flex().justify_end().child(btn("link-close", t("env.invite.done.close"), Kind::Second, Size::Md).key("\u{21a9}").click(on(m, |m| m.close())))),
+        (Phase::Done, Some(o)) => (done(&st, o, cx), div().flex().justify_end().child(btn("link-close", t("env.invite.done.close"), Kind::Second, Size::Md).click(on(m, |m| m.close())))),
         _ => (ask(m, &st, cx), foot(m, &st)),
     };
     div()
@@ -401,9 +401,8 @@ fn foot(m: &Arc<LinkModel>, st: &LinkState) -> Div {
                 .child(
                     btn("link-add", t("env.invite.add"), Kind::Primary, Size::Lg)
                         .icon(icons::CHECK)
-                        .key("\u{21a9}")
                         .off(!st.can_add || st.leave_busy)
-                        .step(if free { Step::Idle } else { Step::Busy }, t("env.invite.adding"))
+                        .step(if !free { Step::Busy } else if st.error.is_some() { Step::Failed } else { Step::Idle }, if free { t("env.invite.add") } else { t("env.invite.adding") })
                         .click(on(m, |m| m.add())),
                 ),
         )

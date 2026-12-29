@@ -1,8 +1,9 @@
-//! What the screens of this crate share: reading the server's JSON, loading states, error texts and pictures drawn from SVG.
+//! What the screens of this crate share: loading states, error texts and pictures drawn from SVG.
 
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{i18n, t, tp};
+pub use orbiterm_base::json::{int, is_true as b, list, number as n, opt, string as s};
+use orbiterm_base::{dates, i18n, t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::online::{Online, OnlineEvent};
 use serde_json::Value;
@@ -12,33 +13,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// A string field, empty when it isn't one.
-pub fn s(v: &Value, key: &str) -> String {
-    v.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-/// A number field (integers and floats), 0 when it isn't one.
-pub fn n(v: &Value, key: &str) -> f64 {
-    v.get(key).and_then(Value::as_f64).unwrap_or(0.0)
-}
-
-pub fn int(v: &Value, key: &str) -> i64 {
-    v.get(key).and_then(|x| x.as_i64().or_else(|| x.as_f64().map(|f| f as i64))).unwrap_or(0)
-}
-
-pub fn b(v: &Value, key: &str) -> bool {
-    v.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
-/// A field that is a non-empty string.
-pub fn opt(v: &Value, key: &str) -> Option<String> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
-}
-
-pub fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
-    v.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
-}
 
 /// What a screen shows while it asks the server.
 #[derive(Clone)]
@@ -79,11 +53,7 @@ pub fn text_if(key: &str) -> Option<String> {
     found
 }
 
-/// A rank's colour (`xp::RANKS`) as a GPUI colour.
-pub fn rank_color(level: i64) -> Hsla {
-    let (r, g, b) = xp::rank(level).color;
-    rgb(((r as u32) << 16) | ((g as u32) << 8) | b as u32).into()
-}
+pub use orbiterm_ui::person::rank_color;
 
 /// An `#rrggbb` string as a colour.
 pub fn hex(s: &str) -> Option<Hsla> {
@@ -125,13 +95,9 @@ pub fn date_of(iso: &str) -> String {
 /// A moment's day with the month whole: "November 5, 2026", "5 Kasım 2026", or without the year.
 pub fn long_date(iso: &str, year: bool) -> String {
     use chrono::Datelike;
-    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const TR: [&str; 12] = ["Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"];
     let day = chrono::DateTime::parse_from_rfc3339(iso).map(|d| d.with_timezone(&chrono::Local).date_naive()).or_else(|_| chrono::NaiveDate::parse_from_str(iso.get(..10).unwrap_or(iso), "%Y-%m-%d"));
     let Ok(d) = day else { return String::new() };
-    let (tr, m) = (lang() == "tr", d.month0() as usize);
-    let text = if tr { format!("{} {}", d.day(), TR[m]) } else { format!("{} {}", EN[m], d.day()) };
-    if year { format!("{text}{} {}", if tr { "" } else { "," }, d.year()) } else { text }
+    dates::day_text(d.day(), d.month(), year.then(|| d.year()))
 }
 
 /// A wait of so many seconds in words: "5 minutes", "40 seconds".
@@ -140,10 +106,7 @@ pub fn wait(seconds: f64) -> String {
     tp(key, &[("count", &(n.ceil() as i64).to_string())])
 }
 
-/// In capitals, as the user's language writes them.
-pub fn upper(text: &str) -> String {
-    if lang() == "tr" { text.replace('i', "İ").to_uppercase() } else { text.to_uppercase() }
-}
+pub use orbiterm_ui::shape::upper;
 
 /// A catalog text whose `<b>…</b>` parts are bright and `weight`; it wraps as one text.
 pub fn rich(html: &str, weight: FontWeight) -> StyledText {
@@ -283,12 +246,7 @@ pub fn ease(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(4)
 }
 
-/// The font the pages' content is set in (their `--font-sans`: the interface font, and the system's where that is the
-/// monospaced one); names and small capitals stay in `ui::mono()`.
-pub fn sans() -> SharedString {
-    use orbiterm_ui::shape;
-    shape::ui_font().unwrap_or_else(|| shape::family_of("system"))
-}
+pub use orbiterm_ui::shape::sans;
 
 /// A person's picture `size` CSS pixels wide with corners of `radius`; the first letter of the name on `color` until it is there.
 pub fn face(url: Option<&str>, name: &str, size: f32, radius: f32, color: Hsla, cx: &mut App) -> Div {
@@ -405,12 +363,21 @@ impl Global for Ticking {}
 /// Draws the view it stands in again after `ms`. Put it inside what moves by itself (a flame, a gleam): it stops while that is
 /// scrolled out of sight, on a hidden tab or in a window behind others, and starts again with the next drawing.
 pub fn tick(ms: u64) -> impl IntoElement {
+    again(ms, false)
+}
+
+/// The same for what main moves with less motion too.
+pub fn turning(ms: u64) -> impl IntoElement {
+    again(ms, true)
+}
+
+fn again(ms: u64, always: bool) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, _, window, cx| {
             let seen = bounds.intersect(&window.content_mask().bounds);
             // A countdown goes on with less motion, a gleam doesn't.
-            if !window.is_window_active() || ms < 1000 && cx.reduce_motion() || seen.size.width <= px(0.0) || seen.size.height <= px(0.0) {
+            if !window.is_window_active() || !always && ms < 1000 && cx.reduce_motion() || seen.size.width <= px(0.0) || seen.size.height <= px(0.0) {
                 return;
             }
             let view = window.current_view();
@@ -446,36 +413,4 @@ pub fn measure(width: &Rc<Cell<f32>>) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
-}
-
-/// `radial-gradient(rx% ry% at 0% 0%, colour, transparent stop)`: a small picture stretched over the box (the radii are
-/// shares of the box, so the stretch is exact). `alpha` is the colour's own opacity.
-pub fn corner_glow(color: Hsla, alpha: f32, rx: f32, ry: f32, stop: f32) -> AnyElement {
-    glow_at(color, alpha, (0.0, 0.0), rx, ry, stop)
-}
-
-/// The same with the centre at `at` (shares of the box).
-pub fn glow_at(color: Hsla, alpha: f32, at: (f32, f32), rx: f32, ry: f32, stop: f32) -> AnyElement {
-    static CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<[u32; 7], Arc<RenderImage>>>> = std::sync::LazyLock::new(Default::default);
-    let rgb = Rgba::from(color);
-    let key = [rgb.r.to_bits(), rgb.g.to_bits(), rgb.b.to_bits(), alpha.to_bits(), (rx * 1000.0 + ry * 7.0 + stop * 3.0).to_bits(), at.0.to_bits(), at.1.to_bits()];
-    let image = CACHE
-        .lock()
-        .entry(key)
-        .or_insert_with(|| {
-            const N: usize = 64;
-            let mut px = Vec::with_capacity(N * N * 4);
-            for y in 0..N {
-                for x in 0..N {
-                    let (u, v) = (((x as f32 + 0.5) / N as f32 - at.0) / rx, ((y as f32 + 0.5) / N as f32 - at.1) / ry);
-                    let a = alpha * (1.0 - (u * u + v * v).sqrt() / stop).clamp(0.0, 1.0);
-                    // BGRA, premultiplied.
-                    px.extend([(rgb.b * a * 255.0).round() as u8, (rgb.g * a * 255.0).round() as u8, (rgb.r * a * 255.0).round() as u8, (a * 255.0).round() as u8]);
-                }
-            }
-            let img = image::RgbaImage::from_raw(N as u32, N as u32, px).expect("size");
-            Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)))
-        })
-        .clone();
-    img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Fill).into_any_element()
 }

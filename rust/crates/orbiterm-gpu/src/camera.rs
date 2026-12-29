@@ -113,29 +113,6 @@ impl Ray {
             Some(t0)
         }
     }
-    /// Distance to a triangle (both faces), if hit.
-    pub fn triangle(&self, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
-        let e1 = b - a;
-        let e2 = c - a;
-        let p = self.dir.cross(e2);
-        let det = e1.dot(p);
-        if det.abs() < 1e-12 {
-            return None;
-        }
-        let inv = 1.0 / det;
-        let t = self.origin - a;
-        let u = t.dot(p) * inv;
-        if !(0.0..=1.0).contains(&u) {
-            return None;
-        }
-        let q = t.cross(e1);
-        let v = self.dir.dot(q) * inv;
-        if v < 0.0 || u + v > 1.0 {
-            return None;
-        }
-        let d = e2.dot(q) * inv;
-        (d >= 0.0).then_some(d)
-    }
     /// Distance to the plane through `point` with `normal`, if hit in front.
     pub fn plane(&self, point: Vec3, normal: Vec3) -> Option<f32> {
         let denom = normal.dot(self.dir);
@@ -147,9 +124,6 @@ impl Ray {
     }
     pub fn at(&self, t: f32) -> Vec3 {
         self.origin + self.dir * t
-    }
-    pub fn transformed(&self, m: Mat4) -> Ray {
-        Ray { origin: m.transform_point3(self.origin), dir: m.transform_vector3(self.dir).normalize() }
     }
 }
 

@@ -53,6 +53,12 @@ pub fn windows(cx: &App) -> HashMap<String, (bool, bool)> {
     cx.try_global::<Windows>().map(|w| w.0.iter().map(|(id, o)| (id.clone(), (o.on_top, !o.aside))).collect()).unwrap_or_default()
 }
 
+/// The editor of the note's window, for whoever drives the window without a user (the drawing programs).
+pub fn editor_of(id: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<crate::editor::NoteEditor>)> {
+    let own = cx.try_global::<Windows>()?.0.get(id)?;
+    Some((own.window.into(), own.panel.read(cx).editor()?.clone()))
+}
+
 pub(crate) fn on_top(id: &str, cx: &App) -> bool {
     cx.try_global::<Windows>().and_then(|w| w.0.get(id)).is_some_and(|o| o.on_top)
 }

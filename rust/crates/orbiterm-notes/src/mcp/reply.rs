@@ -95,7 +95,7 @@ fn cursor_transcript(conv: &str) -> Option<String> {
     if !session_id_like(conv) {
         return None;
     }
-    let root = crate::ai::cursor_home().join("projects");
+    let root = orbiterm_base::paths::cursor().join("projects");
     for folder in std::fs::read_dir(&root).ok()?.flatten() {
         let file = folder.path().join("agent-transcripts").join(conv).join(format!("{conv}.jsonl"));
         if !file.exists() {

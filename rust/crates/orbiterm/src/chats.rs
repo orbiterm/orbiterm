@@ -23,7 +23,7 @@ use std::time::Duration;
 
 mod cards;
 mod saved;
-pub use cards::{bars, category};
+pub use cards::bars;
 
 /// What a click in the list asks of the window.
 pub enum ChatsEvent {
@@ -88,10 +88,17 @@ impl ChatsView {
         let hub = Hub::global(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("chats.search.placeholder")));
         let scm = git::last(cx);
+        let settings = orbiterm_ui_settings::bus(cx);
         let subs = vec![
             cx.observe(&scm, |_, _, cx| cx.notify()),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| {
                 if !matches!(event, HubEvent::Events) {
+                    this.rebuild(cx);
+                }
+            }),
+            // The ages and state words are texts: a new language redraws them.
+            cx.subscribe(&settings, |this, _, what: &orbiterm_ui_settings::Changed, cx| {
+                if matches!(what, orbiterm_ui_settings::Changed::Language) {
                     this.rebuild(cx);
                 }
             }),
@@ -405,17 +412,23 @@ impl ChatsView {
     }
 
     fn start_rename(&mut self, id: String, title: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title.clone()));
+        let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |state, cx| {
+            // Set the way a typed change does (a default value is not in the field's own text until it is drawn: an Enter before
+            // that read an empty name and cleared the one the chat had).
+            state.set_value(title.clone(), window, cx);
             state.focus(window, cx);
             state.select_all(window, cx);
+            eprintln!("DBG start value={:?}", state.value());
         });
         // Enter keeps the name; Esc or a click elsewhere leaves it.
         let watch = cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _, cx| {
+            eprintln!("DBG ev {:?} value={:?}", std::mem::discriminant(event), input.read(cx).value());
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur)
                 && let Some((id, _, _)) = this.rename.take()
             {
                 let name = input.read(cx).value().trim().to_owned();
+                eprintln!("DBG rename ev={:?} name={:?} title={:?}", matches!(event, InputEvent::PressEnter { .. }), name, title);
                 if matches!(event, InputEvent::PressEnter { .. }) && name != title {
                     this.hub.update(cx, |hub, cx| hub.rename(&id, &name, cx));
                 }
@@ -460,15 +473,13 @@ impl ChatsView {
                     let _ = this.update(cx, |v, cx| act(v, &id, window, cx));
                 };
                 if !i.enabled {
-                    menu::Item::Off(i.title.into())
-                } else if i.id == "delete" || i.id == "end" {
-                    menu::Item::danger(i.title, run)
+                    menu::Item::off(i.title.into())
                 } else {
                     menu::Item::new(i.title, run)
                 }
             })
             .collect();
-        let menu = menu::Menu::open(items, at, window, cx);
+        let menu = menu::Menu::system(items, at, window, cx);
         let gone = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
             cx.notify();
@@ -598,7 +609,7 @@ impl Render for ChatsView {
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
             .children(saved);
         let buttons = vec![
-            ui::header_button("chats-find", icons::FIND, t("chats.find.title.plain")).on_click(cx.listener(|this, _, window, cx| this.find(window, cx))).into_any_element(),
+            ui::header_button("chats-find", icons::FIND, tp("chats.find.title", &[("key", if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" })])).on_click(cx.listener(|this, _, window, cx| this.find(window, cx))).into_any_element(),
             ui::header_button("chats-open", icons::FOLDER_PLUS, t("chats.open.title")).mr(em(0.3)).on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))).into_any_element(),
         ];
         ui::panel_with(t("chats.tag"), meta, Some(1), buttons)
@@ -634,7 +645,7 @@ pub fn empty_trash(cx: &mut App) {
                 if !chats.is_empty() {
                     let gone = chats.clone();
                     let failed = cx.background_spawn(async move { SidebarModel::erase_files(&gone, &roots) }).await;
-                    cx.update(|cx| hub.update(cx, |h, cx| h.edit(cx, |m| _ = m.finish_erase(&chats, &failed))));
+                    cx.update(|cx| hub.update(cx, |h, cx| h.erased(&chats, &failed, cx)));
                 }
             }
             cx.background_executor().timer(Duration::from_secs(6 * 60 * 60)).await;

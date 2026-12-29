@@ -9,6 +9,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::prices::Spent;
+
 /// A line this long without its end is given up on (no record comes near it): the reader goes on after it rather than
 /// hold more and more of it.
 const LINE_MAX: usize = 64 << 20;
@@ -273,6 +275,17 @@ pub struct Reply<'a> {
 }
 
 impl Usage<'_> {
+    pub fn spent(&self) -> Spent {
+        Spent {
+            input: self.input_tokens.0,
+            output: self.output_tokens.0,
+            read: self.cache_read_input_tokens.0,
+            written: self.cache_creation_input_tokens.0,
+            written_1h: self.cache_creation.as_ref().map_or(0, |c| c.ephemeral_1h_input_tokens.0),
+            fast: self.speed.get() == Some("fast"),
+        }
+    }
+
     pub fn from_value(u: &Value) -> Usage<'static> {
         let int = |v: Option<&Value>| Int(crate::support::int(v));
         Usage {

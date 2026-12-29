@@ -4,6 +4,7 @@ use crate::state;
 use gpui::*;
 use orbiterm_notes::attachments::{self, MAX_FILE};
 use orbiterm_notes::store::Store;
+use orbiterm_notes::util::sha256_hex;
 use orbiterm_ui::online;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -48,7 +49,7 @@ pub async fn download(server: Arc<dyn Files>, store: Arc<Store>, att: String, sh
         if data.len() > MAX_FILE {
             return Err("bad_answer".to_owned());
         }
-        if served != sha || attachments::hex(&data) != sha {
+        if served != sha || sha256_hex(&data) != sha {
             return Err("damaged".to_owned());
         }
         if attachments::looks_like_program(&data) {

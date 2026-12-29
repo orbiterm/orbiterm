@@ -62,24 +62,19 @@ impl World {
         self.note_input(now, true);
         self.mouse = Some(m);
         self.poke(now, 600.0);
-        if self.press.is_some() {
-            let (px, py) = { let p = self.press.as_ref().unwrap(); (p.x, p.y) };
-            if !self.press.as_ref().unwrap().moved && (m.x - px).hypot(m.y - py) > 4.0 {
-                self.press.as_mut().unwrap().moved = true;
-                if let Hover::Session(sid) = self.press.as_ref().unwrap().h.clone() {
-                    if let Some(i) = self.si(&sid) {
-                        let ray = self.cam.ray(m);
-                        let cam = self.cam.clone();
-                        self.sessions[i].begin_drag(Some(ray), &cam);
-                    }
+        if let Some(p) = &mut self.press {
+            let begins = !p.moved && (m.x - p.x).hypot(m.y - p.y) > 4.0;
+            p.moved |= begins;
+            if let (true, Hover::Session(sid)) = (p.moved, p.h.clone())
+                && let Some(i) = self.si(&sid)
+            {
+                let ray = self.cam.ray(m);
+                if begins {
+                    let cam = self.cam.clone();
+                    self.sessions[i].begin_drag(Some(ray), &cam);
                 }
-            }
-            if self.press.as_ref().unwrap().moved {
-                if let Hover::Session(sid) = self.press.as_ref().unwrap().h.clone() {
-                    if let Some(i) = self.si(&sid).filter(|&i| self.sessions[i].mode == Mode::Drag) {
-                        let ray = self.cam.ray(m);
-                        self.sessions[i].drag_to(ray);
-                    }
+                if self.sessions[i].mode == Mode::Drag {
+                    self.sessions[i].drag_to(ray);
                 }
             }
             return true;

@@ -1,10 +1,10 @@
 //! The activity core: the gauge at the middle of the map, drawn into canvas textures shown face-on.
 use super::theme::MapTheme;
-use super::util::{Fonts, Rgb8, TAU, paint, paint8, to_rgb8};
-use crate::sim::base::{turned, wave};
+use super::util::{Fonts, Rgb8, paint, paint8, tex_opts, to_rgb8};
+use crate::sim::base::{TAU, turned, wave};
 use orbiterm_gpu::Vec3;
 use orbiterm_gpu::canvas::{Align, Baseline, Canvas, Paint};
-use orbiterm_gpu::scene::{Blending, Material, MaterialData, Node, NodeId, Scene, Texture, TextureOptions};
+use orbiterm_gpu::scene::{Blending, Material, MaterialData, Node, NodeId, Scene, Texture};
 use std::f32::consts::FRAC_PI_2;
 
 /// The day's figures for the gauge (`T` of core.js) with the texts already in the app's language.
@@ -23,10 +23,6 @@ const SF: f32 = S as f32;
 const C: f32 = SF / 2.0;
 const RC: f32 = 118.0; // core radius in canvas px
 const K: f32 = RC / 55.0; // the 2D core radius was about 55 px
-
-fn tex_opts() -> TextureOptions {
-    TextureOptions { anisotropy: 4, flip_y: true, ..Default::default() }
-}
 
 pub struct Core {
     pub group: NodeId,

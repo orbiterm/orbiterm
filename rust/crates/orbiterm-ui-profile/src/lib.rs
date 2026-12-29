@@ -9,6 +9,8 @@
 
 pub mod account;
 pub mod badge_art;
+mod badge_reveal;
+mod badge_shade;
 mod board_rank;
 mod board_week;
 pub mod badges;
@@ -21,6 +23,7 @@ pub mod ghcal;
 mod hero;
 pub mod leaderboard;
 pub mod level;
+mod glow;
 pub mod mine;
 pub mod orb;
 mod privacy;
@@ -45,6 +48,11 @@ pub fn init(cx: &mut App) {
 /// Opens the profile page of a person (`"me"` for your own) in a tab.
 pub fn open_profile(id: &str, window: &mut Window, cx: &mut App) {
     profile::open(id, window, cx);
+}
+
+/// The same, with the Back button naming the page it came from ("friends").
+pub fn open_profile_from(id: &str, from: &str, window: &mut Window, cx: &mut App) {
+    profile::open_with(id, profile::Opts { from: Some(from.to_owned()), ..Default::default() }, window, cx);
 }
 
 /// Opens the leaderboard in a tab.

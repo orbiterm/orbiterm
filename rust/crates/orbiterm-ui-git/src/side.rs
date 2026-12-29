@@ -82,14 +82,14 @@ impl SourceControl {
                     .h(u(32.0))
                     .px(u(4.0))
                     .child(one_line(t("git.title")).flex_1().min_w_0().pl(u(8.0)).text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD))
-                    .child(al("views-menu", "ellipsis", t("git.viewsMenu")).mx(u(4.0)).act(cx, Self::views_menu)),
+                    .child(al("views-menu", "ellipsis", t("git.viewsMenu")).mx(u(4.0)).act_menu(cx, Self::views_menu)),
             )
             .child(self.changes_pane(window, cx))
             .child(self.graph_pane(window, cx))
             .children(corners())
     }
 
-    fn views_menu(&mut self, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn views_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let pane = |which: usize, shut: bool, open: &str, close: &str, cx: &Context<Self>| Self::item(cx, t(if shut { open } else { close }), move |this, _, cx| this.toggle_pane(which, cx));
         let mut items = vec![
             pane(0, self.pane_shut[0], "git.menu.expandChanges", "git.menu.collapseChanges", cx),
@@ -100,7 +100,7 @@ impl SourceControl {
             items.push(Item::Separator);
             items.push(Self::item(cx, t(if all { "git.menu.showAllRepos" } else { "git.menu.showFileProject" }), move |this, window, cx| this.set_all_repos(all, window, cx)));
         }
-        self.open_menu(items, ev, window, cx);
+        self.open_menu(items, at, window, cx);
     }
 
     // ---------- Changes ----------
@@ -162,9 +162,9 @@ impl SourceControl {
                 })
                 .into_any_element(),
             pad(al("changes-menu", "ellipsis", t("git.moreActions")))
-                .act(cx, |this, ev, window, cx| {
+                .act_menu(cx, |this, at, window, cx| {
                     if let Some(r) = this.focused() {
-                        this.repo_menu(&r, ev, window, cx);
+                        this.repo_menu(&r, at, window, cx);
                     }
                 })
                 .into_any_element(),
@@ -276,9 +276,9 @@ impl SourceControl {
                                     .child(one_line(rc.branch_label.clone()).ml(u(2.0))),
                             )
                             .child(sync)
-                            .child(al("menu", "ellipsis", t("git.moreActions")).p(u(2.0)).act(cx, move |this, ev, window, cx| {
+                            .child(al("menu", "ellipsis", t("git.moreActions")).p(u(2.0)).act_menu(cx, move |this, at, window, cx| {
                                 this.use_repo(&r2, window, cx);
-                                this.repo_menu(&r2, ev, window, cx);
+                                this.repo_menu(&r2, at, window, cx);
                             })),
                     ),
             )
@@ -299,10 +299,10 @@ impl SourceControl {
         Self::item(cx, t(&format!("git.{what}")), move |this, window, cx| this.network(&root, what, window, cx))
     }
 
-    fn repo_menu(&mut self, root: &str, ev: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn repo_menu(&mut self, root: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let mut items = vec![Self::net_item(root, "pull", cx), Self::net_item(root, "push", cx), Self::net_item(root, "fetch", cx), Item::Separator];
         items.extend(Self::commit_items(root, cx));
-        self.open_menu(items, ev, window, cx);
+        self.open_menu(items, at, window, cx);
     }
 
     fn input_row(&self, ri: usize, depth: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -330,10 +330,13 @@ impl SourceControl {
                     .bg(look::input_bg())
                     .line_height(u(20.0))
                     // Before the field makes a new line of it.
-                    .capture_action(cx.listener(move |this, key: &Enter, window, cx| {
-                        if key.secondary {
-                            cx.stop_propagation();
-                            this.commit(&root, CommitHow::Commit, window, cx);
+                    .capture_action(cx.listener({
+                        let root = root.clone();
+                        move |this, key: &Enter, window, cx| {
+                            if key.secondary {
+                                cx.stop_propagation();
+                                this.commit(&root, CommitHow::Commit, window, cx);
+                            }
                         }
                     }))
                     .child(FocusRing { focus: on })
@@ -406,10 +409,10 @@ impl SourceControl {
                     .when(more, |d| {
                         d.child(div().flex_none().py(u(4.0)).bg(c("accent")).child(div().w(px(1.0)).h_full().bg(ca("ink", 0.35)))).child(
                             part("more", false).flex_none().px(u(4.0)).aria_label(t("git.moreActions")).child(ci("chevron-down", ink())).when(!off, |d| {
-                                d.act(cx, move |this, ev, window, cx| {
+                                d.act_menu(cx, move |this, at, window, cx| {
                                     this.use_repo(&r2, window, cx);
                                     let items = Self::commit_items(&r2, cx);
-                                    this.open_menu(items, ev, window, cx);
+                                    this.open_menu(items, at, window, cx);
                                 })
                             }),
                         )
@@ -519,7 +522,7 @@ impl SourceControl {
         if many {
             buttons.push(
                 picker("graph-repo", "repo", t("git.repository"), repo.clone().unwrap_or_default())
-                    .act(cx, |this, ev, window, cx| {
+                    .act_menu(cx, |this, at, window, cx| {
                         let items = this
                             .repos
                             .iter()
@@ -528,14 +531,14 @@ impl SourceControl {
                                 Self::item(cx, r.name.clone(), move |this, window, cx| this.use_repo(&root, window, cx))
                             })
                             .collect();
-                        this.open_menu(items, ev, window, cx);
+                        this.open_menu(items, at, window, cx);
                     })
                     .into_any_element(),
             );
         }
         buttons.push(
             picker("graph-refs", "git-branch", t("git.historyRef"), refs)
-                .act(cx, |this, ev, window, cx| {
+                .act_menu(cx, |this, at, window, cx| {
                     let pick = |key: &str, all: bool| {
                         Self::item(cx, t(key), move |this, window, cx| {
                             this.graph_all = all;
@@ -543,7 +546,7 @@ impl SourceControl {
                         })
                     };
                     let items = vec![pick("git.auto", false), pick("git.menu.allBranches", true)];
-                    this.open_menu(items, ev, window, cx);
+                    this.open_menu(items, at, window, cx);
                 })
                 .into_any_element(),
         );
@@ -565,7 +568,7 @@ impl SourceControl {
         buttons.push(
             al("graph-menu", "ellipsis", t("git.moreActions"))
                 .p(u(2.0))
-                .act(cx, |this, ev, window, cx| {
+                .act_menu(cx, |this, at, window, cx| {
                     let Some(root) = this.graph_root.clone() else { return };
                     let items = vec![
                         Self::net_item(&root, "fetch", cx),
@@ -574,7 +577,7 @@ impl SourceControl {
                         Item::Separator,
                         Self::item(cx, t("git.refresh"), |this, window, cx| this.load_graph(false, window, cx)),
                     ];
-                    this.open_menu(items, ev, window, cx);
+                    this.open_menu(items, at, window, cx);
                 })
                 .into_any_element(),
         );

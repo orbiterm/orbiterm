@@ -52,7 +52,8 @@ fn change(to: Mode, window: &mut Window, cx: &mut App, done: impl FnOnce(Answer,
         return done(Answer::Wait, window, cx);
     }
     let text = |part: &str| t(&format!("notewin.ai.{}.{part}", to.name()));
-    ask::ask(text("title"), text("text"), vec![(t("common.cancel"), ask::Kind::Plain), (text("ok"), ask::Kind::Plain)], window, cx, move |answer, window, cx| {
+    let look = if to == Mode::Write { ask::Look::Warning } else { ask::Look::Info };
+    ask::system(look).ask(text("title"), text("text"), vec![(t("common.cancel"), ask::Kind::Plain), (text("ok"), ask::Kind::Plain)], window, cx, move |answer, window, cx| {
         ASKED.set(Some(Instant::now()));
         let yes = answer == Some(1);
         if yes {
@@ -162,6 +163,17 @@ impl AiCard {
         self.picked = Some(to);
         self.say.clear();
         cx.notify();
+        // A change that takes long says so after a moment.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let _ = this.update(cx, |card, cx| {
+                if card.picked.is_some() && card.say.is_empty() {
+                    card.say = t("notes.ai.moment");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         let this = cx.weak_entity();
         // (Out of this update: an answer that needs no question comes back at once.)
         window.defer(cx, move |window, cx| {
@@ -448,7 +460,7 @@ impl Render for AiCard {
             .text_size(pt(13.0))
             .line_height(pt(18.0))
             .text_color(c("txt"))
-            .font_family(".SystemUIFont")
+            .font_family(orbiterm_ui::shape::sans())
             .child(div().text_size(pt(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(t("notes.ai.title")))
             .children(banner)
             .child(div().mt(pt(12.0)).mb(pt(7.0)).text_color(c("txt2")).child(t("notes.ai.question")))
@@ -457,7 +469,7 @@ impl Render for AiCard {
             .child(
                 div()
                     .mt(pt(10.0))
-                    .children(can)
+                    .child(div().id("ai-can").role(Role::List).aria_label(t("notes.ai.canNow")).children(can))
                     .child(
                         div()
                             .flex()
@@ -535,7 +547,7 @@ pub(crate) fn hint_card(yes: impl Fn(&ClickEvent, &mut Window, &mut App) + 'stat
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family(".SystemUIFont")
+                .font_family(orbiterm_ui::shape::sans())
                 .child(div().text_size(pt(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(t("notes.ai.hint.title")))
                 .child(div().mt(pt(2.0)).text_size(pt(12.0)).line_height(pt(17.4)).text_color(c("txt2")).child(t("notes.ai.hint.body"))),
         )

@@ -539,23 +539,6 @@ pub fn view(abs: &str, diff: &str, toggles: DiffToggles) -> DiffView {
     DiffView { abs: abs.into(), starts: reveal_starts(&rows), facts: facts(&lines), rows, mode, single: if adds { 'b' } else { 'a' }, side_a, side_b, toggles }
 }
 
-/// Asks git and lays the diff out: one call for a screen.
-pub fn open(root: &str, file: &str, staged: bool, commit: &str) -> Result<DiffOpened, String> {
-    let d = diff(root, file, staged, commit)?;
-    match d.diff.as_deref() {
-        Some(text) if !text.is_empty() => Ok(DiffOpened::View(Box::new(view(&d.abs, text, DiffToggles::load())))),
-        _ => Ok(DiffOpened::Note { abs: d.abs, note: d.note.unwrap_or_else(|| t("git.ed.noChanges")) }),
-    }
-}
-
-/// What opening a file's diff gives.
-#[derive(Debug, Clone, Serialize)]
-pub enum DiffOpened {
-    View(Box<DiffView>),
-    /// No diff to show: why.
-    Note { abs: String, note: String },
-}
-
 // ---------- blame ----------
 
 /// Who last changed a line (GitLens's blame).

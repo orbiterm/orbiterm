@@ -381,7 +381,7 @@ impl Home {
                     .border_color(shape::header_rule())
                     .children(shape::header_ground())
                     .cursor_grab()
-                    .tooltip(ui::tip(t("layout.move.title")))
+                    .tooltip(ui::tip(t(if id == "p-spend" { "app.spend.head" } else { "layout.move.title" })))
                     .on_drag(PanelDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(name.clone())))
                     // In a narrow panel the note (the spend's range too) gives way to the name.
                     .child(panels::tag(tag, track).when_some(alert, |d, k| d.bg(c(if k == "red" { "red" } else { k }))))
@@ -657,7 +657,7 @@ fn shown(kind: &str, real: &str) -> String {
 /// A session's name as the panels write it, in its colour.
 fn who(hub: &Hub, id: &str, agent: bool) -> Div {
     let name = hub.session_name(id);
-    let name = if streamer::on() && !panels::TOOLS.contains(&name.as_str()) { streamer::project(&name) } else { name };
+    let name = panels::session_shown(&name);
     one_line(if agent { format!("{name} ⤷") } else { name }).text_color(hub.hue(id))
 }
 

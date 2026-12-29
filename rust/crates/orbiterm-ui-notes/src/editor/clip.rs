@@ -10,6 +10,7 @@ use orbiterm_notes::util::{byte_of, len16, slice16};
 use orbiterm_notes::{editor as ops, markdown, secrets};
 use orbiterm_ui::icons;
 use orbiterm_ui::menu::{Item, Menu};
+use orbiterm_ui::textmenu::{self, Edit};
 use std::time::Duration;
 
 /// The masked value the capsule is over.
@@ -101,19 +102,20 @@ impl NoteEditor {
             return;
         }
         if let Some(item) = cx.read_from_clipboard() {
-            self.paste_item(&item, window, cx);
+            self.paste_item(&item, crate::clipboard::html(), window, cx);
         }
     }
 
-    pub fn paste_item(&mut self, item: &ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() || self.paste_files(item, window, cx) {
+    /// What was copied, and the page it came from when it came from a browser (`html`).
+    pub fn paste_item(&mut self, item: &ClipboardItem, html: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() || self.paste_files(item, html.as_ref().is_some_and(|h| !h.is_empty()), window, cx) {
             return;
         }
         if let Some(text) = item.text() {
             // A page copied in a browser keeps its links (not in a code block, nor over whole blocks: those take the plain text).
             let in_code = self.selection().map_or(self.caret.b, |(a, _)| a.b);
             let plain = self.bsel.is_some() || self.blocks.get(in_code).is_none_or(|b| b.kind == "code");
-            let linked = (!plain).then(|| crate::clipboard::html().and_then(|h| orbiterm_notes::pasted::html_text(&h))).flatten();
+            let linked = (!plain).then(|| html.and_then(|h| orbiterm_notes::pasted::html_text(&h))).flatten();
             self.paste_text(&linked.unwrap_or(text), window, cx);
         }
     }
@@ -377,13 +379,22 @@ impl NoteEditor {
                 let hide = !self.all_masked(&spans);
                 items.push(hide_item(spans, hide));
             }
-        } else {
-            if !self.locked() {
-                items.push(act(t("menu.paste"), |e, w, c| e.paste(w, c)));
-            }
-            items.push(act(t("menu.selectAll"), |e, w, c| e.select_all(w, c)));
         }
-        let menu = Menu::open(items, at, window, cx);
+        // Nothing to hide or show: the page leaves it to the system.
+        let menu = if items.is_empty() {
+            let edit = move |edit: Edit, window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |ed, cx| match edit {
+                    Edit::Cut | Edit::Copy => ed.copy(matches!(edit, Edit::Cut), window, cx),
+                    Edit::Paste => ed.paste(window, cx),
+                    Edit::SelectAll => ed.select_all(window, cx),
+                });
+            };
+            Menu::system(textmenu::items(!self.locked(), false, edit), at, window, cx)
+        } else {
+            let menu = Menu::open(items, at, window, cx);
+            menu.update(cx, |m, _| m.panel_look());
+            menu
+        };
         let sub = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
             this.menu = None;
             this.focus(window, cx);

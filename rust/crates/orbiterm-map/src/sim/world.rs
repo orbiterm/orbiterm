@@ -16,7 +16,6 @@ use super::nodes::*;
 use orbiterm_gpu::glam::{Vec2, Vec3};
 use orbiterm_gpu::scene::Color;
 use orbiterm_ui::fmt::{tokens, usd};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 /// The tool stations on the outer ring: category, colour, and the key of its name.

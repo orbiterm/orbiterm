@@ -1,7 +1,7 @@
 //! Feedback with pictures and a video: the checks on each file, then the text and the file list go to the API, each file goes
 //! to the storage address the API signed, and each is told done. Ports FeedbackFiles.swift's server side and feedbackfiles.js.
 
-use crate::client::{ApiError, Client, sha256_hex};
+use crate::client::{ApiError, Client};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -201,7 +201,7 @@ fn upload(c: &Client, s: &Value, file: &Path, size: u64, progress: &mut dyn FnMu
     let (Some(id), Some(url), Some(headers)) = (s.get("id").and_then(Value::as_str), s.get("url").and_then(Value::as_str), s.get("headers").and_then(Value::as_object)) else {
         return false;
     };
-    if !crate::client::is_uuid(&id.to_lowercase()) || !(url.starts_with("https://") || url.starts_with("http://")) {
+    if !orbiterm_base::text::is_uuid(&id.to_lowercase()) || !(url.starts_with("https://") || url.starts_with("http://")) {
         return false;
     }
     if std::fs::metadata(file).map(|m| m.len()).ok() != Some(size) {
@@ -227,9 +227,4 @@ fn upload(c: &Client, s: &Value, file: &Path, size: u64, progress: &mut dyn FnMu
     }
     let ok = req.set("content-length", &size.to_string()).send(Counting(f, 0, progress)).is_ok_and(|r| (200..300).contains(&r.status()));
     ok && c.call("POST", &format!("v1/feedback/files/{}/done", id.to_lowercase()), Some(&json!({}))).is_ok()
-}
-
-/// A short hash of a text, for the places that key a draft by it.
-pub fn text_key(s: &str) -> String {
-    sha256_hex(s.as_bytes())[..16].to_owned()
 }

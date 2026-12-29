@@ -10,9 +10,12 @@ use orbiterm_base::{t, tp};
 use orbiterm_git::worktrees::{self, AddKind, CreateFail, Created, Describe, DescribeError, NameCheck, WorktreeEvent};
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts};
 use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::announce::{Weight, announce};
 use orbiterm_ui::{c, ca, kbd, layer, shape};
 use std::rc::Rc;
 
+/// So many of the choices have a key (worktree.js); the terminal has none.
+const KEYS: usize = 4;
 const MOD: &str = if cfg!(windows) { "Ctrl" } else { "\u{2318}" };
 
 /// The chat the sheet was opened from: it stays as it is, the sheet only says so.
@@ -36,6 +39,8 @@ pub struct NewOptions {
     /// The Claude account the choice starts on; None: the one new terminals in the repo start with.
     pub account: Option<String>,
     pub moving: Option<Moving>,
+    /// It lies over another sheet (the folder picker): "Back" leaves it, where on its own it says "Cancel".
+    pub back: bool,
 }
 
 /// What the app does with the finished worktree: opens the AI (`ai`) in `created.open`, for Claude under that account (which is
@@ -114,7 +119,7 @@ impl NewWorktree {
             cx.intercept_keystrokes(move |ev, window, cx| {
                 let k = &ev.keystroke;
                 let command = if cfg!(target_os = "macos") { k.modifiers.platform } else { k.modifiers.control };
-                let Some(n) = k.key.parse::<usize>().ok().filter(|n| command && (1..=worktrees::AIS.len()).contains(n)) else { return };
+                let Some(n) = k.key.parse::<usize>().ok().filter(|n| command && (1..=KEYS).contains(n)) else { return };
                 if window.window_handle() == win
                     && let Some(this) = me.upgrade()
                 {
@@ -199,13 +204,26 @@ impl NewWorktree {
 
     fn event(&mut self, ev: WorktreeEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            WorktreeEvent::Step(k) => self.set_busy(Busy::Working(k), cx),
+            WorktreeEvent::Step(k) => {
+                // The page's steps are a polite live region.
+                let name = self.name.read(cx).value().to_string();
+                if let Some(s) = worktrees::steps(&self.info, &name, worktrees::AIS[self.ai], self.info.copy.len(), k, false).into_iter().nth(k) {
+                    announce(s.label, Weight::Soon, cx);
+                }
+                self.set_busy(Busy::Working(k), cx)
+            }
             WorktreeEvent::Done(Ok(made)) if made.warnings.is_empty() => self.finish(made, window, cx),
             WorktreeEvent::Done(Ok(made)) => {
+                let (title, ..) = worktrees::partial_summary(&made.warnings);
+                announce(title, Weight::Next, cx);
                 self.set_busy(Busy::Partial(Box::new(made)), cx);
                 self.focus_main(window, cx);
             }
-            WorktreeEvent::Done(Err(f)) if matches!(f.kind, AddKind::Name | AddKind::Branch | AddKind::Folder) => {
+            WorktreeEvent::Done(Err(mut f)) if matches!(f.kind, AddKind::Name | AddKind::Branch | AddKind::Folder) => {
+                if f.title.is_empty() {
+                    f.title = t("worktree.err.generic");
+                }
+                announce(f.title.clone(), Weight::Next, cx);
                 self.name_err = Some((self.name.read(cx).value().to_string(), f.title));
                 self.set_busy(Busy::No, cx);
                 self.name.update(cx, |n, cx| {
@@ -213,7 +231,11 @@ impl NewWorktree {
                     n.select_all(window, cx);
                 });
             }
-            WorktreeEvent::Done(Err(f)) => {
+            WorktreeEvent::Done(Err(mut f)) => {
+                if f.title.is_empty() {
+                    f.title = t("worktree.err.generic");
+                }
+                announce(format!("{} {}", f.title, f.text), Weight::Next, cx);
                 self.set_busy(Busy::Failed(f), cx);
                 self.focus_main(window, cx);
             }
@@ -440,7 +462,7 @@ impl Render for NewWorktree {
         let foot = if let Busy::Partial(made) = &self.busy {
             let path = made.path.clone();
             let (f1, f2) = (self.stops.get("reveal", cx), self.stops.get("go", cx));
-            foot.child(btn("reveal", Btn::Glass, t(if cfg!(windows) { "wtship.menu.reveal.win" } else { "wtship.menu.reveal.mac" }), &f1, false).on_click(cx.listener(move |_, _, window, cx| {
+            foot.child(btn("reveal", Btn::Glass, t("worktree.showInFinder"), &f1, false).on_click(cx.listener(move |_, _, window, cx| {
                 cx.reveal_path(std::path::Path::new(&path));
                 close(window, cx);
             })))
@@ -452,9 +474,9 @@ impl Render for NewWorktree {
             let f2 = self.stops.get("go", cx);
             let text = t(if working { "worktree.creating" } else if failed { "worktree.tryAgain" } else { "worktree.create" });
             foot.when(!working && !failed, |d| {
-                d.child(div().flex().flex_1().items_center().gap(u(4.0)).text_size(u(11.0)).text_color(c("dim")).child(kbd(format!("{MOD}1"))).child("\u{2013}").child(kbd(format!("{MOD}{}", worktrees::AIS.len()))).child(t("worktree.pickAi")))
+                d.child(div().flex().flex_1().items_center().gap(u(4.0)).text_size(u(11.0)).text_color(c("dim")).child(kbd(format!("{MOD}1"))).child("\u{2013}").child(kbd(format!("{MOD}{KEYS}"))).child(t("worktree.pickAi")))
             })
-            .child(btn("back", Btn::Glass, t("worktree.cancel"), &f1, working).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+            .child(btn("back", Btn::Glass, t(if self.opts.back { "worktree.back" } else { "worktree.cancel" }), &f1, working).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
             .child(
                 btn("go", Btn::Go, text, &f2, !can)
                     .map(|d| if working { d.child(ring("go-ring", 13.0, c("ink"), cx)) } else { d.child(enter_key()) })

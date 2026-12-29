@@ -6,9 +6,10 @@
 //! means one default account and nothing visible anywhere. `projects` is what earlier builds kept (the account last used per repo);
 //! it is carried through as it is, and read once into the picks.
 
-use crate::util::{exists, folder_key, keep_aside, quote, read_object, run_bounded};
+use crate::util::{exists, folder_key, keep_aside, read_object};
 use crate::worktree;
-use orbiterm_base::{now_ms, paths, prefs, t};
+use orbiterm_base::shell::{self, quote};
+use orbiterm_base::{now_ms, paths, prefs, program, t};
 use parking_lot::{Mutex, ReentrantMutex};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -80,7 +81,7 @@ pub fn file_path() -> PathBuf {
 }
 
 fn mtime() -> f64 {
-    crate::util::modified_ms(&file_path()).unwrap_or(-1.0)
+    paths::modified_ms(&file_path()).unwrap_or(-1.0)
 }
 
 /// "r, g, b" with three numbers up to 255, nothing else.
@@ -188,15 +189,6 @@ impl ClaudeAccounts {
     pub fn account(id: Option<&str>) -> Option<ClaudeAccount> {
         let id = id?;
         Self::all().into_iter().find(|a| a.id == id)
-    }
-
-    pub fn default_account() -> ClaudeAccount {
-        Self::all().into_iter().find(ClaudeAccount::is_default).unwrap_or_else(placeholder)
-    }
-
-    /// The folder Claude Code keeps this account's files in.
-    pub fn dir_of(id: Option<&str>) -> PathBuf {
-        Self::account(id).and_then(|a| a.dir).map_or_else(|| paths::claude().to_path_buf(), PathBuf::from)
     }
 
     /// The account a folder (a registry's parent) belongs to.
@@ -351,7 +343,7 @@ impl ClaudeAccounts {
     /// `{fiveHour, week, at}` for one account, as the status line wrote them (Limits.parse).
     pub fn limits(a: &ClaudeAccount) -> Option<Value> {
         let path = Self::limits_path(a);
-        let mtime = crate::util::modified_ms(&path)?;
+        let mtime = paths::modified_ms(&path)?;
         let j: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
         let rl = j.get("rate_limits")?.as_object()?;
         let window = |key: &str| -> Value {
@@ -665,7 +657,7 @@ fn json_in(text: &str) -> Option<Value> {
 pub fn run_claude(args: &str, dir: Option<&str>, timeout: u64) -> Option<String> {
     use std::process::Command;
     // A key in the environment would answer for the account's sign-in, the default one's too.
-    let mut env = crate::launch::child_environment(dir, None);
+    let mut env = shell::environment(dir.map(Path::new), None);
     env.retain(|(k, _)| !["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"].iter().any(|n| k.eq_ignore_ascii_case(n)));
     let mut cmd;
     if cfg!(windows) {
@@ -673,11 +665,11 @@ pub fn run_claude(args: &str, dir: Option<&str>, timeout: u64) -> Option<String>
         cmd = Command::new(crate::launch::claude_program()?);
         cmd.args(args.split_whitespace());
     } else {
-        cmd = Command::new(crate::launch::user_shell());
+        cmd = Command::new(shell::user_shell());
         cmd.arg("-ilc").arg(claude_line(args, dir));
     }
     cmd.env_clear().envs(env).current_dir(paths::home());
-    let out = run_bounded(&mut cmd, std::time::Duration::from_secs(timeout), true)?;
+    let (_, out) = program::run(&mut cmd, std::time::Duration::from_secs(timeout), true)?;
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -714,7 +706,7 @@ fn link_item(src: &Path, dest: &Path) {
             let mut mklink = std::process::Command::new("cmd");
             mklink.raw_arg(format!("/D /S /C \"mklink /J \"{}\" \"{}\"\"", dest.display(), src.display()));
             mklink.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-            crate::util::no_window(&mut mklink);
+            program::no_window(&mut mklink);
             if !mklink.status().is_ok_and(|s| s.success()) {
                 tracing::warn!("cannot link {}", dest.display());
             }

@@ -12,7 +12,6 @@ pub mod mcp;
 pub mod note;
 pub mod pasted;
 pub mod projects;
-pub mod redact;
 pub mod secrets;
 pub mod servers;
 pub mod store;

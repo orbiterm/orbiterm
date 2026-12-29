@@ -15,6 +15,8 @@ struct Sheet {
     veil: (f32, f32),
     /// The dimming is the theme's `--deep-rgb` and not black.
     deep: bool,
+    /// Covers only this part of the window (a page's own box, `.fc-ask`) and not all of it.
+    region: Option<Bounds<Pixels>>,
 }
 
 struct Toast {
@@ -54,11 +56,20 @@ pub fn sheet_deep<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), wind
     sheet_with(view, veil, true, window, cx)
 }
 
+/// `sheet_deep` over one part of the window (a page's own box), centred in it.
+pub fn sheet_deep_in<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), region: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    sheet_at(view, veil, true, Some(region), window, cx)
+}
+
 fn sheet_with<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), deep: bool, window: &mut Window, cx: &mut App) {
+    sheet_at(view, veil, deep, None, window, cx)
+}
+
+fn sheet_at<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), deep: bool, region: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut App) {
     let layers = cx.global::<Global_>().0.clone();
     let before = window.focused(cx);
     let focus = view.focus_handle(cx);
-    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: false, veil, deep };
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: false, veil, deep, region };
     layers.update(cx, |l, cx| {
         l.sheets.push(sheet);
         cx.notify();
@@ -72,7 +83,7 @@ pub fn sheet_bare<V: Render + Focusable>(view: Entity<V>, window: &mut Window, c
     let layers = cx.global::<Global_>().0.clone();
     let before = window.focused(cx);
     let focus = view.focus_handle(cx);
-    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: true, veil: (0.4, 4.0), deep: false };
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: true, veil: (0.4, 4.0), deep: false, region: None };
     layers.update(cx, |l, cx| {
         l.sheets.push(sheet);
         cx.notify();
@@ -150,7 +161,10 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                 div()
                     .id("sheet")
                     .absolute()
-                    .inset_0()
+                    .map(|d| match s.region {
+                        Some(r) => d.left(r.origin.x).top(r.origin.y).w(r.size.width).h(r.size.height),
+                        None => d.inset_0(),
+                    })
                     .occlude()
                     .flex()
                     .items_center()

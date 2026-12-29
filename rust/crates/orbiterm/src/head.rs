@@ -5,10 +5,11 @@ use crate::home::panels::{cat_color, cat_label, waiting_text};
 use crate::hub::Hub;
 use crate::{accounts, native, ride, windrag, worktrees};
 use crate::ui::{self, shape, c, ca, em, fmt, icon, icons, one_line};
-use crate::workspace::{PaneDrag, Workspace};
+use crate::workspace::{PaneDrag, Workspace, dragged};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{now_ms, paths, t, tp};
+use orbiterm_base::folders::tildify;
+use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{NativeEvent, SessionBrief};
 use orbiterm_model::streamer;
 use orbiterm_ui_env as env;
@@ -152,7 +153,7 @@ fn names(f: &Facts) -> (String, String) {
         None => {
             let leaf = std::path::Path::new(&f.cwd).file_name().map_or_else(|| "~".into(), |n| n.to_string_lossy().into_owned());
             let name = if hidden { streamer::fake("project", &leaf) } else { leaf };
-            (name, if hidden { streamer::folder(&f.cwd) } else { paths::tilde(std::path::Path::new(&f.cwd)) })
+            (name, if hidden { streamer::folder(&f.cwd) } else { tildify(&f.cwd) })
         }
     }
 }
@@ -375,7 +376,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             }
         }))
         .on_mouse_down(MouseButton::Right, cx.listener(move |w, ev: &MouseDownEvent, window, cx| w.pane_menu(id, ev.position, window, cx)))
-        .on_drag(drag, |d, _, _, cx| cx.new(|_| PaneDrag(d.0, d.1.clone())))
+        .on_drag(drag, |_, _, _, cx| dragged(cx))
         .when(matches!(status, "busy" | "waiting"), |d| {
             d.child(div().id("dot").flex_none().size(px(6.0)).rounded_full().bg(status_color(status)).tooltip(ui::tip(t(if status == "busy" { "tabs.working" } else { "tabs.needsYou" }))))
         })

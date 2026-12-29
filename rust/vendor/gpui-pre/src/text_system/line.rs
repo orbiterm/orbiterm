@@ -169,6 +169,7 @@ impl ShapedLine {
             align_width,
             &self.decoration_runs,
             &[],
+            &[],
             window,
             cx,
             &mut paint_underline,
@@ -195,6 +196,7 @@ impl ShapedLine {
             align,
             align_width,
             &self.decoration_runs,
+            &[],
             &[],
             window,
             cx,
@@ -425,6 +427,7 @@ impl LineLayout {
             align_width,
             decoration_runs,
             &[],
+            &[],
             window,
             cx,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
@@ -456,6 +459,7 @@ impl LineLayout {
             align,
             align_width,
             decoration_runs,
+            &[],
             &[],
             window,
             cx,
@@ -503,6 +507,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.hanging,
             window,
             cx,
             &mut |_, origin, width, style, window| window.paint_underline(origin, width, style),
@@ -537,6 +542,7 @@ impl WrappedLine {
             align_width,
             &self.decoration_runs,
             &self.wrap_boundaries,
+            &self.hanging,
             window,
             cx,
         )?;
@@ -553,6 +559,7 @@ fn paint_line(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    hanging: &[Pixels],
     window: &mut Window,
     cx: &mut App,
     paint_underline: &mut dyn FnMut(
@@ -569,6 +576,9 @@ fn paint_line(
         let underline_y_offset = underline_y_offset(baseline_offset.y, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
+        // ORBITERM: the spaces that hang over the end of a row take no part in its place, its lines and its background.
+        let mut hanging = hanging.iter().copied();
+        let mut row_hanging = hanging.next().unwrap_or_default();
         let mut run_end = 0;
         let mut color = black();
         let mut current_underline: Option<(Point<Pixels>, UnderlineStyle, Range<usize>)> = None;
@@ -578,7 +588,7 @@ fn paint_line(
             aligned_origin_x(
                 origin,
                 align_width.unwrap_or(layout.width),
-                px(0.0),
+                row_hanging,
                 &align,
                 layout,
                 wraps.peek(),
@@ -608,7 +618,7 @@ fn paint_line(
                         paint_underline(
                             underline_range.clone(),
                             *underline_origin,
-                            glyph_origin.x - underline_origin.x,
+                            (glyph_origin.x - row_hanging - underline_origin.x).max(px(0.)),
                             underline_style,
                             window,
                         );
@@ -627,7 +637,7 @@ fn paint_line(
                         };
                         window.paint_strikethrough(
                             *strikethrough_origin,
-                            glyph_origin.x - strikethrough_origin.x,
+                            (glyph_origin.x - row_hanging - strikethrough_origin.x).max(px(0.)),
                             strikethrough_style,
                         );
                         if glyph.index < run_end {
@@ -638,10 +648,11 @@ fn paint_line(
                         }
                     }
 
+                    row_hanging = hanging.next().unwrap_or_default();
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        glyph.position.x,
+                        glyph.position.x + row_hanging,
                         &align,
                         layout,
                         wraps.peek(),
@@ -824,12 +835,16 @@ fn paint_line_background(
     align_width: Option<Pixels>,
     decoration_runs: &[DecorationRun],
     wrap_boundaries: &[WrapBoundary],
+    hanging: &[Pixels],
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
     window.paint_layer(|window| {
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
+        // ORBITERM: the spaces that hang over the end of a row take no part in its place, its lines and its background.
+        let mut hanging = hanging.iter().copied();
+        let mut row_hanging = hanging.next().unwrap_or_default();
         let mut run_end = 0;
         let mut current_background: Option<(Point<Pixels>, Hsla)> = None;
         let text_system = cx.text_system().clone();
@@ -837,7 +852,7 @@ fn paint_line_background(
             aligned_origin_x(
                 origin,
                 align_width.unwrap_or(layout.width),
-                px(0.0),
+                row_hanging,
                 &align,
                 layout,
                 wraps.peek(),
@@ -862,7 +877,11 @@ fn paint_line_background(
                         window.paint_quad(fill(
                             Bounds {
                                 origin: *background_origin,
-                                size: size(glyph_origin.x - background_origin.x, line_height),
+                                size: size(
+                                    (glyph_origin.x - row_hanging - background_origin.x)
+                                        .max(px(0.)),
+                                    line_height,
+                                ),
                             },
                             *background_color,
                         ));
@@ -874,10 +893,11 @@ fn paint_line_background(
                         }
                     }
 
+                    row_hanging = hanging.next().unwrap_or_default();
                     glyph_origin.x = aligned_origin_x(
                         origin,
                         align_width.unwrap_or(layout.width),
-                        glyph.position.x,
+                        glyph.position.x + row_hanging,
                         &align,
                         layout,
                         wraps.peek(),
@@ -1290,6 +1310,7 @@ mod tests {
                             glyph_ix: 2,
                         }]),
                         wrap_width: Some(px(16.)),
+                        hanging: SmallVec::new(),
                     }),
                     text: line.text,
                     decoration_runs: line.decoration_runs.into_vec(),
@@ -1309,6 +1330,7 @@ mod tests {
                     Some(px(16.)),
                     &wrapped.decoration_runs,
                     &wrapped.wrap_boundaries,
+                    &[],
                     window,
                     cx,
                     &mut |range, origin, width, style, window| {

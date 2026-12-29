@@ -307,7 +307,8 @@ mod system {
             }
             SHOWN.with(|s| *s.borrow_mut() = Some(Shown { says: wide(says), off: wide(off), end_all: wide(&orbiterm_base::t("menu.quitEndAll")), typing }));
             put(window, if old.is_some() { NIM_MODIFY } else { NIM_ADD });
-            Some(old.unwrap_or(Item(window)))
+            // Not `unwrap_or`: an `Item` made for nothing takes the sign away as it drops.
+            Some(old.unwrap_or_else(|| Item(window)))
         }
     }
 

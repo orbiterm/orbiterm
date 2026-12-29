@@ -174,10 +174,6 @@ impl Mixer {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.actions.iter().any(|a| a.running)
-    }
-
     /// The blended values of every property a running action touches. A property whose total weight is below 1 is
     /// mixed with `orig(target)`, the value it had when it was first driven.
     pub fn pose(&self, orig: &dyn Fn(Target) -> [f32; 4]) -> Pose {

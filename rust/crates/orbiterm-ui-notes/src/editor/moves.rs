@@ -175,7 +175,7 @@ impl NoteEditor {
         self.slash = None;
         self.hover = None;
         self.reveal(window);
-        cx.emit(EditorEvent::Caret);
+        self.caret_moved(cx);
         cx.notify();
     }
 
@@ -188,6 +188,7 @@ impl NoteEditor {
         if whole || !self.blocks[b].has_text() {
             self.clear_selection();
             self.bsel = Some((0, self.blocks.len() - 1));
+            orbiterm_ui::announce::announce(orbiterm_base::t("notes.selectedAll"), orbiterm_ui::announce::Weight::Soon, cx);
             return cx.notify();
         }
         self.anchor = Some(Pos { b, at: 0 });

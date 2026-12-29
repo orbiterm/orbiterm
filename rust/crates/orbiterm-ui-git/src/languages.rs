@@ -419,6 +419,6 @@ pub fn label_of(path: &str) -> String {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
     match scope_of(&name) {
         Some(s) => KNOWN.labels.get(s).cloned().unwrap_or_else(|| s.to_string()),
-        None => language_of(path).map_or_else(|| orbiterm_base::t("editor.plainText"), |l| l.label.to_string()),
+        None => language_of(path).map_or_else(|| orbiterm_base::t("git.ed.plainText"), |l| l.label.to_string()),
     }
 }

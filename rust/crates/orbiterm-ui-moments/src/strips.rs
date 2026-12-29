@@ -2,8 +2,8 @@
 
 use crate::attack::{BANNER_MS, Danger, HIT_PLATE_MS, LOST_MS, Plate, Run, STRIP_MS, Stage};
 use crate::model::Moments;
-use crate::reveal::bezier;
-use crate::screen::{along, bars};
+use crate::ease::{along, bezier};
+use crate::screen::bars;
 use crate::{hex, rgb, sans};
 use gpui::prelude::*;
 use gpui::*;
@@ -11,8 +11,8 @@ use orbiterm_base::{t, tp};
 use orbiterm_ui::pictures;
 use orbiterm_ui::glow;
 use orbiterm_ui::shape::spaced;
-use orbiterm_ui_messages::data::{Tone, plain, rich};
-use orbiterm_ui_messages::parts::admin_mark;
+use orbiterm_ui::person::{Mark, admin_mark};
+use orbiterm_ui::tagged::{Tone, pieces, plain};
 
 const RETICLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="1.6" fill="black" stroke="none"/></svg>"#;
 /// The strips begin to leave this long before their end.
@@ -80,7 +80,7 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool) -> Div {
     let sign = if whoop.is_some_and(|p| p >= 0.5) { 0.25 } else { 1.0 };
     let line = warm([106.0, 26.0], [192.0, 74.0], pulse);
     let taunt = "hahaha yowai mo";
-    let who = rich(&t("attack.danger.who"), &[("name", &d.name)]).into_iter().map(|(text, tone)| {
+    let who = pieces(&t("attack.danger.who"), &[("name", &d.name)]).into_iter().map(|(text, tone)| {
         spaced(&text, 0.02, px(17.0)).when(tone == Tone::Bold, |d| d.text_color(hex(0xffd9a8)).font_weight(FontWeight::EXTRA_BOLD))
     });
     // The big letters with their light, and the dark edge under them.
@@ -115,7 +115,7 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool) -> Div {
                         .child(big("\u{26A0}").mr(z(10.9)).opacity(sign))
                         .child(big(&t("attack.danger"))),
                 )
-                .child(div().mt(z(8.0)).flex().items_center().max_w_full().overflow_hidden().whitespace_nowrap().text_size(z(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(admin_mark)).children(who))
+                .child(div().mt(z(8.0)).flex().items_center().max_w_full().overflow_hidden().whitespace_nowrap().text_size(z(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(|| admin_mark(Mark::Danger))).children(who))
                 .child(div().mt(z(4.0)).text_size(z(15.0)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).italic().text_color(hex(AMBER)).child(spaced(&format!("\u{201c}{taunt}\u{201d}"), 0.02, px(15.0)))),
         );
     put(banner, shown, x, h * 0.12 + 64.0 * (1.0 - k) - 14.0 * out)

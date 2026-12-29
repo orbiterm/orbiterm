@@ -17,10 +17,17 @@ async-channel.workspace = true
 chrono.workspace = true
 image.workspace = true
 parking_lot.workspace = true
+raw-window-handle = "0.6"
 rodio = { version = "0.21", default-features = false, features = ["playback", "mp4"] }
 serde_json.workspace = true
 sha2.workspace = true
 smallvec.workspace = true
 tracing.workspace = true
-ureq.workspace = true
-url = "2"
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

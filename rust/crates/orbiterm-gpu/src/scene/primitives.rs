@@ -137,10 +137,6 @@ pub fn cylinder(radius_top: f32, radius_bottom: f32, height: f32, radial: u32, h
     b.geometry()
 }
 
-pub fn cone(radius: f32, height: f32, radial: u32, height_segs: u32, open_ended: bool) -> Geometry {
-    cylinder(0.0, radius, height, radial, height_segs, open_ended)
-}
-
 pub fn sphere(radius: f32, width_segs: u32, height_segs: u32) -> Geometry {
     let mut b = Buf::default();
     let (ws, hs) = (width_segs.max(3), height_segs.max(2));
@@ -263,49 +259,6 @@ pub fn ring(inner: f32, outer: f32, theta_segs: u32, phi_segs: u32) -> Geometry 
             let (a, bb, c, d) = (seg, seg + ts + 1, seg + ts + 2, seg + 1);
             b.tri(a, bb, d);
             b.tri(bb, c, d);
-        }
-    }
-    b.geometry()
-}
-
-/// Rotate `points` (x = radius, y = height) around the Y axis.
-pub fn lathe(points: &[Vec2], segments: u32) -> Geometry {
-    let mut b = Buf::default();
-    let n = points.len();
-    let segments = segments.max(1);
-    let mut init = vec![Vec3::ZERO; n];
-    let mut prev = Vec3::ZERO;
-    for j in 0..n.saturating_sub(1) + 1 {
-        if j == 0 {
-            let (dx, dy) = (points[1].x - points[0].x, points[1].y - points[0].y);
-            let nrm = Vec3::new(dy, -dx, 0.0);
-            prev = nrm;
-            init[0] = nrm.normalize_or_zero();
-        } else if j == n - 1 {
-            init[j] = prev;
-        } else {
-            let (dx, dy) = (points[j + 1].x - points[j].x, points[j + 1].y - points[j].y);
-            let nrm = Vec3::new(dy, -dx, 0.0);
-            let cur = nrm;
-            init[j] = (nrm + prev).normalize_or_zero();
-            prev = cur;
-        }
-    }
-    for i in 0..=segments {
-        let phi = i as f32 / segments as f32 * TAU;
-        let (s, c) = phi.sin_cos();
-        for j in 0..n {
-            let p = Vec3::new(points[j].x * s, points[j].y, points[j].x * c);
-            let nr = Vec3::new(init[j].x * s, init[j].y, init[j].x * c);
-            b.vertex(p, nr, Vec2::new(i as f32 / segments as f32, j as f32 / (n - 1) as f32));
-        }
-    }
-    for i in 0..segments {
-        for j in 0..(n - 1) as u32 {
-            let base = j + i * n as u32;
-            let (a, bb, c, d) = (base, base + n as u32, base + n as u32 + 1, base + 1);
-            b.tri(a, bb, d);
-            b.tri(c, d, bb);
         }
     }
     b.geometry()
@@ -450,18 +403,6 @@ fn polyhedron(vertices: &[f32], indices: &[u32], radius: f32, detail: u32) -> Ge
 pub fn octahedron(radius: f32, detail: u32) -> Geometry {
     let v = [1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0];
     let i = [0, 2, 4, 0, 4, 3, 0, 3, 5, 0, 5, 2, 1, 2, 5, 1, 5, 3, 1, 3, 4, 1, 4, 2];
-    polyhedron(&v, &i, radius, detail)
-}
-
-pub fn icosahedron(radius: f32, detail: u32) -> Geometry {
-    let t = (1.0 + 5.0f32.sqrt()) / 2.0;
-    let v = [
-        -1.0, t, 0.0, 1.0, t, 0.0, -1.0, -t, 0.0, 1.0, -t, 0.0, 0.0, -1.0, t, 0.0, 1.0, t, 0.0, -1.0, -t, 0.0, 1.0, -t, t, 0.0, -1.0, t, 0.0, 1.0, -t, 0.0, -1.0, -t, 0.0, 1.0,
-    ];
-    let i = [
-        0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10,
-        8, 6, 7, 9, 8, 1,
-    ];
     polyhedron(&v, &i, radius, detail)
 }
 

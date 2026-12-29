@@ -7,7 +7,7 @@ mod rows;
 mod form;
 
 use form::*;
-use super::mode::{Mode, ModeEvent};
+use super::{Mode, ModeEvent};
 use super::parts::*;
 use super::words::{self, text, tp};
 use crate::common::{self, arrive, read_font, upper};
@@ -18,6 +18,7 @@ use orbiterm_base::now_ms;
 use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::social;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
+use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::{icon, layer, mono, shape, tip};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -439,7 +440,7 @@ impl Render for Console {
             .py(rem(0.5))
             .border_b_1()
             .border_color(hair())
-            .child(plate(1.5, 13.0))
+            .child(admin_mark(Mark::Large).mx_0())
             .child(
                 div()
                     .flex()

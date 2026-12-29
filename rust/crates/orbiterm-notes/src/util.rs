@@ -57,12 +57,6 @@ pub fn to_base36(mut n: u64) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// Whitespace folded to single spaces and cut to `n` characters, an ellipsis at the end when it was longer (Swift's clip).
-pub fn clip(s: &str, n: usize) -> String {
-    let t = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.chars().count() > n { format!("{}…", t.chars().take(n.saturating_sub(1)).collect::<String>()) } else { t }
-}
-
 /// A new block id: a UUID.
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -82,19 +76,9 @@ pub fn valid_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-pub fn is_uuid(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 36
-        && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) })
-}
-
 /// A JSON number as JavaScript reads it: a whole number stays whole.
 pub fn num(v: &Value) -> f64 {
     v.as_f64().unwrap_or(0.0)
-}
-
-pub fn str_of<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str)
 }
 
 /// The JSON a note's file holds, written as the Swift app wrote it (keys sorted, `/` escaped, what isn't ASCII as it is).
@@ -155,11 +139,6 @@ fn write_str(s: &str, out: &mut String) {
         }
     }
     out.push('"');
-}
-
-/// The JSON as JavaScript's `JSON.stringify` writes it (keys in their order, `/` as it is): for what goes to the server.
-pub fn js_json(v: &Value) -> String {
-    serde_json::to_string(v).unwrap_or_default()
 }
 
 /// Reads a file, nothing if it isn't there.
@@ -235,4 +214,10 @@ pub fn sorted_compact(v: &Value) -> String {
 /// The first `n` UTF-16 units of a text, as JavaScript's `slice(0, n)` gives them (no ellipsis, nothing folded).
 pub fn cut16(s: &str, n: usize) -> String {
     slice16(s, 0, n).to_owned()
+}
+
+/// The name a file's bytes go by.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    orbiterm_base::text::hex(Sha256::digest(data))
 }

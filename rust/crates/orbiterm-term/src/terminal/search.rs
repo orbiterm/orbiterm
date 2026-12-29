@@ -139,4 +139,92 @@ impl TerminalView {
             cx.notify();
         }
     }
+
+    /// What the find field says of the matches: "3 / 12", "12+" while it still looks.
+    pub(super) fn find_label(&self) -> String {
+        let search_progress = self.grid.borrow().vt.search_progress();
+        if self.search_query.is_empty() {
+            String::new()
+        } else if !search_progress.complete {
+            if search_progress.total == 0 { "…".to_owned() } else { format!("{}+", search_progress.total) }
+        } else if search_progress.total == 0 {
+            orbiterm_base::t("chat.find.noMatch")
+        } else if let Some(selected) = search_progress.selected {
+            format!("{} / {}", selected + 1, search_progress.total)
+        } else {
+            search_progress.total.to_string()
+        }
+    }
+
+    /// The find field over the terminal's top right corner.
+    pub(super) fn find_bar(&self, input: Entity<InputState>, label: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name = &self.name;
+        let button = |kind: &str, glyph: &'static str| {
+            div()
+                .id(SharedString::from(format!("find-{kind}-{name}")))
+                .flex_none()
+                .ml_1()
+                .w(px(26.0))
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .hover(|d| d.bg(crate::settings::color("hover")))
+                .cursor_pointer()
+                .child(glyph)
+        };
+        div()
+            .flex()
+            .id(SharedString::from(format!("find-bar-{name}")))
+            .absolute()
+            .top_2()
+            .left_0()
+            .right_0()
+            .ml_auto()
+            .mr_2()
+            .max_w(px(460.0))
+            .min_h(px(38.0))
+            .items_center()
+            .justify_end()
+            .overflow_hidden()
+            .px_1()
+            .rounded_md()
+            .border_1()
+            .border_color(crate::settings::color("border"))
+            .bg(crate::settings::color("popover"))
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
+            .when(!label.is_empty(), |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_initial()
+                        .min_w_0()
+                        .overflow_hidden()
+                        // Keep the preferred slot and its gap shrinkable together.
+                        .child(div().ml_1().w(px(58.0)).h_0())
+                        .child(
+                            div()
+                                .pl_1()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_xs()
+                                .text_color(crate::settings::color("muted"))
+                                .child(label),
+                        ),
+                )
+            })
+            .child(button("next", "↑").on_click(cx.listener(|this, _, window, cx| {
+                this.queue_search_navigation(false, cx);
+                this.focus_search_input(window, cx);
+            })))
+            .child(button("prev", "↓").on_click(cx.listener(|this, _, window, cx| {
+                this.queue_search_navigation(true, cx);
+                this.focus_search_input(window, cx);
+            })))
+            .child(button("close", "×").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+    }
 }

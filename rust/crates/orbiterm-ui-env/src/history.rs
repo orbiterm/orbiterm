@@ -160,21 +160,19 @@ fn sentence(row: &HistoryRow) -> kit::Rich {
     let spans = vec![
         kit::strong(&who(&row.actor), c("hi")),
         kit::strong(&who(&row.target), c("hi")),
-        kit::name_tag(row.name.as_deref().unwrap_or_default(), false),
-        kit::code(row.path.as_deref().unwrap_or_default(), c("txt2")),
+        kit::name_tag_history(row.name.as_deref().unwrap_or_default()),
+        kit::code_medium(row.path.as_deref().unwrap_or_default(), c("txt2")),
     ];
     kit::rich(&tp(&row.text.key, &args), spans)
 }
 
 fn clock(at: Option<f64>, full: bool) -> String {
-    use chrono::{Local, TimeZone, Timelike};
+    use chrono::{Datelike, Local, TimeZone};
     let Some(d) = at.and_then(|at| Local.timestamp_opt(at as i64, 0).single()) else { return String::new() };
-    let time = format!("{:02}:{:02}", d.hour(), d.minute());
     if !full {
-        return time;
+        return orbiterm_env::kit::time_text(&d, false);
     }
-    use chrono::Datelike;
-    format!("{} {time}:{:02}", day(Day::Date { year: d.year(), month: d.month(), day: d.day() }), d.second())
+    format!("{} {}", day(Day::Date { year: d.year(), month: d.month(), day: d.day() }), orbiterm_env::kit::time_text(&d, true))
 }
 
 fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, cx: &mut App) -> AnyElement {

@@ -1,10 +1,11 @@
-//! What the engine sends out. The state's JSON has exactly the keys the Swift engine sends the orbit map's page.
+//! What the engine sends out.
 
 use std::collections::HashMap;
 
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::WorktreeInfo;
 use crate::model::{Pending, Tokens};
 
 /// One live-feed record (the page's `session.log`, the ticker's events): `k` is the kind (tool, result, prompt, say, sys,
@@ -170,7 +171,8 @@ pub struct SessionView {
     pub last_prompt: String,
     pub cwd: String,
     pub branch: String,
-    pub wt: Option<Value>,
+    /// The linked worktree it runs in, its folders with `~`.
+    pub wt: Option<WorktreeInfo>,
     pub model: String,
     pub effort: String,
     pub status: String,

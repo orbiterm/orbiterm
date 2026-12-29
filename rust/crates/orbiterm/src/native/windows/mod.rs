@@ -92,11 +92,11 @@ pub fn number(window: &Window) -> Option<isize> {
     hwnd(window).map(|h| h as isize)
 }
 
-/// The window seen at a place of the screen (in the points of `window`) as if this one weren't there, ours or another app's.
-pub fn below(window: &Window, at: Point<Pixels>) -> Option<isize> {
+/// The window seen at a place of the screen (in the points of `window`), ours or another app's; `through`: as if this one weren't there.
+pub fn seen(window: &Window, at: Point<Pixels>, through: bool) -> Option<isize> {
     let (own, scale) = (hwnd(window)?, window.scale_factor());
     let (x, y) = ((f32::from(at.x) * scale) as i32, (f32::from(at.y) * scale) as i32);
-    screen::at(x, y, own).map(|h| h as isize)
+    screen::at(x, y, through.then_some(own)).map(|h| h as isize)
 }
 
 /// Where the pointer is, in the points GPUI uses for the screen. Physical pixels over the scale of the display it is on.

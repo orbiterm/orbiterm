@@ -71,9 +71,9 @@ impl MapView {
                     continue;
                 }
                 let Some(at) = self.px(d.label_pos) else { continue };
-                let idle = i18n::tp("orbit.idle", &[("n", &(((self.wall() - d.ag.last_ts) / 60000.0).floor().max(1.0) as i64).to_string())]);
+                let idle = i18n::tp("orbit.idle", &[("n", &(((orbiterm_base::now_ms() - d.ag.last_ts) / 60000.0).floor().max(1.0) as i64).to_string())]);
                 let fallback = i18n::t("orbit.subagent");
-                let name = clip(if !d.ag.desc.is_empty() { &d.ag.desc } else if !d.ag.kind.is_empty() { &d.ag.kind } else { &fallback }, if d.parked() { 14 } else { 18 });
+                let name = clip(if !d.ag.raw.desc.is_empty() { &d.ag.raw.desc } else if !d.ag.raw.kind.is_empty() { &d.ag.raw.kind } else { &fallback }, if d.parked() { 14 } else { 18 });
                 let shown = if d.parked() { if d.label_hovered { format!("{name} · {idle}") } else { idle } } else { name };
                 out.push(self.word(at, false, div().whitespace_nowrap().px(px(4.0)).bg(rgba(0x080414d1)).text_color(rgba(0xd6c3ffff)).text_size(pt(8.0)).child(shown)).into_any_element());
             }

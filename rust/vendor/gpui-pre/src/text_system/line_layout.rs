@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-use super::LineWrapper;
+use super::{FIT_SLACK, LineWrapper};
 
 /// A laid out and styled line of text
 // HERDR: Clone allows Arc::make_mut in ShapedLine::with_cell_positions.
@@ -239,8 +239,8 @@ impl LineLayout {
                 .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index)),
         );
         break_indices.clear();
-        break_indices
-            .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+        LineWrapper::break_indices(text, break_indices);
+        break_indices.retain(|index| glyph_indices.contains(index));
         let mut glyphs = self
             .runs
             .iter()
@@ -288,7 +288,9 @@ impl LineLayout {
             let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
             let width = next_x - last_boundary_x;
 
-            if width > wrap_width && boundary > last_boundary {
+            // ORBITERM: spaces hang over the end of a line, as in css.
+            let hangs = matches!(byte, b' ' | b'\t');
+            if width > wrap_width + FIT_SLACK && !hangs && boundary > last_boundary {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)
@@ -309,6 +311,20 @@ impl LineLayout {
 
         boundaries
     }
+
+    /// The width of the spaces in front of `boundary`.
+    fn space_before(&self, text: &str, boundary: &WrapBoundary) -> Pixels {
+        let run = &self.runs[boundary.run_ix];
+        let end = run.glyphs[boundary.glyph_ix].position.x;
+        let earlier = self.runs[..boundary.run_ix].iter().rev();
+        run.glyphs[..boundary.glyph_ix]
+            .iter()
+            .rev()
+            .chain(earlier.flat_map(|run| run.glyphs.iter().rev()))
+            .take_while(|glyph| matches!(text.as_bytes().get(glyph.index), Some(b' ' | b'\t')))
+            .last()
+            .map_or(px(0.), |glyph| end - glyph.position.x)
+    }
 }
 
 /// A line of text that has been wrapped to fit a given width
@@ -322,6 +338,9 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// ORBITERM: the width of the spaces at the end of each row but the last.
+    pub(crate) hanging: SmallVec<[Pixels; 1]>,
 }
 
 /// A boundary at which a line was wrapped
@@ -337,6 +356,11 @@ impl WrappedLineLayout {
     /// The length of the underlying text, in utf8 bytes.
     pub fn len(&self) -> usize {
         self.unwrapped_layout.len
+    }
+
+    /// ORBITERM: the width of the spaces at the end of a row. They may stand past the wrap width, and count for nothing.
+    pub fn hanging(&self, row: usize) -> Pixels {
+        self.hanging.get(row).copied().unwrap_or_default()
     }
 
     /// The width of this line, in pixels, whether or not it was wrapped.
@@ -662,10 +686,15 @@ impl LineLayoutCache {
             } else {
                 SmallVec::new()
             };
+            let hanging = wrap_boundaries
+                .iter()
+                .map(|boundary| unwrapped_layout.space_before(&text, boundary))
+                .collect();
             let layout = Arc::new(WrappedLineLayout {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width,
+                hanging,
             });
             let key = Arc::new(CacheKey {
                 text,

@@ -105,8 +105,8 @@ impl Blaze {
     }
 }
 
-/// Keeps `blaze` burning for as long as `flames` says; `calm`: the same tongues all the time, only brighter and dimmer.
-pub fn keep<V: 'static>(blaze: impl Fn(&mut V) -> &mut Blaze + 'static, flames: impl Fn(&V, &App) -> Option<Flames> + 'static, now: &mut V, calm: bool, cx: &mut Context<V>) {
+/// Keeps `blaze` burning for as long as `flames` says (with less motion too, as main).
+pub fn keep<V: 'static>(blaze: impl Fn(&mut V) -> &mut Blaze + 'static, flames: impl Fn(&V, &App) -> Option<Flames> + 'static, now: &mut V, cx: &mut Context<V>) {
     if std::mem::replace(&mut blaze(now).running, true) {
         return;
     }
@@ -115,7 +115,7 @@ pub fn keep<V: 'static>(blaze: impl Fn(&mut V) -> &mut Blaze + 'static, flames: 
         while let Ok(Some((f, screen))) = this.update(cx, |v, cx| flames(v, cx).map(|f| (f, blaze(v).screen))) {
             let screen = (screen.width.as_f32(), screen.height.as_f32());
             let ms = f.t0.elapsed().as_secs_f32() * 1000.0;
-            let t = seed + if calm { 0.0 } else { ms / 1000.0 };
+            let t = seed + ms / 1000.0;
             let next = cx.background_executor().timer(std::time::Duration::from_millis(33));
             let strips = cx.background_spawn(async move { draw(f.hot, screen, ms, t) }).await;
             let shown = this.update(cx, |v, cx| {

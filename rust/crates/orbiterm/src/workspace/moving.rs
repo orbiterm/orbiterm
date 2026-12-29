@@ -1,10 +1,9 @@
 //! Tabs and terminals on their way: into another tab, a split, another window or one of their own.
 
-use super::{HOME, Pane, Tab, Workspace, WorkspaceEvent};
-use super::closed::Contents;
+use super::{HOME, Pane, Tab, Workspace, WorkspaceEvent, ghost};
+use super::closed::{Contents, next_number};
 use super::tree::{Node, Side};
 use crate::desk::{self, Desk, Spot};
-use crate::ui::{c, em, line, mono};
 use gpui::prelude::*;
 use gpui::*;
 
@@ -49,6 +48,8 @@ pub struct Cargo {
     pub(super) root: Node,
     pub(super) active: EntityId,
     pub(super) panes: Vec<Pane>,
+    /// The terminal its window was opened for is among them: that one, and the window's number.
+    pub(super) own: Option<(EntityId, u64)>,
 }
 
 /// The side of `b` nearest to `at`.
@@ -69,20 +70,10 @@ pub(super) struct TabDrag(pub(super) EntityId, pub(super) SharedString);
 /// A terminal of a split on its way.
 pub struct PaneDrag(pub EntityId, pub SharedString);
 
-fn dragged(name: &SharedString) -> Div {
-    div().px(em(0.9)).py(em(0.4)).rounded(em(0.35)).border_1().border_color(line()).bg(c("panel")).text_color(c("hi")).font_family(mono()).child(name.clone())
-}
-
-impl Render for TabDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        dragged(&self.1)
-    }
-}
-
-impl Render for PaneDrag {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        dragged(&self.1)
-    }
+/// The place of the window for what is let go at `at` in one that stands at `from`: as large, the pointer on its header, whole on that screen.
+fn torn_place(from: Bounds<Pixels>, at: Point<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let on_screen = from.origin + at;
+    desk::whole_near(Bounds::new(on_screen - point(from.size.width / 2.0, px(30.0)), from.size), on_screen, cx)
 }
 
 impl Workspace {
@@ -187,15 +178,14 @@ impl Workspace {
     fn drop_at(&self, id: EntityId, whole: bool, at: Point<Pixels>, window: &Window, cx: &mut App) -> Option<Drop> {
         let from = self.tabs.iter().position(|t| t.panes().contains(&id))?;
         let leaves = if whole { self.can_leave(from, cx) } else { !self.env_dirty(id, cx) };
+        let on_screen = crate::native::place(window).origin + at;
+        // A pinned window may lie over this one.
+        if let Some((to, inside)) = Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window, false, cx)) {
+            let landing = to.read(cx).incoming(whole, inside);
+            return Some(Drop::There(to, landing));
+        }
         if !Bounds::new(Point::default(), window.viewport_size()).contains(&at) {
-            let on_screen = crate::native::place(window).origin + at;
-            return match Desk::global(cx).update(cx, |d, cx| d.under(on_screen, window, cx)) {
-                Some((to, inside)) => {
-                    let landing = to.read(cx).incoming(whole, inside);
-                    Some(Drop::There(to, landing))
-                }
-                None => leaves.then_some(Drop::Out),
-            };
+            return leaves.then_some(Drop::Out);
         }
         if let Some(slot) = self.slot(at) {
             return Some(Drop::Here(Landing::Tabs(Some(slot))));
@@ -273,20 +263,22 @@ impl Workspace {
         let (gone, stay) = std::mem::take(&mut self.panes).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
         self.panes = stay;
         // The rest is a window for the first of them.
-        if self.own.is_some_and(|own| ids.contains(&own)) {
+        let own = self.own.filter(|own| ids.contains(own)).map(|own| (own, std::mem::replace(&mut self.number, next_number())));
+        if own.is_some() {
             self.own = self.tabs.iter().find(|t| t.page.is_none()).and_then(|t| t.panes().first().copied());
         }
         self.focus_front(window, cx);
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
-        Cargo { root, active, panes: gone }
+        Cargo { root, active, panes: gone, own }
     }
 
     pub fn load(&mut self, cargo: Cargo, spot: Spot, window: &mut Window, cx: &mut Context<Self>) {
-        let Cargo { root, active, panes } = cargo;
+        // In a window that has terminals already it is one more of them.
+        let Cargo { root, active, panes, .. } = cargo;
         for mut p in panes {
             p._events = cx.subscribe_in(&p.view, window, Self::on_terminal);
-            p.env = None;
+            (p.env, p.out_of) = (None, None);
             self.panes.push(p);
         }
         let left = match spot {
@@ -325,10 +317,19 @@ impl Workspace {
     }
 
     /// A dragged tab (by a terminal in it) or terminal is here now: the window it is over shows where it would go.
-    pub(super) fn carry(&mut self, id: EntityId, whole: bool, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.carried = Some((id, whole));
+    pub(super) fn carry(&mut self, id: EntityId, whole: bool, name: SharedString, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        // Every terminal of the tab shown is a place to go.
+        if self.carried.replace((id, whole)).is_none()
+            && let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.maximized)
+        {
+            tab.maximized = false;
+            cx.notify();
+        }
         let drop = self.drop_at(id, whole, at, window, cx);
         self.mark(drop.as_ref(), cx);
+        let from = crate::native::place(window);
+        let frame = matches!(drop, Some(Drop::Out)).then(|| torn_place(from, at, cx));
+        ghost::show(name, from.origin + at, frame, from.size, window.scale_factor(), cx);
     }
 
     fn mark(&mut self, drop: Option<&Drop>, cx: &mut Context<Self>) {
@@ -358,11 +359,9 @@ impl Workspace {
                 }
             }
             Drop::Out => {
-                let (size, on_screen) = (crate::native::place(window).size, crate::native::place(window).origin + at);
+                let place = torn_place(crate::native::place(window), at, cx);
                 if let Some(cargo) = self.unload_one(from, id, whole, window, cx) {
-                    // The pointer is on its header.
-                    let place = Bounds::new(on_screen - point(size.width / 2.0, px(30.0)), size);
-                    self.tear(cargo, desk::whole_near(place, on_screen, cx), cx);
+                    self.tear(cargo, place, cx);
                 }
             }
         }

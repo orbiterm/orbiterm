@@ -8,7 +8,6 @@ publish.workspace = true
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-usage.workspace = true
-anyhow.workspace = true
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true

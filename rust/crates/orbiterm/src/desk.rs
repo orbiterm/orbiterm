@@ -140,9 +140,10 @@ impl Desk {
         self.places.iter().find(|p| p.workspace == *workspace).map(|p| p.window)
     }
 
-    /// The window at a place of the screen as if `from` weren't there, and the place in it. None: another app's is seen there, or nothing.
-    pub fn under(&self, at: Point<Pixels>, from: &Window, cx: &mut App) -> Option<(Entity<Workspace>, Point<Pixels>)> {
-        let seen = native::below(from, at)?;
+    /// The window other than `from` that is seen at a place of the screen, and the place in it; `through`: as if `from` weren't there.
+    /// None: `from` is, another app's, or nothing.
+    pub fn under(&self, at: Point<Pixels>, from: &Window, through: bool, cx: &mut App) -> Option<(Entity<Workspace>, Point<Pixels>)> {
+        let seen = native::seen(from, at, through)?;
         let (not, scale) = (from.window_handle(), from.scale_factor());
         self.places.iter().skip(1).filter(|p| p.window != not && p.going.is_none()).find_map(|p| {
             let inside = p.window.update(cx, |_, window, _| {
@@ -241,6 +242,18 @@ pub fn undo_close(cx: &mut App) {
         workspace.update(cx, |w, cx| w.undo_close(at, window, cx));
         if !workspace.read(cx).dashboard {
             native::to_front(window, !pin::is(workspace.entity_id(), cx), cx);
+        }
+    });
+}
+
+/// Ends terminals that were closed out of the window with this number and still wait, wherever that is; one that was opened again
+/// meanwhile goes on.
+pub fn end_closed(ids: Vec<EntityId>, number: u64, cx: &mut App) {
+    // A window is still being updated.
+    cx.defer(move |cx| {
+        let all: Vec<_> = Desk::global(cx).read(cx).places.iter().map(|p| (p.window, p.workspace.clone())).collect();
+        for (window, workspace) in all {
+            let _ = window.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.end_waiting(&ids, number, window, cx)));
         }
     });
 }
@@ -453,6 +466,14 @@ pub fn start(launch: orbiterm_term::session::Launch, cx: &mut App) -> Option<Str
         given.set(id.and_then(|id| Some(w.pane(id)?.view.read(cx).session().name())));
     });
     name.take()
+}
+
+/// Names a terminal that was just opened, until a chat in it has a name of its own.
+pub fn call(session: &str, name: String, cx: &mut App) {
+    let found = Desk::global(cx).read(cx).places.iter().find_map(|p| Some((p.workspace.clone(), p.workspace.read(cx).by_session(session, cx)?)));
+    if let Some((workspace, id)) = found {
+        workspace.update(cx, |w, cx| w.call(id, name, cx));
+    }
 }
 
 /// Closes one of the other windows: on the Mac its picture squeezes to a dot first, with everything still in it.

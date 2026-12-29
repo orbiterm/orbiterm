@@ -4,7 +4,7 @@
 //! the notes hold ("files/<sha256>") beside them, sealed with the same key. Every write is whole or not at all.
 
 use crate::key::{KeyFile, KeySource};
-use crate::util::{self, swift_json, valid_name, valid_sha};
+use crate::util::{self, sha256_hex, swift_json, valid_name, valid_sha};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::Result;
@@ -712,7 +712,7 @@ impl Store {
         let file = std::fs::read(self.blob(sha)).ok()?;
         let key = self.the_key(false).ok()?;
         let plain = open_with(&file, FILE_HEADER, &format!("file:{sha}"), &key)?;
-        (hex(&plain) == sha).then_some(plain)
+        (sha256_hex(&plain) == sha).then_some(plain)
     }
 
     /// The ids of file blocks added here and not yet uploaded, in the order added (newest last, 2000 at most), changed by `add`
@@ -753,11 +753,6 @@ impl Store {
 fn order_of(index: &Map<String, Value>) -> Vec<String> {
     let mut seen = HashSet::new();
     index.get("order").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|s| seen.insert(s.to_owned())).map(str::to_owned).collect()
-}
-
-pub fn hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The shas the notes' blocks name (a file block's `f.sha`), for the sweep after a save.

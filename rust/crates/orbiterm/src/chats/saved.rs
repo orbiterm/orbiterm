@@ -15,6 +15,7 @@ impl ChatsView {
             .pb(em(0.45 * 0.78))
             .px(em(0.5 * 0.78))
             .text_size(em(0.78))
+            .line_height(relative(1.35))
             .text_color(c("txt3"))
             .when_some(svg_text, |d, s| d.child(icon(s, 0.9, c("amber"))))
             .child(div().flex_none().font_weight(FontWeight::BOLD).child(ui::shape::spaced(&ui::shape::upper(&label), 0.14, em(0.78))))
@@ -94,7 +95,11 @@ impl ChatsView {
                     .flex_none()
                     .justify_end()
                     .min_w(em(3.8))
-                    .child(div().text_color(c("txt3")).text_size(em(0.88)).group_hover(group.clone(), |s| s.invisible()).child(r.age.clone()))
+                    .child(if r.row.fav {
+                        div().flex().items_center().group_hover(group.clone(), |s| s.invisible()).child(ui::icon(icons::STAR_FILL, 1.1, c("amber"))).into_any_element()
+                    } else {
+                        div().text_color(c("txt3")).text_size(em(0.88)).group_hover(group.clone(), |s| s.invisible()).child(r.age.clone()).into_any_element()
+                    })
                     .child(
                         div()
                             .absolute()
@@ -104,7 +109,7 @@ impl ChatsView {
                             .invisible()
                             .group_hover(group, |s| s.visible())
                             .child(
-                                ui::icon_button("star", if r.row.fav { icons::STAR_FILL } else { icons::STAR }, t(if r.row.fav { "chats.star.remove" } else { "chats.star.add.title" }))
+                                if r.row.fav { ui::icon_button_on("star", icons::STAR_FILL, t("chats.star.remove")) } else { ui::icon_button("star", icons::STAR, t("chats.star.add.title")) }
                                     .size(em(1.8))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -198,7 +203,7 @@ impl ChatsView {
                         },
                     )))
                     .when(!f.gone, |d| {
-                        d.child(ui::icon_button("folder-new", icons::PLUS, t("chats.folder.new")).size(em(1.9)).on_click(cx.listener(move |_, _, _, cx| {
+                        d.child(ui::icon_button_in("folder-new", icons::PLUS, t("chats.folder.new"), c("accent")).size(em(1.9)).on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(ChatsEvent::NewTerminal(new.clone()));
                         })))
@@ -276,19 +281,41 @@ impl ChatsView {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(em(0.4))
-                        .h(em(2.1))
-                        .px(em(0.5))
+                        // `.pill`: text at .84 of the list's, a 2.1 em height and .4 / .55 / .45 em of that.
+                        .gap(em(0.4 * 0.84))
+                        .h(em(2.1 * 0.84))
+                        .pl(em(0.55 * 0.84))
+                        .pr(em(0.45 * 0.84))
                         .border_1()
                         .border_color(ca("accent", 0.5))
-                        .rounded(em(0.4))
+                        .rounded(em(0.4 * 0.84))
                         .bg(ca("accent", 0.1))
                         .text_color(c("accent-soft"))
+                        .text_size(em(0.84))
                         .font_weight(FontWeight::BOLD)
                         .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")))
                         .child(icon(icons::CHEVRON_UP, 0.9, c("accent-soft")))
                         .child(t("chats.fold.hide"))
-                        .when(!key.is_empty(), |d| d.child(kbd(key))),
+                        .when(!key.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(em(1.55 * 0.84 * 0.88))
+                                    .px(em(0.4 * 0.84 * 0.88))
+                                    .border_1()
+                                    .border_b_2()
+                                    .border_color(ca("accent-soft", 0.45))
+                                    .rounded(em(0.3 * 0.84 * 0.88))
+                                    .bg(black().opacity(0.25))
+                                    .text_color(c("txt2"))
+                                    .text_size(em(0.84 * 0.88))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(key),
+                            )
+                        }),
                 );
         }
         bar.flex()
@@ -342,7 +369,7 @@ impl ChatsView {
             .child(button("bulk-archive", t("chats.bulk.archive")).border_color(c("accent")).bg(c("accent")).text_color(c("ink")).on_click(cx.listener(|this, _, _, cx| {
                 this.edit(cx, |m| if m.selected_folders.is_empty() { m.archive_picked() } else { m.set_selected_folders(true) });
             })))
-            .child(button("bulk-delete", t("chats.bulk.delete")).border_color(c("red")).text_color(c("red")).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("bulk-delete", t("chats.bulk.delete")).tooltip(ui::tip(t("chats.bulk.delete.title"))).border_color(c("red")).text_color(c("red")).on_click(cx.listener(|this, _, _, cx| {
                 let model = &this.hub.read(cx).chats;
                 let ids = if model.selected_folders.is_empty() { model.selected_chats.iter().cloned().collect() } else { model.chats_in_folders(&model.selected_folders) };
                 cx.emit(ChatsEvent::Delete(ids));

@@ -12,7 +12,8 @@ use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts, DEFAULT_ID};
 use orbiterm_model::acct_chat::{self as acct, AcctAction, AcctHud, AcctMark, AcctNoteKind, AcctWindows, LowSeen, PaneBrief, SwitchEntry};
 use orbiterm_term::session::{self, Launch, Session};
-use orbiterm_ui::ask::Kind;
+use orbiterm_ui::announce::{Weight, announce};
+use orbiterm_ui::ask::{Kind, Look};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -69,7 +70,7 @@ pub fn refresh(cx: &mut App) {
     cx.default_global::<Accounts>().0.retain(|name, _| names.contains(name));
     let all = ClaudeAccounts::all();
     let left: HashMap<String, AcctWindows> = all.iter().map(|a| (a.id.clone(), AcctWindows::new(a))).collect();
-    let mut changed = false;
+    let (mut changed, mut said) = (false, Vec::new());
     for name in names {
         let brief = brief_of(&name, cx);
         run_waiting(&name, brief.as_ref(), &left, cx);
@@ -96,11 +97,15 @@ pub fn refresh(cx: &mut App) {
                 {
                     LowSeen::shown(key);
                 }
+                if note != h.note {
+                    said.extend(note.as_ref().map(|n| n.announcement()));
+                }
                 h.note = note;
             }
             before != (h.chip.clone(), h.note.clone())
         });
     }
+    said.into_iter().for_each(|s| announce(s, Weight::Next, cx));
     if changed {
         draw_again(cx);
     }
@@ -158,7 +163,7 @@ fn switch(name: &str, to: &str, window: Option<&mut Window>, cx: &mut App) {
         return match window.filter(|_| runs) {
             Some(window) => {
                 let (title, text, [yes, _]) = acct::restart_sheet(&account.label);
-                ask::confirm(title, text, yes, window, cx, move |_, cx| again(s, name, account, cx));
+                ask::system(Look::Warning).sheet().confirm(title, text, yes, window, cx, move |_, cx| again(s, name, account, cx));
             }
             None => again(s, name, account, cx),
         };
@@ -174,6 +179,7 @@ fn switch(name: &str, to: &str, window: Option<&mut Window>, cx: &mut App) {
         h.went_at = now_ms();
         h.note = Some(acct::went_note(&account, from.as_ref(), five, &id));
     });
+    announce(acct::went_announcement(&account.label), Weight::Next, cx);
     // Until the new Claude is up; given up after half a minute.
     let name = name.to_owned();
     cx.spawn(async move |cx| {
@@ -212,7 +218,7 @@ fn pick(name: &str, to: &str, window: &mut Window, cx: &mut App) {
         Some(b) => {
             let (title, text, [after, now, cancel]) = acct::pick_sheet(&account.label);
             let buttons = vec![(after, Kind::Main), (now, Kind::Plain), (cancel, Kind::Plain)];
-            ask::ask(title, text, buttons, window, cx, move |answer, window, cx| match answer {
+            ask::system(Look::Plain).sheet().ask(title, text, buttons, window, cx, move |answer, window, cx| match answer {
                 Some(0) => wait_for_end(&name, &b.id, &to, cx),
                 Some(1) => switch(&name, &to, Some(window), cx),
                 _ => {}
@@ -229,10 +235,11 @@ pub fn open_menu(name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Ap
     let all = ClaudeAccounts::all();
     let pending = brief.as_ref().and_then(|b| hud(name, cx, |h| h.pending_switch.get(&b.id).cloned()));
     let working = brief.as_ref().is_some_and(|b| b.live && matches!(b.status.as_str(), "busy" | "waiting"));
-    let mut items = vec![menu::Item::Off(t("claudeAccounts.menu.title").into())];
+    let mut items = vec![menu::Item::Head(t("claudeAccounts.menu.title").into())];
     for row in acct::menu_rows(&all, &cur.id, pending.as_deref(), &AcctWindows::new) {
         let name = name.to_owned();
-        items.push(menu::Item::choice(row.title, row.subtitle, row.current, move |window, cx| pick(&name, &row.id, window, cx)));
+        let disc = menu::Picture::Disc { initial: row.mark.initial.clone().into(), color: row.mark.rgb() };
+        items.push(menu::Item::choice(row.title, row.subtitle, row.current, move |window, cx| pick(&name, &row.id, window, cx)).picture(disc));
     }
     let later = |title: String, to: String| {
         let (name, sid) = (name.to_owned(), brief.as_ref().map(|b| b.id.clone()).unwrap_or_default());
@@ -256,8 +263,7 @@ pub fn open_menu(name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Ap
             })),
             SwitchEntry::SwitchEnd { title, to } => items.push(later(title, to)),
             SwitchEntry::SwitchWhen { title, options } => {
-                items.push(menu::Item::Off(title.into()));
-                items.extend(options.into_iter().map(|(label, to)| later(label, to)));
+                items.push(menu::Item::Under { label: title.into(), items: options.into_iter().map(|(label, to)| later(label, to)).collect() });
             }
         }
     }
@@ -265,6 +271,11 @@ pub fn open_menu(name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Ap
     let settings = |key: &str| menu::Item::new(t(key), |window, cx| orbiterm_ui_settings::open_settings(Some("claude"), window, cx));
     items.extend([settings("claudeAccounts.menu.add"), settings("claudeAccounts.menu.manage")]);
     desk::with(name, window, cx, |w, _, window, cx| w.show_menu(items, at, window, cx));
+}
+
+/// The Mac's hangs beside the pointer, its marks under it.
+fn near(at: Point<Pixels>) -> Point<Pixels> {
+    point((at.x - px(20.0)).max(px(8.0)), at.y + px(6.0))
 }
 
 fn color(m: &AcctMark) -> Hsla {
@@ -301,8 +312,12 @@ pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
     let (hue, name) = (color(&state.mark), f.session.clone());
     let line = move || div().w(px(1.0)).h(em(0.9)).bg(hue.opacity(0.38));
     let edge = if state.out { c("red").opacity(0.7) } else { hue.opacity(0.55) };
+    let place = menu::ButtonPlace::default();
+    let under = place.clone();
     let chip = div()
         .id(ElementId::from(SharedString::from(format!("acct-{name}"))))
+        .relative()
+        .child(place.mark())
         .flex()
         .flex_none()
         .items_center()
@@ -323,7 +338,7 @@ pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
         .tooltip(ui::tip(t("claudeAccounts.chip.help")))
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
-            open_menu(&name, ev.position(), window, cx);
+            open_menu(&name, if cfg!(windows) { under.below(px(2.0)) } else { near(ev.position()) }, window, cx);
         })
         .child(disc(&state.mark, 1.25));
     let chip = if compact { chip } else { chip.child(div().text_color(hue).font_weight(FontWeight::SEMIBOLD).child(state.mark.label.clone())) };
@@ -428,6 +443,7 @@ pub fn menu_of_front(window: &mut Window, cx: &mut App) {
     let at = window.mouse_position();
     let place = Bounds::new(Point::default(), window.viewport_size());
     let at = if place.contains(&at) { at } else { point(px(180.0), px(80.0)) };
+    let at = if cfg!(windows) { at } else { near(at) };
     if ClaudeAccounts::multiple() {
         open_menu(&name, at, window, cx);
     }

@@ -5,15 +5,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use orbiterm_base::paths;
+use orbiterm_base::text::percent_decode;
 use serde_json::Value;
 
-use crate::chat_paths::{codex_home, cursor_home, cursor_project_slug, is_codex_log, is_session_id};
-use crate::claude::{file_stat, first_time};
+use crate::chat_paths::{cursor_project_slug, is_codex_log, is_session_id};
+use crate::claude::file_stat;
 use crate::lines::{has, head};
 use crate::record::ListRecord;
 use crate::sqlite::{agy_open, agy_rows};
 use crate::state::{EngineEvent, State};
-use crate::support::{clips, parse_iso, percent_decoded, standardize};
+use crate::support::standardize;
+use orbiterm_base::text::clip as clips;
+use orbiterm_usage::support::{first_time, parse_iso};
 use crate::view::ChatItem;
 use crate::Host;
 
@@ -239,7 +242,7 @@ impl State {
     /// begun in a terminal (its TUI), not its desktop app's or `codex exec`'s, nor those it archived, each with its log still
     /// on disk. Returns true when anything changed.
     fn scan_codex_history(&mut self) -> bool {
-        let home = codex_home().to_string_lossy().into_owned();
+        let home = paths::codex().to_string_lossy().into_owned();
         let mut present: HashSet<String> = HashSet::new();
         let mut changed = false;
         // The newest schema's database (state_5.sqlite today). One that can't be read just now keeps the list as it was.
@@ -283,7 +286,7 @@ impl State {
         });
         for r in found {
             let (id, path) = (r[0].clone(), plain_path(&r[1]));
-            if !is_codex_log(&path, &id, &home) {
+            if !is_codex_log(&path, &id, Path::new(&home)) {
                 continue;
             }
             let Some((size, st_mtime)) = file_stat(&path) else { continue };
@@ -332,7 +335,7 @@ impl State {
     /// title it gave (after the first turn), the last change; the first line of the chat's transcript is its prompt. Not its
     /// subagents' chats, nor one nothing was said in. Returns true when anything changed.
     fn scan_cursor_history(&mut self) -> bool {
-        let home = cursor_home().to_string_lossy().into_owned();
+        let home = paths::cursor().to_string_lossy().into_owned();
         let root = format!("{home}/chats");
         let mut present: HashSet<String> = HashSet::new();
         let mut changed = false;
@@ -358,7 +361,7 @@ impl State {
                 let Some(cwd) = j.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()) else { continue };
                 present.insert(id.clone());
                 self.hist.metas.insert(path.clone(), (size, st_mtime, true));
-                let mtime = crate::support::int(j.get("updatedAtMs")) as f64;
+                let mtime = orbiterm_usage::support::int(j.get("updatedAtMs")) as f64;
                 let mtime = mtime.max(st_mtime);
                 if self.history.get(&id).is_some_and(|o| o.mtime == mtime) {
                     continue;
@@ -400,7 +403,7 @@ impl State {
 fn file_url_path(u: &str) -> Option<String> {
     let rest = u.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let p = percent_decoded(rest);
+    let p = percent_decode(rest);
     // On Windows "/C:/x" is "C:/x".
     let p = if cfg!(windows) && p.len() > 2 && p.starts_with('/') && p.as_bytes()[2] == b':' { p[1..].replace('/', "\\") } else { p };
     (!p.is_empty()).then_some(p)

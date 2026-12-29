@@ -5,7 +5,7 @@ use crate::clips;
 use crate::rig::{HeadPts, HitRect, MotionDef, Rig};
 use crate::vrm::Model;
 use anyhow::{Context, Result};
-use orbiterm_gpu::{Mat4, Quat, Vec3};
+use orbiterm_gpu::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 
 /// The page's size in px of her height.
@@ -202,15 +202,6 @@ impl Figure {
 
     pub fn meters_per_px(&self) -> f32 {
         self.mpp
-    }
-
-    /// The root's world matrix, as the page sets it up.
-    pub fn root_matrix(&self) -> Mat4 {
-        Mat4::from_scale_rotation_translation(
-            Vec3::new(self.scale.0, self.scale.1, self.scale.0),
-            Quat::from_euler(orbiterm_gpu::glam::EulerRot::XYZ, 0.0, self.rot.0, self.rot.1),
-            Vec3::new(self.x * self.mpp, -self.y * self.mpp, 0.0),
-        )
     }
 }
 

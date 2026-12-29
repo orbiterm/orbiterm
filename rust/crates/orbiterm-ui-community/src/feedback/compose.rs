@@ -129,6 +129,7 @@ impl FeedbackWindow {
         if self.same == Some(id) {
             self.same = None;
         }
+        ui::announce::announce(tp("cloud.feedback.say.removed", &[("name", &f.name)]), ui::announce::Weight::Soon, cx);
         cx.notify();
         Some(at)
     }
@@ -262,23 +263,6 @@ impl FeedbackWindow {
             cx.defer_in(window, |_, window, cx| layer::close_sheet(window, cx));
         }
     }
-
-    /// For a program that draws the window without a person at it: types, adds files, drags.
-    #[doc(hidden)]
-    pub fn shot_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.body.update(cx, |b, cx| b.set_value(SharedString::from(text.to_owned()), window, cx));
-    }
-
-    #[doc(hidden)]
-    pub fn shot_add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.add(paths.into_iter().map(Source::File).collect(), cx);
-    }
-
-    #[doc(hidden)]
-    pub fn shot_drag(&mut self, paths: &ExternalPaths, over: bool, cx: &mut Context<Self>) {
-        self.dragging(paths, over, cx);
-    }
-
 }
 
 impl Focusable for FeedbackWindow {
@@ -440,6 +424,8 @@ impl Render for FeedbackWindow {
                 .child(ui::icon(parts::X, 0.7, c("txt")))
                 .when(self.sending, |d| d.invisible())
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    // The picture under its corner must not open as well.
+                    cx.stop_propagation();
                     this.remove(id, cx);
                 }));
             let tile = div()
@@ -588,7 +574,7 @@ impl Render for FeedbackWindow {
             .border_color(ca("accent", 0.4))
             .bg(black().opacity(0.42))
             .child(area)
-            .when(n > 0, |d| d.child(div().id("fbk-tray").flex().gap(rem(0.5)).px(rem(0.75)).py(rem(0.625)).overflow_x_scroll().children(tiles)))
+            .when(n > 0, |d| d.child(div().id("fbk-tray").role(Role::List).aria_label(t("cloud.feedback.attached")).flex().gap(rem(0.5)).px(rem(0.75)).py(rem(0.625)).overflow_x_scroll().children(tiles)))
             .child(bar);
 
         // ---- the foot ----

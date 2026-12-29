@@ -23,7 +23,6 @@ use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::backdrop::{self, BackdropExt};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::{c, ca, em, modes};
-use serde_json::Value;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -76,12 +75,7 @@ pub struct MapView {
     world: World,
     controls: OrbitControls,
     clock: Option<FrameClock>,
-    /// None: the news comes by `inject_*` (pictures, no app).
-    hub: Option<Entity<Hub>>,
-    /// A fixed clock (ms) for pictures: the frames then always happen at the same moments.
-    fixed: Option<f64>,
-    /// The wall-clock time (ms) the fixed clock's 0 stands for.
-    pub wall_base: f64,
+    hub: Entity<Hub>,
     last_frame: f64,
     power: Power,
     save: Save,
@@ -91,8 +85,9 @@ pub struct MapView {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     size: (f32, f32),
     dpr: f32,
-    terminals: Option<Value>,
-    runaways: Option<Value>,
+    /// As the app told them last, with their real names.
+    terminals: Option<Vec<TermIn>>,
+    runaways: Option<Vec<RunawayIn>>,
     last_text: f64,
     /// Since when the picture could be less sharp than it is.
     soften: Option<f64>,
@@ -107,7 +102,7 @@ pub struct MapView {
 }
 
 impl MapView {
-    pub fn new(hub: Option<Entity<Hub>>, window: &mut Window, cx: &mut Context<Self>) -> MapView {
+    pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> MapView {
         let theme = read_theme(&themes::current());
         let mut world = World::new();
         world.pal = pal_of(&theme);
@@ -123,21 +118,20 @@ impl MapView {
         controls.max_distance = MAX_DIST;
         controls.min_polar = 0.06;
         controls.max_polar = std::f32::consts::PI - 0.06;
-        let mut subs = Vec::new();
-        if let Some(hub) = &hub {
-            let modes_ent = modes::global(cx);
-            subs.push(cx.subscribe(hub, |this, _, e: &HubEvent, cx| match e {
+        let modes_ent = modes::global(cx);
+        let mut subs = vec![
+            cx.subscribe(&hub, |this, _, e: &HubEvent, cx| match e {
                 HubEvent::State => this.push_state(cx),
                 HubEvent::Feed(new) => this.push_feed(new, cx),
                 _ => {}
-            }));
-            subs.push(cx.subscribe(&modes_ent, |this, _, _: &modes::ModesChanged, cx| {
+            }),
+            cx.subscribe(&modes_ent, |this, _, _: &modes::ModesChanged, cx| {
                 this.world.relabel();
                 this.push_lists();
                 this.push_state(cx);
-            }));
-        }
-        let lists = cx.try_global::<crate::map::Lists>().map(|l| (l.terminals.clone(), l.runaways.clone()));
+            }),
+        ];
+        let (terminals, runaways) = cx.try_global::<crate::map::Lists>().map(|l| (l.terminals.clone(), l.runaways.clone())).unwrap_or_default();
         subs.push(cx.observe_window_activation(window, |this, window, cx| this.look(window, cx)));
         // Nothing was drawn while it was hidden or covered: a first picture starts the frames again.
         subs.push(cx.observe_window_visibility(window, |this, _, window, cx| this.look(window, cx)));
@@ -149,8 +143,6 @@ impl MapView {
             controls,
             clock: None,
             hub,
-            fixed: None,
-            wall_base: 1.7e12,
             last_frame: -1e9,
             power: Power::default(),
             save: Save::default(),
@@ -159,8 +151,8 @@ impl MapView {
             bounds: Rc::new(Cell::new(Bounds::default())),
             size: (0.0, 0.0),
             dpr: 1.0,
-            terminals: lists.as_ref().and_then(|l| l.0.as_deref().and_then(|j| serde_json::from_str(j).ok())),
-            runaways: lists.as_ref().and_then(|l| l.1.as_deref().and_then(|j| serde_json::from_str(j).ok())),
+            terminals,
+            runaways,
             last_text: -1e9,
             soften: None,
             hold: None,
@@ -278,7 +270,7 @@ impl MapView {
     }
 
     fn now(&self) -> f64 {
-        self.fixed.unwrap_or_else(|| self.start.elapsed().as_secs_f64() * 1000.0)
+        self.start.elapsed().as_secs_f64() * 1000.0
     }
     /// On the screen, or it was a few seconds ago.
     pub(crate) fn shown(&self) -> bool {
@@ -328,25 +320,20 @@ impl MapView {
     }
 
     // ---------- the app's news ----------
-    fn state_json(&self, cx: &App) -> Option<Value> {
-        let hub = self.hub.as_ref()?.read(cx);
-        hub.page_state().or_else(|| serde_json::to_value(hub.state.as_ref()?.as_ref()).ok())
-    }
     fn push_state(&mut self, cx: &mut Context<Self>) {
-        let Some(v) = self.state_json(cx) else { return };
+        let hub = self.hub.read(cx);
+        let Some(day) = hub.map_state() else { return };
         let now = self.now();
         let first = self.world.state.is_none();
-        if let Some(hub) = self.hub.as_ref().map(|h| h.read(cx)) {
-            // A session has one colour everywhere in the app.
-            for id in v["sessions"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()) {
-                self.world.color_idx.insert(id.to_owned(), hub.number(id));
-            }
+        // A session has one colour everywhere in the app.
+        for s in &day.sessions {
+            self.world.color_idx.insert(s.id.clone(), hub.number(&s.id));
         }
-        self.world.state(&v, now);
-        if first && let Some(hub) = self.hub.as_ref().map(|h| h.read(cx)) {
+        self.world.state(&day, now);
+        if first {
             // The log the map starts with: the wires of the last ten minutes.
-            let log: Vec<EventIn> = hub.log.iter().rev().take(160).map(|e| hub.page_event(e)).filter_map(|e| serde_json::to_value(e).ok()).map(|v| EventIn::from_json(&v)).collect();
-            self.world.seed(&log, now, self.wall());
+            let log: Vec<EventIn> = hub.log.iter().rev().take(160).map(|e| EventIn::from(&hub.map_event(e))).collect();
+            self.world.seed(&log, now, orbiterm_base::now_ms());
         }
         self.refresh_tip();
         self.wake();
@@ -357,73 +344,37 @@ impl MapView {
             return;
         }
         let now = self.now();
-        let list: Vec<EventIn> = {
-            let Some(hub) = self.hub.as_ref().map(|h| h.read(cx)) else { return };
-            new.iter().filter_map(|e| serde_json::to_value(hub.page_event(e)).ok()).map(|v| EventIn::from_json(&v)).collect()
-        };
+        let hub = self.hub.read(cx);
+        let list: Vec<EventIn> = new.iter().map(|e| EventIn::from(&hub.map_event(e))).collect();
         for ev in &list {
             self.world.event(ev, now, &words);
         }
         self.wake();
     }
-    /// For pictures: a state as the page took it (`StateView` as JSON), and the log's lines to start with.
-    pub fn inject_state(&mut self, state: &Value, log: &[Value], cx: &mut Context<Self>) {
-        let now = self.now();
-        self.world.state(state, now);
-        let list: Vec<EventIn> = log.iter().map(EventIn::from_json).collect();
-        self.world.seed(&list, now, self.wall());
-        self.poke();
-        cx.notify();
-    }
-    /// For pictures: events as the page took them.
-    pub fn inject_events(&mut self, events: &[Value], cx: &mut Context<Self>) {
-        let now = self.now();
-        for e in events {
-            self.world.event(&EventIn::from_json(e), now, &words);
-        }
-        self.poke();
-        cx.notify();
-    }
-    /// For pictures: the clock stands at `ms` and `frames` frames of `step` ms are drawn, one after the other.
-    pub fn run_frames(&mut self, from: f64, frames: usize, step: f64, window: &mut Window, cx: &mut Context<Self>) {
-        for n in 0..frames {
-            self.fixed = Some(from + step * n as f64);
-            self.seen = Instant::now();
-            // What ran before the clock stood still counts.
-            if self.now() > self.last_frame {
-                self.tick(window, (step / 1000.0) as f32, cx);
-            }
-        }
-    }
     /// The GPU side is made (or failed).
     pub fn ready(&self) -> bool {
         !self.building
     }
-    /// Wall-clock time the news is measured against (ms); fixed with the clock for pictures.
-    fn wall(&self) -> f64 {
-        self.fixed.map_or_else(orbiterm_base::now_ms, |f| self.wall_base + f)
-    }
-
     fn push_lists(&mut self) {
         let now = self.now();
         let made = modes::names_on();
-        if let Some(v) = &self.terminals {
-            let v = if made { modes::made_up_terminals(v) } else { v.clone() };
-            self.world.terminals(&TermIn::list(&v), now);
+        if let Some(l) = &self.terminals {
+            let shown: Vec<TermIn> = if made { l.iter().map(TermIn::made_up).collect() } else { l.clone() };
+            self.world.terminals(&shown, now);
         }
-        if let Some(v) = &self.runaways {
-            let v = if made { modes::made_up_runaways(v) } else { v.clone() };
-            self.world.runaways(&RunawayIn::list(&v), now);
+        if let Some(l) = &self.runaways {
+            let shown: Vec<RunawayIn> = if made { l.iter().map(RunawayIn::made_up).collect() } else { l.clone() };
+            self.world.runaways(&shown, now);
         }
         self.refresh_tip();
         self.wake();
     }
-    pub fn set_terminals(&mut self, json: &str) {
-        self.terminals = serde_json::from_str(json).ok();
+    pub fn set_terminals(&mut self, list: Vec<TermIn>) {
+        self.terminals = Some(list);
         self.push_lists();
     }
-    pub fn set_runaways(&mut self, json: &str) {
-        self.runaways = serde_json::from_str(json).ok();
+    pub fn set_runaways(&mut self, list: Vec<RunawayIn>) {
+        self.runaways = Some(list);
         self.push_lists();
     }
     pub fn terminal_gone(&mut self, id: &str) {

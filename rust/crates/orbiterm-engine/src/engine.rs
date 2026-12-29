@@ -1,7 +1,13 @@
 //! The engine's thread: boot, the file watcher, the timers and publishing (RadarEngine.swift's boot, timers, startWatch
 //! and publishing).
 
-use std::collections::{HashMap, HashSet};
+mod publish;
+mod threads;
+
+pub(crate) use publish::limits_accounts;
+use threads::*;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -16,9 +22,9 @@ use orbiterm_usage::{codex_hooks, cursor_hooks, cursor_usage, limits};
 use parking_lot::Mutex;
 use serde_json::Value;
 
-use crate::chat_paths::cursor_home;
 use crate::state::{EngineEvent, Job, MIN, State};
-use crate::support::{claude_dir, now_ms};
+use crate::support::claude_dir;
+use orbiterm_base::now_ms;
 use crate::usage_glue;
 use crate::view::{NativeEvent, SessionBrief, StateView};
 use crate::{Host, GitSession};
@@ -26,7 +32,6 @@ use crate::{Host, GitSession};
 /// What the app and the engine's helper threads tell its thread.
 pub(crate) enum Cmd {
     Start,
-    RequestInit,
     SetAppShells(HashMap<i32, String>),
     Dismiss(String, Option<i32>),
     RefreshHistory,
@@ -89,11 +94,6 @@ impl Engine {
     /// index is done.
     pub fn start(&self) {
         self.send(Cmd::Start);
-    }
-
-    /// Sends the first state again (a page that was loaded after the engine booted).
-    pub fn request_init(&self) {
-        self.send(Cmd::RequestInit);
     }
 
     /// Shell pid of every in-app terminal tab, so their sessions can be matched by parent pid.
@@ -251,12 +251,6 @@ impl Runner {
         let st = &mut self.st;
         match c {
             Cmd::Start => self.boot(),
-            Cmd::RequestInit => {
-                // Before the index is done there is none; it is sent by itself then.
-                if st.booted {
-                    st.send_init();
-                }
-            }
             Cmd::SetAppShells(map) => {
                 st.app_shells = map;
                 st.match_tabs();
@@ -503,8 +497,8 @@ impl Runner {
         watched.push(codex_hooks::dir());
         watched.push(paths::codex().to_path_buf());
         watched.push(cursor_hooks::dir());
-        watched.push(cursor_home().join("chats"));
-        watched.push(cursor_home().join("projects"));
+        watched.push(paths::cursor().join("chats"));
+        watched.push(paths::cursor().join("projects"));
         self.watcher = Some(watcher);
         self.unwatched = watched;
         self.watch_more();
@@ -533,8 +527,8 @@ impl Runner {
         let st = &mut self.st;
         let norm = |p: &Path| p.to_string_lossy().replace('\\', "/");
         let cursor_dir = norm(&cursor_hooks::dir());
-        let cursor_projects = norm(&cursor_home().join("projects"));
-        let cursor_chats = norm(&cursor_home().join("chats"));
+        let cursor_projects = norm(&paths::cursor().join("projects"));
+        let cursor_chats = norm(&paths::cursor().join("chats"));
         let codex_sessions = norm(Path::new(&crate::codex::codex_sessions_root()));
         let codex_dir = norm(paths::codex());
         let codex_log_db = norm(&codex_hooks::log_database());
@@ -589,310 +583,5 @@ impl Runner {
     }
 }
 
-pub(crate) fn limits_accounts(accounts: &[crate::ClaudeAccountInfo]) -> limits::Accounts {
-    limits::Accounts {
-        root: paths::home().join(".claude-accounts"),
-        default_id: accounts.iter().find(|a| a.dir.is_none()).map_or_else(|| "default".to_owned(), |a| a.id.clone()),
-        dirs: accounts.iter().map(|a| (a.id.clone(), a.dir.clone().map_or_else(|| paths::claude().to_path_buf(), PathBuf::from))).collect(),
-    }
-}
-
 impl State {
-    // MARK: jobs
-
-    fn refresh_status_of(&mut self, ids: Vec<String>, read: impl Fn(&mut State, &mut crate::model::OtherAI)) {
-        let ms = now_ms();
-        for id in ids {
-            self.with_other(&id, |st, o| {
-                read(st, o);
-                let shown = st.other_status(o, ms).0;
-                if shown != o.shown {
-                    o.shown = shown;
-                    o.status_since = ms;
-                    st.state_dirty = true;
-                }
-            });
-        }
-        self.publish_state();
-    }
-
-    fn agy_changed(&mut self) {
-        let ids: Vec<String> = self.live_others("Antigravity").into_iter().filter(|id| self.others.get(id).is_some_and(|o| !o.cwd.is_empty())).collect();
-        self.refresh_status_of(ids, |st, o| {
-            let cwd = o.cwd.clone();
-            st.read_antigravity(o, &cwd);
-        });
-    }
-
-    fn codex_changed(&mut self) {
-        let ids = self.live_others("Codex");
-        let ms = now_ms();
-        self.refresh_status_of(ids, move |st, o| {
-            let (cwd, since) = (o.cwd.clone(), o.t.first_ts / 1000.0);
-            st.read_codex_log(o, &cwd, since, ms);
-        });
-    }
-
-    /// Cursor's hook wrote an event: its planet's turn, calls and subagents are read again at once.
-    fn cursor_changed(&mut self) {
-        let ids = self.live_others("Cursor");
-        self.refresh_status_of(ids, |st, o| st.read_cursor_events(o));
-    }
-
-    /// A Codex asked for an approval, or its answer came: its planet waits, or works again, now.
-    fn codex_wait_changed(&mut self) {
-        self.refresh_codex_waits();
-        let ms = now_ms();
-        for id in self.live_others("Codex") {
-            if let Some(o) = self.others.get(&id) {
-                let shown = self.other_status(o, ms).0;
-                if shown != o.shown {
-                    if let Some(o) = self.others.get_mut(&id) {
-                        o.shown = shown;
-                        o.status_since = ms;
-                    }
-                    self.state_dirty = true;
-                }
-            }
-        }
-        self.publish_state();
-    }
-
-    // MARK: usage limits
-
-    /// Codex app-server reads the authenticated account's current server-side rate limits. Kept off the engine's thread:
-    /// starting the local app-server and waiting for its response can take a moment. Only while a Codex runs, as each read
-    /// starts Codex itself; in between the last one read shows, with its time.
-    pub(crate) fn refresh_codex_usage(&mut self) {
-        if self.usage.codex_pending || !self.codex_running() || self.host.read_only() {
-            return;
-        }
-        self.usage.codex_pending = true;
-        let tx = self.cmd.clone();
-        spawn_low("codex usage", Priority::Utility, move || {
-            let _ = tx.send(Cmd::CodexUsage(usage_glue::read_codex()));
-        });
-    }
-
-    /// Antigravity's limits, the same way: only while an Antigravity chat runs, each read a run of its CLI (~3 s).
-    pub(crate) fn refresh_agy_usage(&mut self) {
-        // Not while an Antigravity turn works: each `agy -p /usage` writes the conversation's summary back as idle.
-        let working = self.others.values().any(|o| o.tool == "Antigravity" && o.ended_at == 0.0 && o.turn_open == Some(true));
-        if self.usage.agy_pending || !self.agy_running() || working || self.host.read_only() {
-            return;
-        }
-        self.usage.agy_pending = true;
-        let tx = self.cmd.clone();
-        spawn_low("agy usage", Priority::Utility, move || {
-            let _ = tx.send(Cmd::AgyUsage(usage_glue::read_agy()));
-        });
-    }
-
-    /// Cursor's usage limit, from its server: every 5 minutes while a Cursor runs, every 30 otherwise; only with a login,
-    /// and after a failure not before its wait is over. No login or a refusal clears it.
-    pub(crate) fn refresh_cursor_usage(&mut self) {
-        if self.usage.cursor_pending || now_ms() < self.usage.cursor_next || self.host.read_only() {
-            return;
-        }
-        self.usage.cursor_pending = true;
-        let tx = self.cmd.clone();
-        spawn_low("cursor usage", Priority::Utility, move || {
-            let _ = tx.send(Cmd::CursorUsage(usage_glue::read_cursor()));
-        });
-    }
-
-    // MARK: spend ledger
-
-    /// The days before today the ledger doesn't have yet, read from the transcripts on a thread of their own (the first
-    /// time all of them, gigabytes, in the background), then frozen.
-    pub(crate) fn read_ledger(&mut self) {
-        if now_ms() - self.day0 < 10.0 * MIN {
-            return;
-        }
-        let Some((from, to)) = self.usage.ledger.begin_reading(self.day0) else { return };
-        let projects = PathBuf::from(&self.projects);
-        let tx = self.cmd.clone();
-        spawn_low("spend ledger", Priority::Background, move || {
-            let t0 = Instant::now();
-            let days = Ledger::scan(&projects, from, to);
-            let _ = tx.send(Cmd::LedgerDone(days, to, t0.elapsed().as_secs_f64()));
-        });
-    }
-
-    // MARK: publishing
-
-    pub(crate) fn send_init(&mut self) {
-        let (state, briefs) = self.take_snapshot();
-        let _ = self.out.try_send(EngineEvent::Init { state: state.clone(), log: self.log.clone() });
-        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone() });
-        self.sent = Some((state, briefs));
-    }
-
-    fn take_snapshot(&mut self) -> (Arc<StateView>, Vec<SessionBrief>) {
-        self.state_dirty = false;
-        self.last_state_at = Some(Instant::now());
-        let snap = self.snapshot();
-        // An AI session that was busy and no longer is: the notes drop it from the notes it was working in.
-        let busy_now: HashSet<i32> = snap.briefs.iter().filter(|b| b.status == "busy").filter_map(|b| b.pid).collect();
-        for pid in self.last_busy_pids.difference(&busy_now) {
-            self.host.session_idle(*pid);
-        }
-        self.last_busy_pids = busy_now;
-        (Arc::new(snap.state), snap.briefs)
-    }
-
-    /// Builds and sends the state when something changed (and every few seconds for the time-based figures), and sends
-    /// nothing at all when the result is identical.
-    pub(crate) fn publish_state(&mut self) {
-        if !self.booted || !self.state_dirty && self.last_state_at.is_some_and(|at| at.elapsed() < QUIET) {
-            return;
-        }
-        let (state, briefs) = self.take_snapshot();
-        if self.sent.as_ref().is_some_and(|(s, b)| *s == state && *b == briefs) {
-            return;
-        }
-        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone() });
-        self.sent = Some((state, briefs));
-    }
-
-    pub(crate) fn flush_events(&mut self) {
-        if self.outbox.is_empty() {
-            return;
-        }
-        let batch = std::mem::take(&mut self.outbox);
-        let native: Vec<NativeEvent> = batch
-            .iter()
-            .filter(|e| ["tool", "result", "prompt", "say", "sys", "usage"].contains(&e.k.as_str()) && e.a.is_none())
-            .map(|e| NativeEvent {
-                sid: e.s.clone(),
-                id: e.id.clone(),
-                kind: e.k.clone(),
-                cat: match &e.c {
-                    Some(crate::view::EventC::Cat(c)) => Some(c.clone()),
-                    _ => None,
-                },
-                name: e.n.clone(),
-                label: if e.k == "usage" { format!("+{} out", e.out.unwrap_or(0)) } else { e.l.clone().unwrap_or_default() },
-                ok: e.ok,
-                dur: e.d,
-                meta: e.m.clone().unwrap_or_default(),
-            })
-            .collect();
-        let _ = self.out.try_send(EngineEvent::Events { events: batch });
-        if !native.is_empty() {
-            let _ = self.out.try_send(EngineEvent::NativeEvents(native));
-        }
-    }
-
-    /// Folders where Claude chats ran, newest first.
-    pub(crate) fn git_sources(&self) -> GitSources {
-        let mut sessions: Vec<GitSession> = self
-            .sessions
-            .values()
-            .filter(|s| !s.cwd.is_empty() && (s.live || s.t.last_ts >= self.day0))
-            .map(|s| GitSession {
-                id: s.id.clone(),
-                name: if s.name.is_empty() { crate::support::clips(&format!("{}-{}", crate::support::last_component(&s.cwd), s.id.chars().take(2).collect::<String>()), 24) } else { s.name.clone() },
-                title: self.host.chat_title(&s.id, None, &s.title),
-                status: Self::status_of(s, now_ms()).to_owned(),
-                live: s.live,
-                cwd: s.cwd.clone(),
-            })
-            .collect();
-        // Cursor's too: its hooks name the files it writes, so its repo shows with its chip and its files carry its mark.
-        let now = now_ms();
-        for o in self.others.values().filter(|o| o.tool == "Cursor" && !o.cwd.is_empty() && (o.ended_at == 0.0 || o.t.last_ts >= self.day0)) {
-            let fallback = if o.title.is_empty() { &o.prompt } else { &o.title };
-            sessions.push(GitSession {
-                id: o.id.clone(),
-                name: o.tool.clone(),
-                title: self.host.chat_title(&o.id, o.conv_id.as_deref(), fallback),
-                status: self.other_status(o, now).0,
-                live: o.ended_at == 0.0,
-                cwd: o.cwd.clone(),
-            });
-        }
-        let mut written: HashMap<String, Vec<String>> = HashMap::new();
-        for (path, f) in self.g.files.iter().filter(|(_, f)| f.w > 0) {
-            let mut ids: Vec<String> = Vec::new();
-            for e in &f.editors {
-                if !ids.contains(&e.sid) {
-                    ids.push(e.sid.clone());
-                }
-            }
-            written.insert(path.clone(), ids);
-        }
-        GitSources { sessions, written, shell_files: self.g.shell_files.clone() }
-    }
-}
-
-/// How much the system should hurry a thread.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Priority {
-    /// The user waits for it.
-    First,
-    /// Work of the app's own accord.
-    Utility,
-    /// Long work nobody waits for (the ledger's gigabytes): the slow cores, and the disk after everyone else.
-    Background,
-}
-
-/// Sets the calling thread's priority.
-#[cfg(target_os = "macos")]
-fn set_priority(p: Priority) {
-    use libc::qos_class_t::{QOS_CLASS_BACKGROUND, QOS_CLASS_USER_INITIATED, QOS_CLASS_UTILITY};
-    let class = match p {
-        Priority::First => QOS_CLASS_USER_INITIATED,
-        Priority::Utility => QOS_CLASS_UTILITY,
-        Priority::Background => QOS_CLASS_BACKGROUND,
-    };
-    // SAFETY: changes the calling thread's class, nothing else.
-    let r = unsafe { libc::pthread_set_qos_class_self_np(class, 0) };
-    if r != 0 {
-        tracing::warn!("cannot set a thread's priority: {r}");
-    }
-}
-
-#[cfg(windows)]
-fn set_priority(p: Priority) {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThread() -> *mut core::ffi::c_void;
-        fn SetThreadPriority(thread: *mut core::ffi::c_void, priority: i32) -> i32;
-    }
-    let level = match p {
-        Priority::First => 0,
-        Priority::Utility => -1,           // THREAD_PRIORITY_BELOW_NORMAL
-        Priority::Background => 0x0001_0000, // THREAD_MODE_BACKGROUND_BEGIN
-    };
-    // SAFETY: the calling thread's own pseudo handle, and a documented level.
-    if unsafe { SetThreadPriority(GetCurrentThread(), level) } == 0 {
-        tracing::warn!("cannot set a thread's priority: {}", std::io::Error::last_os_error());
-    }
-}
-
-#[cfg(not(any(target_os = "macos", windows)))]
-fn set_priority(_: Priority) {}
-
-/// Gives the memory freed so far back to the system now: the Mac's allocator keeps it for a minute or so otherwise.
-fn give_back() {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe extern "C" {
-            fn malloc_zone_pressure_relief(zone: *mut core::ffi::c_void, goal: usize) -> usize;
-        }
-        // SAFETY: no zone means all of them, a goal of 0 as much as there is.
-        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
-    }
-}
-
-/// A thread for slow work that must not hold the engine's.
-fn spawn_low(name: &str, priority: Priority, f: impl FnOnce() + Send + 'static) {
-    let run = move || {
-        set_priority(priority);
-        f();
-    };
-    if let Err(e) = thread::Builder::new().name(format!("orbiterm-{name}")).spawn(run) {
-        tracing::warn!("cannot start the {name} thread: {e}");
-    }
 }

@@ -124,9 +124,4 @@ impl Texture {
     pub fn options(&self) -> TextureOptions {
         self.0.lock().options.clone()
     }
-    pub fn set_options(&self, options: TextureOptions) {
-        let mut t = self.0.lock();
-        t.options = options;
-        t.version += 1;
-    }
 }

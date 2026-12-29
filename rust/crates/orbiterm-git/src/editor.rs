@@ -5,10 +5,19 @@
 //! background thread (`Job::run`) and come back through `finish`, and whose events are the window's to carry out. It runs no
 //! timer either: `tick` is due at `due`, and with nothing to do there is no `due`.
 
+mod job;
+mod show;
+
+pub use job::{Done, Job};
+pub use show::{Act, Action, Banner, Href, Row};
+use job::*;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use orbiterm_base::folders::tildify;
+use orbiterm_base::text::percent_decode;
 use orbiterm_base::{now_ms, paths, t, tp};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -88,29 +97,6 @@ impl Tab {
     }
 }
 
-/// Work for a background thread; its answer goes to `Editor::finish`.
-#[must_use]
-#[derive(Debug)]
-pub enum Job {
-    Read { path: String },
-    Reload { id: u64, path: String, forced: bool },
-    Write { id: u64, path: String, text: Arc<str>, bom: bool, crlf: bool, base: Option<f64> },
-    SaveAs { id: u64, path: String, text: Arc<str>, crlf: bool },
-    Look { files: Vec<(u64, String)> },
-    /// The new files' text, for the next start; `turn` keeps an older one from being written over a newer.
-    Keep { turn: u64, new: Vec<Kept> },
-}
-
-#[derive(Debug)]
-pub enum Done {
-    Read { path: String, result: Result<ReadResult, Refused> },
-    Reload { id: u64, forced: bool, result: Result<ReadResult, Refused> },
-    Write { id: u64, result: Result<f64, Refused> },
-    SaveAs { id: u64, path: String, text: Arc<str>, result: Result<f64, Refused> },
-    Look { times: Vec<(u64, Option<f64>)> },
-    Keep,
-}
-
 /// What the window has to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
@@ -169,101 +155,6 @@ pub struct Kept {
 
 fn kept_file() -> PathBuf {
     paths::data().join("untitled-files.json")
-}
-
-/// A file's text as the buffer holds it, and whether its lines end with CR LF: the kind most of them have (none: the
-/// system's own). A file that mixes them is made one kind, on the disk only when it is saved.
-fn from_disk(text: &str) -> (Arc<str>, bool) {
-    if !text.contains('\r') {
-        return (text.into(), WIN && !text.contains('\n'));
-    }
-    let pairs = text.matches("\r\n").count();
-    let (cr, lf) = (text.matches('\r').count(), text.matches('\n').count());
-    let ends = cr + lf - pairs;
-    (one_kind(text).into(), cr * 2 > ends)
-}
-
-fn one_kind(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
-fn to_disk(text: &str, crlf: bool) -> String {
-    if crlf { text.replace('\n', "\r\n") } else { text.to_string() }
-}
-
-impl Job {
-    pub fn run(self) -> Done {
-        match self {
-            Job::Read { path } => Done::Read { result: files::read_file(&path), path },
-            Job::Reload { id, path, forced } => Done::Reload { id, forced, result: files::read_file(&path) },
-            Job::Write { id, path, text, bom, crlf, base } => Done::Write { id, result: files::write_file(&path, &to_disk(&text, crlf), bom, base) },
-            Job::SaveAs { id, path, text, crlf } => Done::SaveAs { id, result: files::write_file(&path, &to_disk(&text, crlf), false, None), path, text },
-            Job::Look { files } => Done::Look { times: files.into_iter().map(|(id, p)| (id, files::mtime(&p))).collect() },
-            Job::Keep { turn, new } => {
-                static LAST: Mutex<u64> = Mutex::new(0);
-                let mut last = LAST.lock();
-                if turn > *last {
-                    *last = turn;
-                    let file = kept_file();
-                    let r = if new.is_empty() { std::fs::remove_file(&file) } else { paths::write_private(&file, &serde_json::to_vec(&new).unwrap_or_default()) };
-                    if let Err(e) = r.or_else(|e| if e.kind() == std::io::ErrorKind::NotFound && new.is_empty() { Ok(()) } else { Err(e) }) {
-                        tracing::warn!("cannot keep the new files' text: {e}");
-                    }
-                }
-                Done::Keep
-            }
-        }
-    }
-}
-
-/// One tab as the tab strip shows it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Row {
-    pub id: u64,
-    pub name: String,
-    pub tip: String,
-    /// The folder's name, when another tab has the same name.
-    pub twin: String,
-    pub dirty: bool,
-    pub gone: bool,
-    pub untitled: bool,
-}
-
-/// A button over the editor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Action {
-    pub act: Act,
-    pub title: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Act {
-    /// The Markdown preview, or back (`toggle_mode`).
-    Mode,
-    /// Where a new file goes (`save_key`).
-    SaveAs,
-    /// In its app, once saved (`save`).
-    External,
-    /// In the file manager.
-    Reveal,
-}
-
-/// The line over the text when something needs the user.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Banner {
-    /// `editor.useDisk` and `editor.keepMine`.
-    Conflict(String),
-    /// `common.retry`.
-    Failed(String),
-}
-
-/// Where a link in a Markdown preview goes.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Href {
-    Anchor(String),
-    Web(String),
-    File { path: String, line: Option<u32> },
-    Nothing,
 }
 
 pub struct Editor {
@@ -772,92 +663,6 @@ impl Editor {
             Some(path) => Next::job(Job::Reload { id, path, forced: false }),
             None => Next::default(),
         }
-    }
-
-    // ---------- what the window shows ----------
-
-    pub fn list(&self) -> Vec<Row> {
-        let row = |tab: &Tab| {
-            let twin = self.tabs.iter().filter(|x| x.name == tab.name).count() > 1;
-            Row {
-                id: tab.id,
-                name: tab.name.clone(),
-                tip: tab.path.as_ref().map_or(tab.name.clone(), |p| format!("{}{}", fsx::tildify(p), if tab.gone { " \u{2022} Deleted" } else { "" })),
-                twin: tab.path.as_ref().filter(|_| twin).map(|p| fsx::leaf(&fsx::parent(p))).unwrap_or_default(),
-                dirty: tab.dirty(),
-                gone: tab.gone,
-                untitled: tab.untitled(),
-            }
-        };
-        self.tabs.iter().map(row).collect()
-    }
-
-    pub fn actions(&self, id: u64) -> Vec<Action> {
-        let Some(tab) = self.tab(id) else { return vec![] };
-        let (save, preview) = if WIN { ("Ctrl+S", "Ctrl+Shift+V") } else { ("\u{2318}S", "\u{21E7}\u{2318}V") };
-        let mut out = vec![];
-        if tab.markdown {
-            let key = if tab.mode == Mode::Preview { "editor.edit.title" } else { "editor.preview.title" };
-            out.push(Action { act: Act::Mode, title: tp(key, &[("key", preview)]) });
-        }
-        if tab.untitled() {
-            out.push(Action { act: Act::SaveAs, title: tp("editor.saveAs.title", &[("key", save)]) });
-        } else {
-            let app = tab.app.clone().unwrap_or_else(|| t("editor.itsApp"));
-            out.push(Action { act: Act::External, title: tp("editor.openIn", &[("app", &app)]) });
-            out.push(Action { act: Act::Reveal, title: t(if WIN { "editor.reveal.win" } else { "editor.reveal.mac" }) });
-        }
-        out
-    }
-
-    pub fn banner(&self, id: u64) -> Option<Banner> {
-        let tab = self.tab(id)?;
-        if tab.conflict {
-            return Some(Banner::Conflict(tp("editor.conflict", &[("name", &tab.name)])));
-        }
-        tab.error.as_ref().map(|e| Banner::Failed(tp("editor.saveFailed", &[("name", &tab.name), ("error", e)])))
-    }
-
-    /// The path over the text: inside the folder it was opened from, else from "~".
-    pub fn crumbs(&self, id: u64) -> Vec<String> {
-        let Some(tab) = self.tab(id) else { return vec![] };
-        let Some(path) = &tab.path else { return vec![tab.name.clone()] };
-        let inside = !tab.cwd.is_empty() && fsx::within(path, &tab.cwd) && fsx::key(path) != fsx::key(&tab.cwd);
-        let cwd = fsx::standard(&tab.cwd);
-        let shown = if inside { fsx::standard(path).get(cwd.len()..).unwrap_or(path).to_string() } else { fsx::tildify(path) };
-        shown.split(|c| c == '/' || (WIN && c == '\\')).filter(|p| !p.is_empty()).map(String::from).collect()
-    }
-
-    /// "UTF-8" and "LF", as the status bar has them.
-    pub fn encoding(&self, id: u64) -> Option<(&'static str, &'static str)> {
-        let tab = self.tab(id)?;
-        Some((if tab.bom { "UTF-8 with BOM" } else { "UTF-8" }, if tab.crlf { "CRLF" } else { "LF" }))
-    }
-
-    /// Where a link in the preview of `id` goes: a file is then asked for with `ask`.
-    pub fn href(&self, id: u64, href: &str) -> Href {
-        if let Some(a) = href.strip_prefix('#') {
-            return Href::Anchor(files::percent_decode(a));
-        }
-        let scheme = href.split_once(':').map(|(s, _)| s.to_lowercase()).filter(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)));
-        match scheme.as_deref() {
-            Some("http" | "https" | "mailto") => return Href::Web(href.into()),
-            Some("file") | None => {}
-            // "C:\x" is a file, not a scheme.
-            Some(s) if WIN && s.len() == 1 => {}
-            Some(_) => return Href::Nothing,
-        }
-        let Some(dir) = self.tab(id).and_then(|t| t.path.as_ref()).map(|p| fsx::parent(p)) else { return Href::Nothing };
-        let rest = if scheme.as_deref() == Some("file") { href.get(5..).map(|r| r.strip_prefix("//").unwrap_or(r)).unwrap_or("") } else { href };
-        let (rel, frag) = rest.split_once('#').unwrap_or((rest, ""));
-        let rel = files::percent_decode(rel);
-        if rel.is_empty() || files::is_unc(&rel) {
-            return Href::Nothing;
-        }
-        let rel = if WIN && matches!(rel.as_bytes(), [b'/', d, b':', ..] if d.is_ascii_alphabetic()) { rel[1..].to_string() } else { rel };
-        let path = if std::path::Path::new(&rel).is_absolute() { rel } else { format!("{dir}/{rel}") };
-        let line = frag.strip_prefix('L').map(|l| l.chars().take_while(|c| c.is_ascii_digit()).collect::<String>()).and_then(|l| l.parse().ok());
-        Href::File { path: files::tidy(&path), line }
     }
 }
 

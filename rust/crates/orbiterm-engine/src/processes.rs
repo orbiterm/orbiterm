@@ -11,6 +11,9 @@ use orbiterm_usage::cursor_hooks;
 use crate::model::{OtherAI, Pending};
 use crate::state::State;
 use crate::support::*;
+use orbiterm_base::ais::other_ai;
+use orbiterm_base::now_ms;
+use orbiterm_base::text::clip as clips;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
@@ -78,7 +81,7 @@ impl State {
         self.match_tabs();
     }
 
-    /// The other AI tools running in terminals (OTHER_AIS), each a session: busy while it, or anything it runs, works the
+    /// The other AI tools running in terminals, each a session: busy while it, or anything it runs, works the
     /// CPU (its screen redrawing as it streams, its tools; Codex's npm launcher only waits while its own binary works),
     /// idle once it has been quiet for 10 seconds; one that quits leaves the dashboard at once and is kept two more minutes
     /// as ended, so its window turns back into a terminal.

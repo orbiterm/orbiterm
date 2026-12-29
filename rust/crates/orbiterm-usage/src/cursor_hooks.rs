@@ -14,7 +14,8 @@
 //! before every tool call, so a second set would double that), and the events are read from that copy's folder.
 
 use crate::copies::{self, Folder, Owner};
-use crate::support::{edit_object, mtime_ms, read_object, read_text, sh_quote};
+use crate::support::{edit_object, read_object, read_text};
+use orbiterm_base::shell::shell_quote;
 use orbiterm_base::paths;
 use serde_json::{Map, Value, json};
 use std::io::{Read, Seek, SeekFrom};
@@ -32,11 +33,6 @@ pub const EVENTS: [&str; 9] = [
     "afterAgentResponse",
     "preCompact",
 ];
-
-/// Cursor's folder: `CURSOR_CONFIG_DIR` when it is set, else `~/.cursor`.
-pub fn cursor_dir() -> PathBuf {
-    std::env::var_os("CURSOR_CONFIG_DIR").filter(|v| !v.is_empty()).map_or_else(|| paths::home().join(".cursor"), PathBuf::from)
-}
 
 static FOLDER: Folder = Folder::new();
 
@@ -73,7 +69,7 @@ fn hook_file() -> PathBuf {
 }
 
 fn hooks_file() -> PathBuf {
-    cursor_dir().join("hooks.json")
+    paths::cursor().join("hooks.json")
 }
 
 #[cfg(not(windows))]
@@ -139,7 +135,7 @@ fn command(event: &str) -> String {
         // string to PowerShell, not a command).
         format!("cmd.exe /d /c \"{hook}\" {event}")
     } else {
-        format!("/bin/sh {} {event}", sh_quote(&hook))
+        format!("/bin/sh {} {event}", shell_quote(&hook))
     }
 }
 
@@ -179,7 +175,7 @@ fn build() -> anyhow::Result<()> {
     // A windows program, not a console one: no console of its own; its stdin is Cursor's pipe all the same.
     cmd.args(["/nologo", "/target:winexe", "/optimize+"]).arg(format!("/out:{}", out.display())).arg(&cs);
     let result = (|| {
-        let (status, output) = crate::support::run_for_output(cmd, std::time::Duration::from_secs(60)).context("csc did not finish")?;
+        let (status, output) = orbiterm_base::program::output(cmd, std::time::Duration::from_secs(60)).context("csc did not finish")?;
         if !status.success() {
             anyhow::bail!("csc: {}", String::from_utf8_lossy(&output).lines().next().unwrap_or("failed").trim());
         }
@@ -205,7 +201,7 @@ fn prune() {
                 continue;
             }
             let path = e.path();
-            if mtime_ms(&path).is_some_and(|m| now - m > age) {
+            if paths::modified_ms(&path).is_some_and(|m| now - m > age) {
                 let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
             }
         }
@@ -216,7 +212,7 @@ fn prune() {
 /// hooks.json, next to the user's own; once there, nothing changes. A hooks.json that doesn't read as JSON is left alone;
 /// without Cursor's folder, or with another Orbiterm's hooks in it, nothing. Old event files go. True when the hooks are in.
 pub fn install() -> bool {
-    if !cursor_dir().exists() {
+    if !paths::cursor().exists() {
         return false;
     }
     let other = other_copy();
@@ -324,7 +320,7 @@ pub fn installed_at() -> Option<f64> {
     if !installed() {
         return None;
     }
-    mtime_ms(&hooks_file())
+    paths::modified_ms(&hooks_file())
 }
 
 /// The offset of the first line of an event file from `since` (ms) on, the end when there is none: where a process that
@@ -358,7 +354,7 @@ pub fn offset(path: &Path, since: f64) -> u64 {
 /// The conversation a cursor-agent process (`pid`, started at `since` ms) is in, from its last pointer.
 pub fn conversation(pid: u32, since: f64) -> Option<String> {
     let path = pid_dir().join(pid.to_string());
-    if mtime_ms(&path)? < since - 5000.0 {
+    if paths::modified_ms(&path)? < since - 5000.0 {
         return None;
     }
     let id = read_text(&path)?.trim().to_owned();

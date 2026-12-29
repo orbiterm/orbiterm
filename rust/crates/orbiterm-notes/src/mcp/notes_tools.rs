@@ -6,9 +6,11 @@ use super::send::Out;
 use super::tools::NOTES_ENVELOPE_NOTE;
 use super::{Context, SHARED};
 use crate::ai::{self, Mode};
-use crate::library::{AgentError, Event};
-use crate::redact::{redact_more, wrap};
-use crate::util::{clip, len16, pretty, sorted_compact, valid_name};
+use crate::library::{AgentError, Event, Library};
+use crate::mcp::wrap::wrap;
+use crate::util::{len16, pretty, sorted_compact, valid_name};
+use orbiterm_base::mask::{MASK, redact_more};
+use orbiterm_base::text::clip;
 use parking_lot::Mutex;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -17,7 +19,6 @@ use std::time::{Duration, Instant};
 
 const READ_MAX: usize = 100_000;
 const WRITE_MAX: usize = 20_000;
-const MASK: &str = crate::redact::MASK;
 
 /// Who is asking: the bridge process, the terminal session hosting it (None outside Orbiterm), and the Claude access mode.
 #[derive(Debug, Clone)]
@@ -56,7 +57,7 @@ fn allow(screen: &str, limit: usize) -> bool {
 }
 
 /// What was asked, never the notes' text (when, who, which tool, how many characters).
-fn log(ctx: &Context, tool: &str, caller: &Caller, ok: bool, chars: usize, note: &str) {
+fn log(tool: &str, caller: &Caller, ok: bool, chars: usize, note: &str) {
     let mut row = Map::new();
     row.insert("tool".into(), tool.into());
     row.insert("ai".into(), owner_ai(caller.peer).into());
@@ -69,7 +70,6 @@ fn log(ctx: &Context, tool: &str, caller: &Caller, ok: bool, chars: usize, note:
     if !note.is_empty() {
         row.insert("note".into(), note.into());
     }
-    let _ = ctx;
     super::append_log(&orbiterm_base::paths::data().join("notes-ai.log"), row);
 }
 
@@ -133,6 +133,11 @@ fn guarded(ctx: &Context, need: Need, caller: &Caller, run: impl FnOnce() -> Out
     run()
 }
 
+/// How long an AI stays in a note after its last call, in seconds: one from outside Orbiterm, and one of its sessions, which
+/// leaves sooner when the session is done (`session_idle`).
+const OUTSIDE_STAYS: u64 = 30;
+const INSIDE_STAYS: u64 = 90;
+
 /// An AI reached for a note: the screen that holds the note shows it as a member of the note.
 fn here(ctx: &Context, id: &str, state: &str, caller: &Caller) {
     let key = owner_ai_pid(caller.peer).map(|p| p.to_string()).unwrap_or_default();
@@ -143,12 +148,12 @@ fn here(ctx: &Context, id: &str, state: &str, caller: &Caller) {
         .and_then(orbiterm_base::proc::cwd)
         .and_then(|c| c.file_name().map(|n| n.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    ctx.library.announce(Event::AiHere { id: id.to_owned(), by: owner_ai(caller.peer), state: state.to_owned(), key: key.clone(), label, ttl: if key.is_empty() { 30_000 } else { 0 } });
+    ctx.library.announce(Event::AiHere { id: id.to_owned(), by: owner_ai(caller.peer), state: state.to_owned(), key: key.clone(), label, ttl: if key.is_empty() { OUTSIDE_STAYS } else { INSIDE_STAYS }, blocks: Vec::new() });
 }
 
-/// The engine saw an AI session leave "busy": every screen that shows it working in a note lets it go.
-pub fn session_idle(ctx: &Context, pid: i32) {
-    ctx.library.announce(Event::AiHere { id: String::new(), by: String::new(), state: "idle".into(), key: pid.to_string(), label: String::new(), ttl: 0 });
+/// An AI session is no longer at work: every screen that shows it working in a note lets it go.
+pub(super) fn session_idle(library: &Library, pid: i32) {
+    library.announce(Event::AiHere { id: String::new(), by: String::new(), state: "idle".into(), key: pid.to_string(), label: String::new(), ttl: 0, blocks: Vec::new() });
 }
 
 fn iso(ms: f64) -> String {
@@ -257,7 +262,7 @@ fn list_notes(ctx: &Context, asked: &str, caller: &Caller) -> Out {
     list.sort_by(|a, c| b(c, "thisTerminal").cmp(&b(a, "thisTerminal")).then(b(c, "thisProject").cmp(&b(a, "thisProject"))).then(rank(a).cmp(&rank(c))));
     let count = list.len();
     let json = pretty(&Value::Array(list.into_iter().map(Value::Object).collect()));
-    log(ctx, "notes_list", caller, true, json.chars().count(), "");
+    log("notes_list", caller, true, json.chars().count(), "");
     let hidden_count = ctx.library.store.hidden_ids().len().max(ctx.library.hidden_count());
     let more = if hidden_count > 0 { format!(" {hidden_count} more note(s) are hidden from AI by the user: they can't be listed, read or changed.") } else { String::new() };
     let other = if elsewhere > 0 { format!(" {elsewhere} note(s) in other projects are not listed (where=all lists them).") } else { String::new() };
@@ -289,7 +294,7 @@ fn read_note(ctx: &Context, id: Option<&str>, caller: &Caller) -> Out {
         body = body.chars().take(READ_MAX).collect();
         cut = format!(" The note is longer than {READ_MAX} characters: the end is cut.");
     }
-    log(ctx, "note_read", caller, true, len16(&note.markdown), "");
+    log("note_read", caller, true, len16(&note.markdown), "");
     (true, wrap(&format!("The note's metadata and Markdown follow.{cut} {NOTES_ENVELOPE_NOTE}"), &format!("META: {}\n\n{body}", sorted_compact(&Value::Object(head)))))
 }
 
@@ -340,12 +345,12 @@ fn change(ctx: &Context, op: &str, text: &str, old: Option<&str>, new: Option<&s
     let chars = if op == "edit" { new.unwrap_or("").chars().count() } else { text.chars().count() };
     match r {
         Ok(done) => {
-            log(ctx, &format!("note_{op}"), caller, true, chars, "");
+            log(&format!("note_{op}"), caller, true, chars, "");
             let saved = if done.saved { "" } else { " It could not be saved to disk yet; the app will retry." };
             (true, wrap(&format!("Done ({op}). The user sees it now and can undo it with ⌘Z or the Undo link on the note's strip.{saved} {NOTES_ENVELOPE_NOTE}"), &format!("NOTE: {}\nNEW VERSION: {}", clip(&redact_more(&done.title), 60), done.version)))
         }
         Err(e) => {
-            log(ctx, &format!("note_{op}"), caller, false, chars, &e.code);
+            log(&format!("note_{op}"), caller, false, chars, &e.code);
             (false, answer_text(&e, "The note couldn't be changed."))
         }
     }
@@ -381,12 +386,12 @@ fn create_note(ctx: &Context, title: Option<&str>, text: &str, in_project: bool,
     let chars = title.chars().count() + text.chars().count();
     match r {
         Ok((id, name, version, saved)) => {
-            log(ctx, "note_create", caller, true, chars, "");
+            log("note_create", caller, true, chars, "");
             let saved = if saved { "" } else { " It could not be saved to disk yet; the app will retry." };
             (true, wrap(&format!("Created. It is first on the notes board (placement dashboard), not opened or pinned yet.{linked}{saved} The user can undo it. {NOTES_ENVELOPE_NOTE}"), &format!("ID: {id}\nTITLE: {}\nVERSION: {version}", clip(&redact_more(&name), 80))))
         }
         Err(e) => {
-            log(ctx, "note_create", caller, false, chars, &e.code);
+            log("note_create", caller, false, chars, &e.code);
             (false, answer_text(&e, "The note couldn't be created."))
         }
     }
@@ -408,7 +413,7 @@ fn pin_dashboard(ctx: &Context, id: Option<&str>, unpin: bool, caller: &Caller) 
     let r = ctx.library.agent_pin(want, unpin, &owner_ai(caller.peer));
     match r {
         Err(e) => {
-            log(ctx, tool, caller, false, 0, &e.code);
+            log(tool, caller, false, 0, &e.code);
             match e.code.as_str() {
                 "busy" => (false, "The user is typing in the dashboard's note right now. Try again in a few seconds.".into()),
                 "locked" => (false, "The note pinned to the dashboard now is not one you may change, so it stays pinned. The user can pin another note themselves.".into()),
@@ -416,7 +421,7 @@ fn pin_dashboard(ctx: &Context, id: Option<&str>, unpin: bool, caller: &Caller) 
             }
         }
         Ok((nid, title, unchanged)) => {
-            log(ctx, tool, caller, true, 0, "");
+            log(tool, caller, true, 0, "");
             // A note the user hid from AI is never named here: the app's own list decides, again.
             let name = if hidden(ctx, &nid) { "a note".to_owned() } else { clip(&redact_more(&title), 80) };
             if unchanged {
@@ -438,18 +443,17 @@ fn window_note(ctx: &Context, id: Option<&str>, open: bool, keep_on_top: Option<
     }
     let tool = if open { "note_show" } else { "note_hide" };
     let busy = (false, "The user is typing in that note right now. Try again in a few seconds.".to_owned());
-    // A window being typed in isn't closed or re-layered under the user's keys: it waits for a pause (as note_edit does).
-    if (!open || keep_on_top.is_some()) && ctx.host.note_live_in_window(id) && !ctx.library.pause() {
-        return busy;
-    }
-    // The dashboard's own note going out to a window of its own: not under the user's keys either.
-    if open && !ctx.host.note_live_in_window(id) && ctx.library.on_screen(id) && !ctx.library.pause() {
+    // A window being typed in isn't closed or re-layered under the user's keys: it waits for a pause (as note_edit does). Nor is
+    // the dashboard's own note taken out to a window of its own.
+    let in_window = ctx.host.note_windows().contains_key(id);
+    let moves = if in_window { !open || keep_on_top.is_some() } else { open };
+    if moves && ctx.library.on_screen(id) && !ctx.library.pause() {
         return busy;
     }
     let title = match ctx.library.agent_window(id) {
         Ok(t) => t,
         Err(_) => {
-            log(ctx, tool, caller, false, 0, "not_found");
+            log(tool, caller, false, 0, "not_found");
             return no_note();
         }
     };
@@ -466,7 +470,7 @@ fn window_note(ctx: &Context, id: Option<&str>, open: bool, keep_on_top: Option<
     } else {
         ctx.host.close_note(id);
     }
-    log(ctx, tool, caller, true, 0, "");
+    log(tool, caller, true, 0, "");
     let name = clip(&redact_more(&title), 80);
     let said = if open {
         format!("Opened on the user's screen without taking the keyboard{}.", if keep_on_top == Some(true) { ", floating above all apps" } else { "" })
@@ -491,7 +495,7 @@ fn pin_terminal(ctx: &Context, id: Option<&str>, pinned: bool, caller: &Caller) 
     if ctx.library.agent_session(id, if pinned { screen } else { "" }, if pinned { &label } else { "" }).is_err() {
         return no_note();
     }
-    log(ctx, "note_pin_terminal", caller, true, 0, "");
+    log("note_pin_terminal", caller, true, 0, "");
     if pinned { (true, wrap(&format!("Pinned to this terminal. notes_list where=this_terminal finds it. {NOTES_ENVELOPE_NOTE}"), &format!("TERMINAL: {label}"))) } else { (true, "Let go: the note is no longer pinned to a terminal.".into()) }
 }
 

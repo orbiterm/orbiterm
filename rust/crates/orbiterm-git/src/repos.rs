@@ -4,12 +4,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use orbiterm_base::folders::tildify;
 use orbiterm_base::now_ms;
 use parking_lot::Mutex;
 use serde::Serialize;
 
 use crate::fsx;
-use crate::run::{git, git_exe, read, read_max, text, Opts};
+use crate::run::{git, git_exe, read, Opts};
 
 /// An AI session as Source Control needs it: where it works and how it's doing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -75,7 +76,6 @@ struct Caches {
     /// Goes up with every change made: a look that began before one isn't kept as fresh.
     changes: u64,
     shell_shown: HashSet<String>,
-    project: HashMap<String, (String, f64)>,
 }
 
 static C: Mutex<Option<Caches>> = Mutex::new(None);
@@ -106,25 +106,34 @@ pub fn check(src: &Sources, root: &str) -> bool {
 
 /// The repo a folder is in (asked again after a minute).
 pub fn repo_root(dir: &str) -> Option<String> {
-    // The folder with the `.git` is found from the files alone, so git is asked once per repo and not once per folder.
+    root_at(&top_of(dir)?)
+}
+
+/// The folder with the `.git` that `dir` is in or below, found from the files alone: git is asked once per repo and not once per
+/// folder.
+fn top_of(dir: &str) -> Option<String> {
     let real = std::fs::canonicalize(dir).ok().filter(|d| d.is_dir())?;
     if real.components().any(|c| c.as_os_str() == ".git") {
         return None;
     }
-    let top = real.ancestors().find(|d| d.join(".git").exists())?;
-    let key = plain(top);
-    let now = now_ms();
-    if let Some((root, at)) = with(|c| c.roots.get(&key).cloned())
-        && now - at < 60_000.0
-    {
+    real.ancestors().find(|d| d.join(".git").exists()).map(plain)
+}
+
+/// What git calls the repo of a `top_of`, when it was asked less than a minute ago.
+fn known_root(top: &str) -> Option<Option<String>> {
+    with(|c| c.roots.get(top).filter(|(_, at)| now_ms() - at < 60_000.0).map(|(root, _)| root.clone()))
+}
+
+fn root_at(top: &str) -> Option<String> {
+    if let Some(root) = known_root(top) {
         return root;
     }
-    let root = read(&key, &["rev-parse", "--show-toplevel"]).map(|o| fsx::slashes(o.trim_end_matches(['\n', '\r']))).filter(|r| !r.is_empty());
+    let root = read(top, &["rev-parse", "--show-toplevel"]).map(|o| fsx::slashes(o.trim_end_matches(['\n', '\r']))).filter(|r| !r.is_empty());
     with(|c| {
         if c.roots.len() > 2000 {
             c.roots.clear();
         }
-        c.roots.insert(key, (root.clone(), now));
+        c.roots.insert(top.to_owned(), (root.clone(), now_ms()));
     });
     root
 }
@@ -135,64 +144,16 @@ fn plain(p: &Path) -> String {
     fsx::slashes(if cfg!(windows) { s.strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC")).unwrap_or(&s) } else { &s })
 }
 
-/// The repo a folder a shell command named is in: looked for as a `.git` in it or above it, below the home folder.
-fn shell_repo(dir: &str) -> Option<String> {
+/// The `top_of` of a folder a shell command named: looked for as a `.git` in it or above it, below the home folder.
+fn shell_top(dir: &str) -> Option<String> {
     let mut d = fsx::standard(dir);
     while d.len() > 1 && !fsx::above_home(&d) {
         if fsx::exists(&format!("{d}/.git")) {
-            return repo_root(&d).filter(|r| !fsx::above_home(r));
+            return top_of(&d);
         }
         d = fsx::parent(&d);
     }
     None
-}
-
-/// The project a folder belongs to, for the notes: the repo's main folder (found through git's common dir, so every
-/// worktree of a repo, and every folder inside one, is the same project); a folder that is no git repo is its own project.
-pub fn project_dir(folder: &str) -> String {
-    let dir = fsx::standard(folder);
-    let now = now_ms();
-    if let Some((d, at)) = with(|c| c.project.get(&dir).cloned())
-        && now - at < 30_000.0
-    {
-        return d;
-    }
-    let mut found = dir.clone();
-    if fsx::is_dir(&dir)
-        && let Some(out) = read_max(&dir, &["rev-parse", "--git-common-dir"], 8 << 20, Some(&fsx::home()))
-    {
-        let out = out.trim();
-        if !out.is_empty() {
-            let common = if out.starts_with('/') || out.as_bytes().get(1) == Some(&b':') { fsx::standard(out) } else { fsx::standard(&format!("{dir}/{out}")) };
-            if fsx::leaf(&common) == ".git" {
-                found = fsx::parent(&common);
-            } else if common.contains("/.git/modules/") {
-                // A submodule's own git dir: the folder git says the work tree is in.
-                if let Some(top) = repo_root(&dir) {
-                    found = fsx::standard(&top);
-                }
-            } else {
-                // A bare repo (repo.git) with worktrees: the bare folder itself.
-                found = common;
-            }
-        }
-    }
-    with(|c| {
-        if c.project.len() > 300 {
-            c.project.clear();
-        }
-        c.project.insert(dir, (found.clone(), now));
-    });
-    found
-}
-
-/// Whether a session in `folder` (whose project's folder is `root`) is in the project a note was linked to.
-pub fn covers(project: &str, folder: &str, root: &str, tied: &HashSet<String>) -> bool {
-    let here = fsx::standard(folder);
-    if fsx::within(root, project) || fsx::within(&here, project) {
-        return true;
-    }
-    !fsx::broad(root) && tied.contains(root) && fsx::within(project, root)
 }
 
 /// File -> lines added and deleted (None for a binary file), from `--numstat -z`: names as they are, a renamed file by its
@@ -302,7 +263,7 @@ fn state(root: &str, members: &[Session], written: &HashMap<String, Vec<String>>
     Some(Repo {
         root: root.to_string(),
         name: fsx::leaf(root),
-        path: fsx::tildify(root),
+        path: tildify(root),
         branch: st.branch,
         ahead: st.track.map(|t| t.0),
         behind: st.track.map(|t| t.1),
@@ -335,34 +296,10 @@ impl Found {
 }
 
 fn gather(src: &Sources) -> Found {
-    let mut found = Found::default();
-    for s in &src.sessions {
-        if let Some(root) = repo_root(&s.cwd) {
-            found.join(&root, Some(s));
-        }
-    }
-    let by_id: HashMap<&str, &Session> = src.sessions.iter().map(|s| (s.id.as_str(), s)).collect();
-    // A stable order: the map's own order would shuffle the list.
+    // A stable order: the maps' own order would shuffle the list.
     let mut written: Vec<(&String, &Vec<String>)> = src.written.iter().collect();
     written.sort_by(|a, b| a.0.cmp(b.0));
-    for (file, editors) in written {
-        let Some(dir) = fsx::existing_folder_of(file) else { continue };
-        let Some(root) = repo_root(&dir) else { continue };
-        // The repo is in even when no listed session wrote the file (Codex's apply_patch).
-        found.join(&root, None);
-        for id in editors {
-            if let Some(s) = by_id.get(id.as_str()) {
-                found.join(&root, Some(s));
-            }
-        }
-    }
-    for dir in &src.terminals {
-        if let Some(root) = repo_root(dir) {
-            found.join(&root, None);
-        }
-    }
-    // Files and folders the AI's shell commands deleted, moved or wrote: a repo found only this way is in when it has
-    // changes, or had them today; the sessions that ran the commands join it either way.
+    // Files and folders the AI's shell commands deleted, moved or wrote.
     let mut folders: Vec<(String, Vec<String>)> = vec![];
     let mut shell: Vec<(&String, &Vec<String>)> = src.shell.iter().collect();
     shell.sort_by(|a, b| a.0.cmp(b.0));
@@ -374,8 +311,48 @@ fn gather(src: &Sources) -> Found {
             }
         }
     }
-    for (dir, ids) in &folders {
-        let Some(root) = shell_repo(dir) else { continue };
+    // Which repo each is in, by the folder with its `.git`; the ones not asked about lately are asked about at once, a few at a time.
+    let sessions: Vec<Option<String>> = src.sessions.iter().map(|s| top_of(&s.cwd)).collect();
+    let written: Vec<(Option<String>, &Vec<String>)> = written.into_iter().map(|(file, editors)| (fsx::existing_folder_of(file).and_then(|d| top_of(&d)), editors)).collect();
+    let terminals: Vec<Option<String>> = src.terminals.iter().map(|d| top_of(d)).collect();
+    let folders: Vec<(Option<String>, Vec<String>)> = folders.into_iter().map(|(dir, ids)| (shell_top(&dir), ids)).collect();
+    let mut ask: Vec<String> = vec![];
+    let tops = sessions.iter().chain(written.iter().map(|w| &w.0)).chain(&terminals).chain(folders.iter().map(|f| &f.0));
+    for top in tops.flatten() {
+        if !ask.contains(top) && known_root(top).is_none() {
+            ask.push(top.clone());
+        }
+    }
+    each(&ask, |top| {
+        root_at(top);
+    });
+    let root_of = |top: &Option<String>| root_at(top.as_deref()?);
+    let mut found = Found::default();
+    for (s, top) in src.sessions.iter().zip(&sessions) {
+        if let Some(root) = root_of(top) {
+            found.join(&root, Some(s));
+        }
+    }
+    let by_id: HashMap<&str, &Session> = src.sessions.iter().map(|s| (s.id.as_str(), s)).collect();
+    for (top, editors) in written {
+        let Some(root) = root_of(&top) else { continue };
+        // The repo is in even when no listed session wrote the file (Codex's apply_patch).
+        found.join(&root, None);
+        for id in editors {
+            if let Some(s) = by_id.get(id.as_str()) {
+                found.join(&root, Some(s));
+            }
+        }
+    }
+    for top in &terminals {
+        if let Some(root) = root_of(top) {
+            found.join(&root, None);
+        }
+    }
+    // A repo found only by a shell command is in when it has changes, or had them today; the sessions that ran the commands
+    // join it either way.
+    for (top, ids) in &folders {
+        let Some(root) = root_of(top).filter(|r| !fsx::above_home(r)) else { continue };
         if !found.members.contains_key(&root) {
             found.via_shell.insert(root.clone());
         }
@@ -400,7 +377,9 @@ pub fn repos(src: &Sources) -> Vec<Repo> {
         return l;
     }
     let (began, shown) = with(|c| (c.changes, c.shell_shown.clone()));
+    let t0 = now_ms();
     let Found { order, members, via_shell } = gather(src);
+    let t1 = now_ms();
     let mut editors = src.written.clone();
     for (k, v) in &src.shell {
         let e = editors.entry(k.clone()).or_default();
@@ -410,7 +389,16 @@ pub fn repos(src: &Sources) -> Vec<Repo> {
             }
         }
     }
-    let states = each(&order, |root| state(root, members.get(root).map_or(&[], |v| v.as_slice()), &editors));
+    let states = each(&order, |root| {
+        let began = now_ms();
+        let s = state(root, members.get(root).map_or(&[], |v| v.as_slice()), &editors);
+        let took = now_ms() - began;
+        if took > 800.0 {
+            tracing::info!(took_ms = took as u64, files = s.as_ref().map_or(0, |r| r.files.len()), "slow repo status");
+        }
+        s
+    });
+    tracing::info!(repos = order.len(), gather_ms = (t1 - t0) as u64, states_ms = (now_ms() - t1) as u64, "git listing");
     let mut listed: Vec<Repo> = states.into_iter().flatten().filter(|r| !via_shell.contains(&r.root) || !r.files.is_empty() || shown.contains(&r.root)).collect();
     // Repos with sessions working in them first, then by how much changed (a stable sort keeps the rest in order).
     listed.sort_by(|a, b| b.live_sessions().cmp(&a.live_sessions()).then(b.files.len().cmp(&a.files.len())));
@@ -422,12 +410,12 @@ pub fn repos(src: &Sources) -> Vec<Repo> {
     listed
 }
 
-/// `f` for each item, a few at a time, in the same order. Each is a git process that asks the disk about every file: more than
-/// four at once only wait for each other (measured on a Mac: as long with eight, and a third more CPU).
+/// `f` for each item, a few at a time, in the same order: as many as the computer has cores, eight at most. (Today's apps take
+/// every core, the Windows one with five gits for each repository; here a repository asks git one thing after the other.)
 fn each<T: Send>(items: &[String], f: impl Fn(&str) -> T + Sync) -> Vec<T> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new((0..items.len()).map(|_| None).collect::<Vec<Option<T>>>());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 4).min(items.len());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 8).min(items.len());
     std::thread::scope(|sc| {
         for _ in 0..workers {
             sc.spawn(|| {
@@ -446,9 +434,4 @@ fn each<T: Send>(items: &[String], f: impl Fn(&str) -> T + Sync) -> Vec<T> {
 /// The user's git, found (Windows: a missing git is told to the page as `noGit`).
 pub fn git_found() -> bool {
     git_exe().is_some()
-}
-
-/// The current branch's name of a folder (empty when detached).
-pub fn branch_of(dir: &str) -> String {
-    text(dir, &["symbolic-ref", "--short", "-q", "HEAD"])
 }

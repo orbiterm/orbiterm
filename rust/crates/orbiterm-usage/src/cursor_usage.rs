@@ -34,11 +34,10 @@ fn clean(t: &str) -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn token() -> Option<String> {
-    use crate::support::run_for_output;
     // A prompt of any kind would wait for ever: a few seconds, then it's no.
     let mut cmd = std::process::Command::new("/usr/bin/security");
     cmd.args(["find-generic-password", "-a", "cursor-user", "-s", "cursor-access-token", "-w"]);
-    let (status, data) = run_for_output(cmd, Duration::from_secs(5))?;
+    let (status, data) = orbiterm_base::program::output(cmd, Duration::from_secs(5))?;
     if !status.success() {
         return None;
     }
@@ -78,7 +77,7 @@ fn token() -> Option<String> {
 
 /// The team a team account asks as (the CLI sends it too), from the CLI's own config.
 fn team() -> Option<String> {
-    let text = std::fs::read_to_string(crate::cursor_hooks::cursor_dir().join("cli-config.json")).ok()?;
+    let text = std::fs::read_to_string(paths::cursor().join("cli-config.json")).ok()?;
     let j: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let id = j.get("authInfo")?.get("activeTeamId")?;
     let s = match id {
@@ -134,7 +133,7 @@ pub fn read() -> Outcome {
     // Only where Cursor is: its folder or its program (the Keychain isn't asked on a Mac without it).
     if cfg!(target_os = "macos") {
         let home = paths::home();
-        if !home.join(".cursor").exists() && !crate::support::is_executable(&home.join(".local").join("bin").join("cursor-agent")) {
+        if !home.join(".cursor").exists() && !orbiterm_base::program::runs(&home.join(".local").join("bin").join("cursor-agent")) {
             return Outcome::None;
         }
     }

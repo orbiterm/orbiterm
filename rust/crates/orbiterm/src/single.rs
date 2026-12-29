@@ -19,6 +19,7 @@ pub fn only_one() -> bool {
             _ => {
                 let _ = paths::write_private(&pid, std::process::id().to_string().as_bytes());
                 let _ = HELD.set(file);
+                args::forget_old();
                 return true;
             }
         }

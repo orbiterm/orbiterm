@@ -19,16 +19,6 @@ mod asset;
 #[cfg(target_os = "macos")]
 mod mac;
 mod overlay;
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub use overlay::{Probe, edges_of, probe, takes_click_at};
-
-/// How large the bubble with this text is (what the figure is told), for a run that checks it.
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub fn bubble_size(text: &str, cx: &gpui::App) -> (f32, f32) {
-    face::measurer(cx.text_system().clone())(text)
-}
 mod place;
 #[cfg(windows)]
 mod win;
@@ -42,6 +32,8 @@ use std::rc::Rc;
 
 pub use asset::State as Download;
 pub use overlay::beside_main;
+#[cfg(windows)]
+pub use win::{cloaked, edge, on_screen};
 
 /// What her actions do in the app. Each one is only asked while she is on.
 pub trait Host {
@@ -146,14 +138,6 @@ pub fn mascot_asset(cx: &App) -> Option<Asset> {
     })
 }
 
-/// Why the last download failed ("no answer", "disk", "checksum", "unreadable", "http 404", "network").
-pub fn mascot_failure(cx: &App) -> Option<String> {
-    match asset::state(cx)? {
-        Download::Failed(reason) => Some(reason),
-        _ => None,
-    }
-}
-
 pub fn mascot_get(cx: &mut App) {
     asset::get(cx);
 }
@@ -227,9 +211,4 @@ pub fn reload(cx: &mut App) {
 /// Whether her window is up now.
 pub fn is_shown(cx: &App) -> bool {
     overlay::is_shown(cx)
-}
-
-/// The download's state for a page: `{state, got, total, reason}`.
-pub fn asset_json(cx: &App) -> Value {
-    asset::json(cx)
 }

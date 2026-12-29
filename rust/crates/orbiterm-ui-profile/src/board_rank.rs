@@ -11,7 +11,7 @@ use orbiterm_cloud::xp;
 use orbiterm_ui::pages;
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, fmt, hair, icons, mono, one_line, tip};
-use orbiterm_ui_messages::parts::admin_mark;
+use orbiterm_ui::person::{Mark, admin_mark};
 use std::time::Duration;
 
 pub(crate) const GOLD: u32 = 0xf2b93b;
@@ -192,7 +192,7 @@ impl Leaderboard {
             .gap(r(0.375))
             .min_w_0()
             .map(|d| if anon { d.child(name.italic().font_weight(FontWeight::MEDIUM).text_color(c("txt3"))) } else { d.child(name.font_weight(FontWeight::SEMIBOLD).text_color(c(if u_.me { "hi" } else { "txt" })).group_hover("person", |s| s.text_color(c("hi")))).child(tag_text(&u_)) })
-            .when(u_.admin && !anon, |d| d.child(admin_mark()))
+            .when(u_.admin && !anon, |d| d.child(admin_mark(Mark::Row)))
             .when(u_.me, |d| d.child(you_pill()))
             .when(u_.friend, |d| d.child(friend_mark()))
             .children(self.badge(&u_, 22.0, cx))
@@ -299,7 +299,7 @@ impl Leaderboard {
             .mt(r(0.625))
             .child(one_line(name.clone()).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(if first { 17.0 } else { 15.0 })).line_height(relative(1.3)))
             .when(!anon, |d| d.child(tag_text(&u_)))
-            .when(u_.admin && !anon, |d| d.child(admin_mark()))
+            .when(u_.admin && !anon, |d| d.child(admin_mark(Mark::Small)))
             .when(u_.friend, |d| d.child(friend_mark()))
             .when(fire > 0, |d| d.child(flame::mark(fire)));
         let number = self.score_text(&u_);

@@ -5,11 +5,13 @@ use gpui::*;
 use orbiterm_base::proc::{self, Pid};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_engine::view::{Event, NativeEvent, SessionBrief, SessionView, StateView};
-use orbiterm_engine::{ClaudeAccountInfo, Engine, EngineEvent, Host};
+use orbiterm_engine::{ClaudeAccountInfo, Engine, EngineEvent, Host, WorktreeInfo};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::names::ChatNames;
 use crate::party::{self, Show};
 use orbiterm_model::sidebar::{SidebarModel, Snapshot, TermRow};
+use orbiterm_model::trash::TrashedChat;
+use orbiterm_model::worktree;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -37,7 +39,7 @@ pub enum HubEvent {
     Calls(Arc<Vec<NativeEvent>>),
 }
 
-/// What the engine asks the app: the chats' names and the Claude accounts.
+/// What the engine asks the app: the chats' names, the Claude accounts and the worktrees.
 struct AppHost {
     read_only: bool,
 }
@@ -71,6 +73,11 @@ impl Host for AppHost {
         ClaudeAccounts::all().into_iter().map(info).collect()
     }
 
+    fn worktree_info(&self, cwd: &str) -> Option<WorktreeInfo> {
+        let w = worktree::source().info(cwd)?;
+        Some(WorktreeInfo { main: w.main, top: w.top, branch: w.branch, sub: w.sub, linked: w.linked })
+    }
+
     fn sync_claude_accounts(&self) {
         if !self.read_only {
             ClaudeAccounts::check_picked();
@@ -89,6 +96,13 @@ pub struct Shell {
     pub pid: Option<Pid>,
     pub cwd: String,
     pub shown: bool,
+}
+
+impl Shell {
+    /// The folder it is in now; the one it started in when that can't be told.
+    fn dir(&self) -> String {
+        self.pid.and_then(proc::cwd).map_or_else(|| self.cwd.clone(), |p| p.to_string_lossy().into_owned())
+    }
 }
 
 pub struct Hub {
@@ -374,31 +388,20 @@ impl Hub {
         }
     }
 
-    /// The engine's day as the map's page gets it while a mode is on: every text made up (streamer mode's names), with the
-    /// show in it. `None` while neither mode is on: the page then reads the engine's own.
-    pub fn page_state(&self) -> Option<serde_json::Value> {
+    /// The engine's day as the map shows it: while a mode is on every text is made up (streamer mode's names), with the show in it.
+    pub fn map_state(&self) -> Option<Arc<StateView>> {
         if !modes::names_on() {
-            return None;
+            return self.state.clone();
         }
         let made = modes::made_up_state(self.raw.as_ref()?);
-        let shown = match &self.show {
+        Some(Arc::new(match &self.show {
             Some(show) => party::view(&made, show),
             None => made,
-        };
-        let mut json = serde_json::to_value(&shown).ok()?;
-        // A file keeps its own path as its key; what the page shows of it is its made-up one.
-        if let Some(files) = json["files"].as_array_mut() {
-            for f in files {
-                if let Some(p) = f["p"].as_str().filter(|p| !party::is_show_file(p)).map(str::to_owned) {
-                    f["shown"] = format!("~/code/{}", orbiterm_model::streamer::fake("file", &p)).into();
-                }
-            }
-        }
-        Some(json)
+        }))
     }
 
-    /// A log line as the map's page gets it: made up while a mode is on.
-    pub fn page_event(&self, e: &Event) -> Event {
+    /// A log line as the map shows it: made up while a mode is on.
+    pub fn map_event(&self, e: &Event) -> Event {
         if modes::names_on() { modes::made_up_event(e) } else { e.clone() }
     }
 
@@ -415,6 +418,14 @@ impl Hub {
     /// A change the user made to the list.
     pub fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut SidebarModel)) {
         f(&mut self.chats);
+        self.refresh(cx);
+    }
+
+    /// The files of deleted chats are gone (`failed`: all but these): the engine reads the folders again.
+    pub fn erased(&mut self, chats: &[TrashedChat], failed: &[String], cx: &mut Context<Self>) {
+        if self.chats.finish_erase(chats, failed) {
+            self.engine.refresh_history_soon();
+        }
         self.refresh(cx);
     }
 
@@ -458,19 +469,14 @@ impl Hub {
         self.state.as_ref().map_or(&[], |s| &s.sessions)
     }
 
-    /// The real sessions only.
-    pub fn raw_sessions(&self) -> &[SessionView] {
-        self.raw.as_ref().map_or(&[], |s| &s.sessions)
-    }
-
     /// The live session in one of the app's terminals.
     pub fn brief_in(&self, terminal: &str) -> Option<&SessionBrief> {
         self.chats.briefs.values().find(|b| b.live && b.tab.as_deref() == Some(terminal))
     }
 
-    /// The folders the app's plain terminals are in now (Source Control lists their repos).
+    /// The folders the app's terminals are in now.
     pub fn shell_dirs(&self) -> Vec<String> {
-        self.shells.iter().map(|s| s.cwd.clone()).filter(|d| !d.is_empty()).collect()
+        self.shells.iter().map(Shell::dir).filter(|d| !d.is_empty()).collect()
     }
 
     /// One of the app's terminals by its session's name.
@@ -543,7 +549,7 @@ fn turns(before: &StateView, now: &StateView) -> Vec<Event> {
 
 fn rows_of(shells: Vec<Shell>) -> Vec<TermRow> {
     let row = |s: Shell| TermRow {
-        cwd: s.pid.and_then(proc::cwd).map_or(s.cwd, |p| p.to_string_lossy().into_owned()),
+        cwd: s.dir(),
         title: String::new(),
         job: s.pid.and_then(job).unwrap_or_default(),
         shown: s.shown,

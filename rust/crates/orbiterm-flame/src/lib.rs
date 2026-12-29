@@ -8,7 +8,7 @@ mod burn;
 mod gpu;
 pub mod maths;
 
-pub use burn::{Flame, flame, frames_drawn};
+pub use burn::{Flame, flame};
 
 type Rgb = [f32; 3];
 

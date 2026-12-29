@@ -4,6 +4,7 @@ use crate::codicon::ci;
 use crate::look::{self, u};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::menu::ButtonPlace;
 use orbiterm_ui::{c, line, tip};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -49,6 +50,15 @@ pub trait Act: StatefulInteractiveElement + Sized {
             cx.stop_propagation();
             f(this, ev, window, cx)
         }))
+    }
+
+    /// `act` for a button with a menu: `f` gets the button's left bottom corner, where the menu hangs.
+    fn act_menu<V: 'static>(self, cx: &Context<V>, f: impl Fn(&mut V, Point<Pixels>, &mut Window, &mut Context<V>) + 'static) -> Self
+    where
+        Self: ParentElement + Styled,
+    {
+        let place = ButtonPlace::default();
+        self.relative().child(place.mark()).act(cx, move |this, _, window, cx| f(this, place.below(px(0.0)), window, cx))
     }
 }
 impl<T: StatefulInteractiveElement> Act for T {}

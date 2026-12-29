@@ -157,7 +157,10 @@ impl EnvEditor {
                                 this.held.1 = rev;
                             }
                         }
-                        PaneEvent::Copied => layer::toast(t("common.copied"), cx),
+                        PaneEvent::Copied => {
+                            layer::toast(t("common.copied"), cx);
+                            orbiterm_ui::announce::announce(t("common.copied"), orbiterm_ui::announce::Weight::Soon, cx);
+                        }
                         PaneEvent::Moved => cx.notify(),
                     });
                     if had {
@@ -273,7 +276,7 @@ impl EnvEditor {
         let done = Settled { then: Some(Box::new(then)), asking: this.asking.clone() };
         let name = model.open_file().and_then(|rel| rel.rsplit('/').next().map(str::to_owned)).unwrap_or_else(|| t("chat.envSave.fallback"));
         let buttons = vec![(t("common.save"), ask::Kind::Main), (t("chat.dontSave"), ask::Kind::Plain), (t("common.cancel"), ask::Kind::Plain)];
-        ask::ask(tp("chat.envSave.title", &[("name", &name)]), t("chat.envSave.text"), buttons, window, cx, move |answer, _, cx| match answer {
+        ask::system(ask::Look::Plain).sheet().mac_only().ask(tp("chat.envSave.title", &[("name", &name)]), t("chat.envSave.text"), buttons, window, cx, move |answer, _, cx| match answer {
             Some(0) => {
                 let _ = me.update(cx, |this, _| this.revealed = None);
                 let (tx, rx) = async_channel::bounded(1);
@@ -583,7 +586,7 @@ impl EnvEditor {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         let (sync, folder, rel) = (this.sync.clone(), this.folder.clone(), unshare.clone());
-                        let menu = Menu::open(vec![Item::new(t("env.share.file.unshare"), move |_, _| sync.unshare_file(&folder, &rel))], ev.position, window, cx);
+                        let menu = Menu::mac_system(vec![Item::new(t("env.share.file.unshare"), move |_, _| sync.unshare_file(&folder, &rel))], ev.position, window, cx);
                         let gone = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
                             this.menu = None;
                             this.focus.focus(window, cx);

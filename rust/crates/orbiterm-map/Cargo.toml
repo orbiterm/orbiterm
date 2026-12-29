@@ -12,12 +12,10 @@ orbiterm-gpu.workspace = true
 orbiterm-ui.workspace = true
 orbiterm-cloud.workspace = true
 gpui.workspace = true
-serde_json.workspace = true
 tracing.workspace = true
 async-channel.workspace = true
 anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
-wgpu = "30"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

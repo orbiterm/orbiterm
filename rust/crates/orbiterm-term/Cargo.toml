@@ -25,9 +25,6 @@ tracing.workspace = true
 ttf-parser.workspace = true
 unicode-bidi.workspace = true
 
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_macos.workspace = true
 

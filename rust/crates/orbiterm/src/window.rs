@@ -1,5 +1,12 @@
 //! The main window: the top bar, the chats on the left, the terminals in the middle.
 
+mod boot;
+mod place;
+mod sessions;
+
+pub use place::{last_place};
+use place::*;
+use sessions::*;
 use crate::activity::Activity;
 use crate::chats::{ChatsEvent, ChatsView};
 use crate::cleanup;
@@ -12,7 +19,7 @@ use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
 use crate::ui::scope::cpx;
-use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
+use crate::ui::{self, ask, ask::{Kind, Look}, c, ca, em, fmt, mono};
 use crate::workspace::{Workspace, shell_in};
 use gpui::prelude::*;
 use gpui::*;
@@ -56,52 +63,6 @@ fn behind(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mu
         return main.update(cx, |w, cx| f(w, window, cx));
     }
     quietly(cx, move |window, cx| main.update(cx, |w, cx| f(w, window, cx)));
-}
-
-fn place_file() -> PathBuf {
-    paths::data().join("window.json")
-}
-
-/// Where the main window was when the app was last used.
-pub fn last_place(cx: &App) -> WindowBounds {
-    let saved: Value = std::fs::read(place_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| older_place(cx)).unwrap_or_default();
-    let bounds = desk::placed(&saved["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(1240.0), px(780.0)), cx));
-    match saved["state"].as_str() {
-        Some("full") => WindowBounds::Fullscreen(bounds),
-        Some("max") => WindowBounds::Maximized(bounds),
-        _ => WindowBounds::Windowed(bounds),
-    }
-}
-
-/// Where the older app's dashboard was, as `write_place` would have kept it. The Mac's text has the place from below and the
-/// screen's own after it; Windows' has names.
-fn older_place(cx: &App) -> Option<Value> {
-    let kept = orbiterm_base::prefs::get(orbiterm_model::import::PLACE)?;
-    let [x, y, w, h] = match kept.as_str() {
-        Some(text) => {
-            let n: Vec<f64> = text.split_whitespace().take(4).filter_map(|n| n.parse().ok()).collect();
-            let [x, y, w, h] = n[..] else { return None };
-            [x, f64::from(f32::from(cx.primary_display()?.bounds().size.height)) - y - h, w, h]
-        }
-        None => {
-            let n = |k: &str| kept[k].as_f64();
-            [n("x")?, n("y")?, n("width")?, n("height")?]
-        }
-    };
-    let b = desk::placed(&json!([x, y, w, h]), cx)?;
-    Some(json!({ "bounds": desk::numbers(desk::whole_near(b, b.center(), cx)), "state": if kept["maximized"] == true { "max" } else { "" } }))
-}
-
-fn write_place(place: WindowBounds) {
-    let state = match place {
-        WindowBounds::Fullscreen(_) => "full",
-        WindowBounds::Maximized(_) => "max",
-        WindowBounds::Windowed(_) => "",
-    };
-    let text = json!({ "bounds": desk::numbers(place.get_bounds()), "state": state }).to_string();
-    if let Err(e) = paths::write_private(&place_file(), text.as_bytes()) {
-        tracing::warn!("cannot keep the window's place: {e}");
-    }
 }
 
 /// The main window in front, for the Dock's icon and the menus.
@@ -268,28 +229,6 @@ pub fn title_right() -> Pixels {
     if cfg!(windows) { px(3.0 * ui::caption::WIDTH + 6.0) } else { px(10.0) }
 }
 
-/// The bar at the top of a window that holds it: it moves the window, a double click enlarges it.
-pub fn window_title_bar(id: &'static str, window: &Window) -> Stateful<Div> {
-    let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(78.0) } else { px(10.0) };
-    // The window's own buttons go after it (`caption::with_buttons`), so it has the row's rest, at the row's height.
-    div()
-        .id(id)
-        .h_full()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .items_center()
-        .pl(left)
-        .pr(px(10.0))
-        .border_b_1()
-        .border_color(ui::line())
-        .bg(c("panel"))
-        .window_control_area(WindowControlArea::Drag)
-        .on_mouse_down(MouseButton::Left, |ev, window, _| {
-            if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
-        })
-}
-
 /// The same from where no window is at hand.
 pub fn with_main_app(cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Context<MainWindow>)) {
     if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
@@ -396,6 +335,11 @@ pub struct MainWindow {
     moved: Option<Task<()>>,
     /// A sheet or a question is over it: the windows above it stepped aside.
     covered: bool,
+    /// The first picture of the sessions has come: the start screen is gone.
+    booted: bool,
+    /// When the start screen was first drawn, and when its fade began.
+    boot_since: Option<std::time::Instant>,
+    boot_going: Option<std::time::Instant>,
     /// Somebody asks to be friends, under the top bar.
     request: Entity<RequestBanner>,
     title: String,
@@ -452,6 +396,10 @@ impl MainWindow {
             }),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| match event {
                 HubEvent::State => {
+                    if !std::mem::replace(&mut this.booted, true) {
+                        this.boot_going = Some(std::time::Instant::now());
+                        cx.notify();
+                    }
                     if cx.active_window().is_some() {
                         orbiterm_ui_git::look_for_badge(cx);
                     }
@@ -507,7 +455,8 @@ impl MainWindow {
                 });
             });
         });
-        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, request, room: Default::default(), _subs: subs }
+        let booted = hub.read(cx).state.is_some();
+        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), _subs: subs }
     }
 
     fn flash_edge(&mut self, cx: &mut Context<Self>) {
@@ -581,7 +530,7 @@ impl MainWindow {
     pub fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         if let Some((title, text)) = launch::folder_problem(cwd) {
             come_up(window, false, cx);
-            ask::say(title, text, window, cx);
+            ask::system(Look::Warning).free().say(title, text, window, cx);
             return None;
         }
         let account = launch::account_for(account, args.as_deref().unwrap_or_default(), cwd);
@@ -621,152 +570,6 @@ impl MainWindow {
         }
     }
 
-    /// A chat of the list: shown where it runs, else resumed in a new terminal.
-    pub fn open_chat(&mut self, id: &str, fork: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Another AI has no conversation to take over from its terminal: that comes to the front.
-        if !fork && id.starts_with("ai:") && show_outside(id, cx) {
-            return;
-        }
-        let model = &self.hub.read(cx).chats;
-        let brief = model.briefs.get(id).cloned();
-        let live = model.briefs.values().find(|b| b.live && b.conv_id.as_deref() == Some(id)).cloned();
-        let item = model.items.iter().find(|i| i.id == id).cloned();
-        let running = live.as_ref().or(brief.as_ref()).filter(|b| b.live);
-        let own = running.and_then(|b| b.tab.clone().or_else(|| b.pid.and_then(session::hosting).map(|s| s.name())));
-        let hosting = match (&own, running.and_then(|b| b.pid)) {
-            (Some(name), _) if desk::has(name, cx) => Hosting::Shown,
-            (None, Some(pid)) if other_orbiterm(pid).is_some() => Hosting::OtherBuildOwn,
-            _ => Hosting::Elsewhere,
-        };
-        let cwd = item.as_ref().map(|i| &i.cwd).filter(|c| !c.is_empty()).or(running.map(|b| &b.cwd)).cloned().unwrap_or_default();
-        let facts = OpenFacts { hosting, window_open: false, cwd_exists: std::path::Path::new(&cwd).is_dir(), answer: None };
-        let plan = launch::plan_open(id, fork, item.as_ref(), brief.as_ref(), live.as_ref(), &facts);
-        self.follow(plan, own, running.and_then(|b| b.pid), window, cx);
-    }
-
-    fn follow(&mut self, plan: OpenPlan, own: Option<String>, pid: Option<i32>, window: &mut Window, cx: &mut Context<Self>) {
-        match plan {
-            OpenPlan::Nothing => {}
-            OpenPlan::Show { .. } | OpenPlan::ReopenParked | OpenPlan::Attach { .. } => {
-                if let Some(name) = own {
-                    desk::show(&name, window, cx);
-                }
-            }
-            OpenPlan::Start { cwd, args, account, origin_pid, .. } => {
-                let from = origin_pid.and_then(outside::original);
-                if let (Some(name), Some(from)) = (self.start(&cwd, Some(args), &account, window, cx), from)
-                    && let Some(view) = desk::view_of(&name, cx)
-                {
-                    outside::copied(view.entity_id(), from, cx);
-                }
-            }
-            OpenPlan::FolderMissing { text, .. } => {
-                come_up(window, false, cx);
-                ask::say(t("dialog.projectFolderNotFound"), text, window, cx);
-            }
-            OpenPlan::OtherApp { title, pid } => {
-                come_up(window, false, cx);
-                let owner = other_orbiterm(pid).unwrap_or_else(|| "Orbiterm".into());
-                let buttons = vec![(t("dialog.otherApp.show"), Kind::Main), (t("common.cancel"), Kind::Plain)];
-                ask::ask(tp("dialog.otherApp.title", &[("title", &title), ("owner", &owner)]), t("dialog.otherApp.body"), buttons, window, cx, move |answer, _, _| {
-                    if answer == Some(0) {
-                        outside::show(pid);
-                    }
-                });
-            }
-            OpenPlan::AskElsewhere { title, busy, move_start, copy } => {
-                come_up(window, false, cx);
-                let (text, _) = launch::elsewhere_text(busy);
-                let labels = launch::elsewhere_buttons(busy);
-                let buttons = labels.into_iter().enumerate().map(|(i, l)| (l, if i == 0 { Kind::Main } else { Kind::Plain })).collect();
-                let this = cx.weak_entity();
-                ask::ask(tp("dialog.elsewhere.title", &[("title", &title)]), text, buttons, window, cx, move |answer, window, cx| {
-                    let answer = answer.map_or("cancel", |i| launch::elsewhere_answer(busy, i));
-                    let _ = this.update(cx, |this, cx| match (answer, move_start, pid) {
-                        ("move", Some(start), Some(pid)) => this.take_over(pid, *start, *copy, window, cx),
-                        ("copy", ..) => this.follow(*copy, None, None, window, cx),
-                        _ => {}
-                    });
-                });
-            }
-        }
-    }
-
-    /// A chat that runs in another terminal goes on here: its Claude is asked to end first, so two never write to one
-    /// conversation.
-    fn take_over(&mut self, pid: i32, start: OpenPlan, copy: OpenPlan, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let ended = cx
-                .background_spawn(async move {
-                    let seen = proc::seen(pid);
-                    proc::end_one(pid, false);
-                    for step in 0..40 {
-                        if !seen.as_ref().is_some_and(proc::Seen::alive) {
-                            std::thread::sleep(Duration::from_millis(300));
-                            return true;
-                        }
-                        if step == 15 {
-                            proc::end_one(pid, false);
-                        }
-                        std::thread::sleep(Duration::from_millis(200));
-                    }
-                    false
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                if ended {
-                    return this.follow(start, None, None, window, cx);
-                }
-                let me = cx.weak_entity();
-                let buttons = vec![(t("dialog.elsewhere.copy"), Kind::Main), (t("common.cancel"), Kind::Plain)];
-                ask::ask(t("dialog.elsewhere.failed"), t("dialog.elsewhere.failed.body"), buttons, window, cx, move |answer, window, cx| {
-                    if answer == Some(0) {
-                        let _ = me.update(cx, |this, cx| this.follow(copy, None, None, window, cx));
-                    }
-                });
-            });
-        })
-        .detach();
-    }
-
-    fn end_terminal(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let runs = session::named(&name).and_then(|s| s.pid()).is_some_and(|p| !proc::children(p).is_empty());
-        let end = move |window: &mut Window, cx: &mut App| {
-            desk::with(&name, window, cx, |w, id, window, cx| _ = w.close_at(id, window, cx));
-        };
-        if runs {
-            ask::confirm(t("chat.endTerminal.title"), t("chat.runsStops"), t("chat.endTerminal.ok"), window, cx, end);
-        } else {
-            end(window, cx);
-        }
-    }
-
-    /// The red light of a card: a session that has ended leaves the list, a live one is asked about.
-    fn ask_end(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let Some(s) = hub.sessions().iter().find(|s| s.id == id) else { return };
-        if !s.live {
-            return hub.engine.dismiss(&id, None);
-        }
-        let own = s.host.as_deref() == Some("app");
-        let tty = s.tty.as_deref().map(|t| format!(" ({})", t.replace("/dev/", ""))).unwrap_or_default();
-        let place = if own { t("app.end.where.win") } else { tp("app.end.where.term", &[("tty", &tty)]) };
-        let busy = match s.status.as_str() {
-            "busy" => t("app.end.busy"),
-            "waiting" => t("app.end.waiting"),
-            _ => String::new(),
-        };
-        let (name, called) = if modes::names_on() { (modes::name(&s.name), streamer::fake("title", &s.title)) } else { (s.name.clone(), s.title.clone()) };
-        let title = tp("app.end.title", &[("name", &fmt::clip(if called.is_empty() { &name } else { &called }, 60))]);
-        let terminal = hub.chats.briefs.get(&id).and_then(|b| b.tab.clone());
-        let copied = terminal.and_then(|name| desk::view_of(&name, cx)).and_then(|view| crate::workspace::copied_text(&[view.entity_id()], cx));
-        let text = copied.unwrap_or_else(|| tp("app.end.text", &[("where", &place), ("busy", &busy)]));
-        let this = cx.weak_entity();
-        ask::confirm(title, text, t("app.end.ok"), window, cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| this.end_session(&id, window, cx));
-        });
-    }
-
     fn chats_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("chats-line")
@@ -786,83 +589,11 @@ impl MainWindow {
             }))
             .child(div().size_full().bg(ca("accent", 0.75)).invisible().group_hover("chats-line", |s| s.visible()))
     }
-
-    fn end_session(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let brief = self.hub.read(cx).chats.briefs.get(id).filter(|b| b.live).cloned();
-        let pid = brief.as_ref().and_then(|b| b.pid);
-        let own = brief.as_ref().and_then(|b| b.tab.clone());
-        let mut ended = true;
-        if own.is_some_and(|name| desk::with(&name, window, cx, |w, id, window, cx| ended = w.close_at(id, window, cx))) {
-            if !ended {
-                return;
-            }
-        } else if let Some(pid) = pid {
-            // Another AI ends with all it started: Codex's launcher left its own program running.
-            let all: Vec<i32> = if id.starts_with("ai:") { proc::descendants(pid, 6).into_iter().rev().chain([pid]).collect() } else { vec![pid] };
-            for p in all {
-                proc::end_one(p, false);
-            }
-        }
-        self.hub.read(cx).engine.dismiss(id, pid);
-    }
-
-    /// Chats to the trash, where they stay 30 days. Running ones stay: they are ended first.
-    fn ask_delete(&mut self, ids: &[String], window: &mut Window, cx: &mut Context<Self>) {
-        let roots = Roots::for_user();
-        let model = &self.hub.read(cx).chats;
-        let (chats, running, others) = model.deletable(ids, &roots);
-        let mut stay = Vec::new();
-        if running > 0 {
-            stay.push(tp("dialog.stay.running", &[("count", &running.to_string())]));
-        }
-        if others > 0 {
-            stay.push(tp("dialog.stay.unsaved", &[("count", &others.to_string())]));
-        }
-        if chats.is_empty() {
-            if running + others == 0 {
-                return ask::say(t("dialog.nothingToDelete"), t("dialog.noSavedChats"), window, cx);
-            }
-            let count = if running + others == 1 { "1" } else { "2" };
-            let text = if others == 0 { tp("dialog.running", &[("count", count)]) } else { stay.join("\n") };
-            return ask::say(tp("dialog.cantDelete", &[("count", count)]), text, window, cx);
-        }
-        let count = chats.len().to_string();
-        let title = tp("dialog.delete.title", &[("count", &count), ("title", &fmt::clip(&model.title_of(&chats[0]), 60))]);
-        let body = if cfg!(windows) { "dialog.delete.winBody" } else { "dialog.delete.body" };
-        let mut text = tp(body, &[("count", &count)]);
-        if !stay.is_empty() {
-            text = format!("{text}\n\n{}", stay.join("\n"));
-        }
-        let hub = self.hub.clone();
-        ask::confirm(title, text, t("dialog.delete.confirm"), window, cx, move |_, cx| {
-            hub.update(cx, |hub, cx| hub.edit(cx, |m| m.delete(&chats, &roots)));
-        });
-    }
 }
 
 /// A part of the window that is drawn again only when something in it changed.
 fn still<V: Render>(view: &Entity<V>, size: impl FnOnce(StyleRefinement) -> StyleRefinement) -> impl IntoElement {
     AnyView::from(view.clone()).cached(size(StyleRefinement::default()))
-}
-
-/// The other copy of the app whose terminal a process runs in, by the name its sessions start with.
-fn other_orbiterm(pid: i32) -> Option<String> {
-    let mut cur = pid;
-    for _ in 0..8 {
-        if let Some(name) = proc::environment_variable(cur, "ORBITERM_SESSION") {
-            return (!name.starts_with(&orbiterm_model::session::prefix())).then(|| {
-                if name.starts_with("atls-") {
-                    t("system.owner.staging")
-                } else if name.starts_with("atld-") {
-                    t("system.owner.dev")
-                } else {
-                    "Orbiterm".into()
-                }
-            });
-        }
-        cur = proc::parent(cur).filter(|p| *p > 1)?;
-    }
-    None
 }
 
 impl Render for MainWindow {
@@ -880,6 +611,10 @@ impl Render for MainWindow {
         let dash = matches!(self.workspace.read(cx).front_page().as_deref(), Some(crate::workspace::HOME | "themes" | "cleanup"));
         // `#app.cloud-mode #chats`, `#app.git-mode #chats`: a page in front takes the chats list's room too.
         let chats_on = self.workspace.read(cx).front_page().as_deref().is_none_or(|p| p == crate::workspace::HOME);
+        // The start screen: until the first sessions are there, then its fade; a window opened later has none.
+        let boot = (!self.booted || self.boot_going.is_some())
+            .then(|| boot::screen(*self.boot_since.get_or_insert_with(std::time::Instant::now), self.boot_going, window, cx))
+            .flatten();
         let root = div()
             .key_context("Main")
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
@@ -903,7 +638,7 @@ impl Render for MainWindow {
             .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
             .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
             .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
-            .child(div().flex_none().px(cpx(8.0)).pt(cpx(8.0)).child(ui::scope::fs(still(&self.top, |s| s.h(top::height(window)).w_full().flex_none()))))
+            .child(div().flex_none().px(cpx(8.0)).pt(cpx(8.0)).child(ui::scope::fs(still(&self.top, |s| s.h(top::height(window, orbiterm_ui::online::Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some()))).w_full().flex_none()))))
             .child(self.request.clone())
             .child(
                 div()
@@ -946,7 +681,8 @@ impl Render for MainWindow {
             .children(ui::shape::watermark(window))
             .children(crate::start::welcome(cx))
             .children(ui::layer::layers(window, cx))
-            .children(ask::layer(window, cx));
+            .children(ask::layer(window, cx))
+            .children(boot);
         // Windows: Alt or F10 shows the menus here.
         crate::menubar::attach(root, window, cx)
     }

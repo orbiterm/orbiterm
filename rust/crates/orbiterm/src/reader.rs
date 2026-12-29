@@ -2,172 +2,23 @@
 //! reader's: the focus letter sits on the middle, the pace is words per minute and saved at once, the keys are the reader's
 //! while it is open.
 
+mod text;
+
 use crate::head;
 use crate::hub::Hub;
 use crate::ui::{self, c, icon, icons, online};
-use fancy_regex::Regex;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+use text::{NUMBER, Style, Unit, Word, focus, units, words};
 
 const WPM: &str = "readerWpm";
 const FONT: &str = "readerFontSize";
 const CHUNK: &str = "readerChunk";
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Style {
-    Normal,
-    Bold,
-    Code,
-    /// A block of code or a table: only named.
-    Card,
-}
-
-#[derive(Clone, PartialEq, Debug)]
-struct Word {
-    text: SharedString,
-    style: Style,
-    /// The next word starts a new paragraph.
-    ends: bool,
-    /// A list's number: it never pauses.
-    marker: bool,
-}
-
-/// What is shown at once: words `start..end`.
-struct Unit {
-    start: usize,
-    end: usize,
-    text: String,
-    style: Style,
-}
-
-static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^#{1,6}\s+").unwrap());
-static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[-*+]\s+").unwrap());
-static QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^>\s?").unwrap());
-static NUMBERED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+[.)]\s+").unwrap());
-static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!?\[([^\]]*)\]\([^)]*\)").unwrap());
-static ADDRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://\S+|www\.\S+|\[\d+\]").unwrap());
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+([.,]\d+)*$").unwrap());
-
-/// What a pattern matches at the start of a line, and the rest of it.
-fn cut<'a>(re: &Regex, s: &'a str) -> Option<(&'a str, &'a str)> {
-    re.find(s).ok().flatten().map(|m| s.split_at(m.end()))
-}
-
-/// A reply's markdown as the words to show.
-fn words(markdown: &str) -> Vec<Word> {
-    let mut out: Vec<Word> = Vec::new();
-    let end = |out: &mut Vec<Word>| {
-        if let Some(w) = out.last_mut() {
-            w.ends = true;
-        }
-    };
-    let card = |out: &mut Vec<Word>, text: String| out.push(Word { text: text.into(), style: Style::Card, ends: true, marker: false });
-    let mut lines = markdown.lines().map(str::trim).peekable();
-    while let Some(line) = lines.next() {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            let fence = &line[..3];
-            let n = lines.by_ref().take_while(|l| !l.starts_with(fence)).count();
-            end(&mut out);
-            card(&mut out, tp("chat.reader.code", &[("count", &n.to_string())]));
-            continue;
-        }
-        if line.is_empty() || line.len() >= 3 && line.chars().all(|c| "-*_= ".contains(c)) {
-            end(&mut out);
-            continue;
-        }
-        if line.starts_with('|') {
-            let full = |l: &str| usize::from(!l.trim_matches(|c| "|: -\t".contains(c)).is_empty());
-            let mut rows = full(line);
-            while let Some(l) = lines.next_if(|l| l.starts_with('|')) {
-                rows += full(l);
-            }
-            end(&mut out);
-            card(&mut out, tp("chat.reader.table", &[("count", &rows.to_string())]));
-            continue;
-        }
-        let (mut body, mut bold) = (line, false);
-        if let Some((_, rest)) = cut(&HEADING, line) {
-            end(&mut out);
-            (body, bold) = (rest, true);
-        } else if let Some((_, rest)) = cut(&BULLET, line) {
-            end(&mut out);
-            body = rest;
-        } else if let Some((_, rest)) = cut(&QUOTE, line) {
-            body = rest;
-        } else if let Some((number, rest)) = cut(&NUMBERED, line) {
-            end(&mut out);
-            out.push(Word { text: number.trim().to_owned().into(), style: Style::Normal, ends: false, marker: true });
-            body = rest;
-        }
-        inline(body, bold, &mut out);
-        if bold {
-            end(&mut out);
-        }
-    }
-    out
-}
-
-/// One line's words: emphasis, code marks and links' addresses taken off, bold kept.
-fn inline(s: &str, mut bold: bool, out: &mut Vec<Word>) {
-    let text = LINK.replace_all(s, "$1");
-    let text = ADDRESS.replace_all(&text, "");
-    let (mut code, mut word) = (false, String::new());
-    fn flush(word: &mut String, code: bool, bold: bool, out: &mut Vec<Word>) {
-        let taken = std::mem::take(word);
-        let w = if code { taken.as_str() } else { taken.trim_matches(|c| "*_~".contains(c)) };
-        if !w.is_empty() {
-            let style = if code { Style::Code } else if bold { Style::Bold } else { Style::Normal };
-            out.push(Word { text: w.to_owned().into(), style, ends: false, marker: false });
-        }
-    }
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '`' {
-            flush(&mut word, code, bold, out);
-            code = !code;
-        } else if ch.is_whitespace() {
-            flush(&mut word, code, bold, out);
-        } else if !code && matches!(ch, '*' | '_') && chars.peek() == Some(&ch) {
-            chars.next();
-            flush(&mut word, code, bold, out);
-            bold = !bold;
-        } else {
-            word.push(ch);
-        }
-    }
-    flush(&mut word, code, bold, out);
-}
-
-/// The words `chunk` at a time; the end of a paragraph ends a group early, a card is alone.
-fn units(words: &[Word], chunk: usize) -> Vec<Unit> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let mut j = i + 1;
-        if words[i].style != Style::Card {
-            while j - i < chunk && !words[j - 1].ends && j < words.len() && words[j].style != Style::Card {
-                j += 1;
-            }
-        }
-        let text = words[i..j].iter().map(|w| w.text.as_ref()).collect::<Vec<_>>().join(" ");
-        out.push(Unit { start: i, end: j, text, style: if j - i == 1 { words[i].style } else { Style::Normal } });
-        i = j;
-    }
-    out
-}
-
-/// The text before the letter on the middle line, that letter, and what follows: the middle one of the letters.
-fn focus(text: &str) -> (&str, &str, &str) {
-    let letters: Vec<(usize, char)> = text.char_indices().filter(|(_, c)| !c.is_whitespace()).collect();
-    let Some((at, ch)) = letters.get(letters.len() / 2) else { return (text, "", "") };
-    (&text[..*at], &text[*at..at + ch.len_utf8()], &text[at + ch.len_utf8()..])
-}
 
 pub struct Closed;
 

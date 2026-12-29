@@ -180,11 +180,6 @@ impl Panel {
         }
     }
 
-    /// Whether clicks go through her window now.
-    pub fn through(&self) -> bool {
-        self.window.ignoresMouseEvents()
-    }
-
     /// How many device pixels are in a point of her window now.
     pub fn backing(&self) -> f64 {
         self.window.backingScaleFactor()

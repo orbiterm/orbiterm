@@ -10,7 +10,7 @@ use orbiterm_base::prefs;
 use parking_lot::Mutex;
 use serde_json::json;
 
-use crate::support::now_ms;
+use orbiterm_base::now_ms;
 
 pub const GIB: u64 = 1 << 30;
 pub const MIB: u64 = 1 << 20;

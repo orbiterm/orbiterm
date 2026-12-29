@@ -565,9 +565,4 @@ impl Renderer {
     pub fn set_blocking(&mut self, on: bool) {
         self.block = on;
     }
-
-    /// How many distinct pipelines exist now (made or being made).
-    pub fn pipeline_count(&self) -> usize {
-        self.pipelines.len() + self.pending.len()
-    }
 }

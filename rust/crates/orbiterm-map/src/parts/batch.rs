@@ -2,7 +2,7 @@
 //!
 //! Everything that glows is drawn additively with premultiplied colour, so overlaps brighten and the bloom pass picks
 //! them up.
-use super::util::TAU;
+use crate::sim::base::TAU;
 use bytemuck::{Pod, Zeroable};
 use orbiterm_gpu::scene::{
     BlendFactor, Blending, Color, CustomShader, Drawable, Geometry, Material, Node, NodeId, Scene, Side, Texture, Topology,

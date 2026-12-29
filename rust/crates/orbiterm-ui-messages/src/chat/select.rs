@@ -1,0 +1,123 @@
+//! Selecting and copying text of the lines, and the menu of a line.
+use super::*;
+
+/// The text selected in one message. `from` is what the first click took: a place, a word or a line.
+pub(super) struct Selected {
+    pub(super) key: String,
+    pub(super) from: (Spot, Spot),
+    pub(super) to: (Spot, Spot),
+    pub(super) clicks: usize,
+    pub(super) dragging: bool,
+}
+
+/// What a click takes: a place, a double one the word, a triple one the line.
+pub(super) fn taken(parts: &[Part], at: Spot, clicks: usize) -> (Spot, Spot) {
+    if clicks < 2 { (at, at) } else { body::around(parts, at, clicks > 2) }
+}
+
+pub(super) fn copy_text(body: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(body.to_owned()));
+    layer::toast(t("common.copied"), cx);
+}
+
+pub(super) fn copy_code(code: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
+    layer::toast(t("messages.codeCopied"), cx);
+}
+
+impl ChatPage {
+    pub(super) fn pressed(&mut self, key: &str, parts: &[Part], ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = body::spot(parts, ev.position) else { return };
+        let took = taken(parts, at, ev.click_count);
+        match &mut self.selected {
+            Some(s) if ev.modifiers.shift && s.key == key => (s.to, s.dragging) = (took, true),
+            s => *s = Some(Selected { key: key.to_owned(), from: took, to: took, clicks: ev.click_count, dragging: true }),
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(super) fn dragged(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(s) = self.selected.as_mut().filter(|s| s.dragging) else { return };
+        if ev.pressed_button != Some(MouseButton::Left) {
+            s.dragging = false;
+            return;
+        }
+        let parts = self.parts.borrow();
+        let Some(at) = body::spot(&parts, ev.position) else { return };
+        let to = taken(&parts, at, s.clicks);
+        if s.to != to {
+            s.to = to;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy(&self, cx: &mut App) {
+        if let Some(s) = self.selected.as_ref().filter(|s| !s.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(body::selected_text(&self.parts.borrow(), s.range())));
+        }
+    }
+
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+        let parts = self.parts.borrow();
+        if let (Some(s), Some(last)) = (self.selected.as_mut(), parts.last()) {
+            s.from = Default::default();
+            s.to = (Spot::default(), Spot { part: parts.len() - 1, at: last.text.len() });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_to(&mut self, uuid: String, tries: u8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown.clone() else { return };
+        let conv = self.store.read(cx).convs.get(&id);
+        let at = conv.and_then(|c| c.entries.iter().position(|e| e.msg().is_some_and(|m| m.uuid == uuid)));
+        if let Some(at) = at {
+            let ix = at + 1;
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
+            // Into the middle, once the rows around it are laid out.
+            let list = self.list.clone();
+            cx.on_next_frame(window, move |_, _, cx| {
+                let row = list.bounds_for_item(ix).map_or(px(0.0), |b| b.size.height);
+                list.scroll_by(-(list.viewport_bounds().size.height - row).max(px(0.0)) / 2.0);
+                cx.notify();
+            });
+            self.flash = Some((uuid, Instant::now()));
+            cx.notify();
+        } else if tries < 6 && conv.is_some_and(|c| c.more) {
+            self.jump = Some((uuid, tries));
+            self.store.update(cx, |m, cx| m.load_older(&id, cx));
+        } else {
+            layer::toast(t("messages.jump.far"), cx);
+        }
+    }
+
+    pub(super) fn show_menu(&mut self, menu: Entity<Menu>, cx: &mut Context<Self>) {
+        self.hide_card(cx);
+        menu.update(cx, |m, _| m.chat_look(sans()));
+        let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.menu = None;
+            cx.notify();
+        });
+        self.menu = Some((menu, sub));
+        cx.notify();
+    }
+
+    pub(super) fn message_menu(&mut self, m: &Msg, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        if m.can_reply() {
+            let (this, m) = (cx.entity(), m.clone());
+            items.push(Item::new(t("messages.menu.reply"), move |window, cx| this.update(cx, |p, cx| p.start_reply(&m, window, cx))));
+        }
+        if !m.sealed && !m.body.is_empty() {
+            let body = m.body.clone();
+            items.push(Item::new(t("messages.menu.copyText"), move |_, cx| copy_text(&body, cx)));
+            if let Some(code) = body::code_of(&m.body) {
+                items.push(Item::new(t("messages.menu.copyCode"), move |_, cx| copy_code(&code, cx)));
+            }
+        }
+        if !items.is_empty() {
+            let menu = Menu::open(items, at, window, cx);
+            self.show_menu(menu, cx);
+        }
+    }
+}

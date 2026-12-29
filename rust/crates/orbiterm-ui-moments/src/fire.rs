@@ -159,14 +159,16 @@ impl RenderOnce for Fire {
                         .hover(|s| s.border_color(amber).shadow(vec![BoxShadow { color: hot.opacity(0.55), offset: point(px(0.0), px(0.0)), blur_radius: px(12.0), spread_radius: px(0.0), inset: false }]))
                 }
             })
-            .child(ROCKET)
-            .when(!mini, |d| {
-                d.child(match text {
-                    Some(text) => div().child(text),
-                    None if stranger => div().child(orbiterm_ui_messages::data::plain(&t("messages.fired.fireBack"), &[]).trim().to_owned()),
-                    None => div().child(t("attack.fireBack")),
-                })
-                .children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
+            .map(|d| {
+                if mini {
+                    return d.child(ROCKET);
+                }
+                let said = match text {
+                    Some(text) => text,
+                    None if stranger => orbiterm_ui::tagged::plain(&t("messages.fired.fireBack"), &[]).trim().to_owned(),
+                    None => t("attack.fireBack"),
+                };
+                d.child(format!("{ROCKET} {said}")).children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
             })
             .into_any_element()
     }
@@ -256,7 +258,7 @@ pub fn item(id: &str, cx: &mut App) -> Option<Item> {
         _ => format!("{} \u{b7} {}", tp("attack.menuFire", &[("name", &name)]), tp("attack.price", &[("price", &price)])),
     };
     if state == Button::Dim {
-        return Some(Item::Off(label.into()));
+        return Some(Item::off(label.into()));
     }
     let id = id.to_owned();
     Some(Item::new(label, move |_, cx| crate::attack::press(&id, cx)))

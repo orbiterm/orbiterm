@@ -1,8 +1,8 @@
 //! The backdrop: far stars and the dust close to the system.
 use super::batch::{GlowPoints, additive_material};
 use super::theme::MapTheme;
-use super::util::{TAU, rng};
-use crate::sim::base::turned;
+use super::util::rng;
+use crate::sim::base::{TAU, turned};
 use bytemuck::{Pod, Zeroable};
 use orbiterm_gpu::scene::{Color, Drawable, Geometry, Material, Node, NodeId, Scene, Texture, Topology};
 use orbiterm_gpu::Vec3;

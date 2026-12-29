@@ -27,21 +27,14 @@ pub(super) fn is_image_bytes(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.starts_with(&[0xff, 0xd8, 0xff])
 }
 
-/// Copies a live screenshot thumbnail somewhere a pane can read, and pastes
-/// that path instead.
+/// Copies a live screenshot thumbnail somewhere what runs in the terminal can
+/// read it, and says where.
 ///
 /// macOS gives read access to the thumbnail's temporary file only to the app
-/// that received the drop; a pane's processes are children of the Herdr
-/// daemon, not of this app, so they cannot open it, and the file is gone
-/// within seconds. This app can read it now, so it copies the bytes into the
-/// temp directory and the pane gets a path that stays readable.
-pub(super) fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBuf>> {
-    let [path] = paths else {
-        return None;
-    };
-    if !is_temporary_screenshot(path) {
-        return None;
-    }
+/// that received the drop, and the file is gone within seconds. This app can
+/// read it now, so it copies the bytes into the temp directory and the path
+/// that is typed stays readable.
+fn stage_temporary_screenshot(path: &Path) -> Option<PathBuf> {
     let bytes = std::fs::read(path).ok()?;
     if !is_image_bytes(&bytes) {
         return None;
@@ -52,7 +45,7 @@ pub(super) fn stage_temporary_screenshot(paths: &[PathBuf]) -> Option<Vec<PathBu
     let name = path.file_name()?.to_str()?;
     let staged = directory.join(format!("{stamp}-{name}"));
     std::fs::write(&staged, &bytes).ok()?;
-    Some(vec![staged])
+    Some(staged)
 }
 
 /// Files on the clipboard: their text is only the bare path, which an agent
@@ -109,9 +102,22 @@ impl TerminalView {
     }
 
     /// Files dropped on the terminal: their paths typed in, quoted, as a paste (the AIs read a dropped image that way).
-    pub fn paste_paths(&self, paths: &[PathBuf]) {
-        let staged = stage_temporary_screenshot(paths);
-        if let Some(text) = quote_paths(staged.as_deref().unwrap_or(paths)) {
+    pub fn paste_paths(&self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let [path] = paths else { return self.type_paths(paths) };
+        if !is_temporary_screenshot(path) {
+            return self.type_paths(paths);
+        }
+        let path = path.clone();
+        cx.spawn(async move |this, cx| {
+            let there = path.clone();
+            let staged = cx.background_spawn(async move { stage_temporary_screenshot(&there) }).await;
+            let _ = this.update(cx, |t, _| t.type_paths(&[staged.unwrap_or(path)]));
+        })
+        .detach();
+    }
+
+    fn type_paths(&self, paths: &[PathBuf]) {
+        if let Some(text) = quote_paths(paths) {
             self.paste_text(&text);
         }
     }
@@ -121,7 +127,7 @@ impl TerminalView {
     pub fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(paths) = copied_files(&item) {
-            self.paste_paths(&paths);
+            self.paste_paths(&paths, cx);
         } else if let Some(text) = item.text() {
             self.paste_text(&text);
         } else if item.entries().iter().any(|e| matches!(e, ClipboardEntry::Image(_))) && self.ai_front() {
