@@ -343,12 +343,14 @@ function hiddenByCore(p) {
 
 // ---------- sessions ----------
 const NODES = new Map();
-// A chat at work for another (helperOf) circles its giver like a moon: 'helper'. The giver stays on its own orbit all that
-// time, its turn over or not (it isn't your turn yet). A helper can have helpers of its own: it then circles its giver with
-// them round it. Otherwise a chat orbits while it works and parks while it waits or has finished.
+// A chat orbits while it works and parks while it waits or has finished. One that works for another (helperOf) is joined to
+// its giver as long as both are open, at work or not, and goes where the giver goes: round it like a moon on the giver's
+// orbit, still beside it at its parking spot. The giver stays on its orbit while a helper works, its own turn over or not
+// (it isn't your turn yet). A helper can have helpers of its own, which go round it in the same way.
 // The short way round from one angle to another.
 const turnTo = (from, to) => ((((to - from) % TAU) + TAU * 1.5) % TAU) - Math.PI;
-const homeKindOf = (n) => (n.atWork ? 'helper' : n.gives ? 'orbit' : n.status === 'idle' || n.status === 'waiting' ? 'park' : 'orbit');
+const parked = (n) => (n.joined ? parked(n.giver) : n.homeKind === 'park');
+const homeKindOf = (n) => (n.joined ? 'helper' : n.gives ? 'orbit' : n.status === 'idle' || n.status === 'waiting' ? 'park' : 'orbit');
 // The live session that gave `s` its work, or null. A loop (A helps B helps A) counts as none.
 function helperGiver(s) {
   const g = s.helperOf && s.helperOf !== s.id ? NODES.get(s.helperOf) : null;
@@ -414,13 +416,15 @@ class Session {
     this.scale = 0.04;
     this.homeScale = 1;
     this.giver = helperGiver(s);
-    this.atWork = false; // a helper on its job (link())
-    this.holdUntil = 0; // its job is done: it leaves its giver then, when the bridge has let go
+    this.joined = false; // a helper whose giver is open (link())
     this.moonAt = 0; // its place among its giver's helpers, as an angle
+    this.nth = 0; // and as a number
+    this.still = 0; // 1 while it is parked, itself or with its giver: its helpers stand beside it
+    this.fan = 0; // on which side of it they stand, as an angle
     this.moonOff = null;
     this.gives = false; // it gave work that goes on (or has just come back): it stays on its orbit, whoever's turn it is
     this.stayUntil = 0;
-    this.moons = 0; // how many helpers are on a job for it, and how far round it they are
+    this.moons = 0; // how many helpers are joined to it, and how far round it they are
     this.moonTheta = 0;
     this.moonAxis = null; // which way it lies from the core, on the screen
     this.depth = 0; // how many givers there are above it
@@ -486,9 +490,13 @@ class Session {
   get onJob() {
     return !!this.giver && (this.status === 'busy' || this.status === 'waiting' || !!this.s.helperStart || (this.gives && this.status !== 'ended'));
   }
+  // It has room for moons round it on its orbit.
+  get roomy() {
+    return this.gives || this.moons > 0;
+  }
   // The shell of particles round it while it has a bridge (bridge.js); 0 without one.
   get shell() {
-    return this.atWork || this.moons ? SHELL : 0;
+    return this.joined || this.moons ? SHELL : 0;
   }
 
   // Where it lives follows its status and the work it gave or was given (link()).
@@ -572,25 +580,29 @@ class Session {
     this.r += (this.rTarget - this.r) * damp(1.6, dt);
     this.phi += (this.phiTarget - this.phi) * damp(1.4, dt);
     this.far += (this.farTarget - this.far) * damp(1.4, dt);
-    this.tilt += ((this.gives ? MOON.GIVER_TILT : K.TILT) - this.tilt) * damp(1.4, dt);
-    this.rise += ((this.gives ? MOON.RISE : 0) - this.rise) * damp(1.4, dt);
+    this.tilt += ((this.roomy ? MOON.GIVER_TILT : K.TILT) - this.tilt) * damp(1.4, dt);
+    this.rise += ((this.roomy ? MOON.RISE : 0) - this.rise) * damp(1.4, dt);
     atomQuat(this.phi, this.tilt, this.quat);
     this.kick = Math.max(0, this.kick - dt * 1.6);
     const ended = this.status === 'ended';
     // Slower with a moon: what is seen going round is the moon.
-    this.pace += ((this.gives ? MOON.GIVER_PACE : 1) - this.pace) * damp(1.4, dt);
+    this.pace += ((this.roomy ? MOON.GIVER_PACE : 1) - this.pace) * damp(1.4, dt);
     const omega = 0.42 * Math.sqrt(K.ATOM_R / this.r) * (ended ? 0.3 : 1) * (1 + this.kick * 1.2) * this.pace;
     this.theta = (this.theta + omega * dt) % TAU;
     if (this.lead) this.theta += turnTo(this.theta, this.lead.theta + this.leadOff) * damp(0.8, dt);
     for (const k in PLAN0) this.circ[k] += (this.plan[k] - this.circ[k]) * damp(1.8, dt);
+    const still = parked(this) ? 1 : 0;
+    this.still += (still - this.still) * damp(2.6, dt);
+    if (Math.abs(still - this.still) < 0.002) this.still = still;
+    if (this.homeKind === 'park' && this.slot >= 0) this.fan = slotNDC(this.slot).x > 0.01 ? Math.PI : 0; // towards the middle
     if (this.moons) {
-      this.moonTheta = (this.moonTheta + (this.atWork ? MOON.SPEED2 : MOON.SPEED) * dt) % TAU;
+      this.moonTheta = (this.moonTheta + (this.joined ? MOON.SPEED2 : MOON.SPEED) * dt) % TAU;
       // A helper's own circle doesn't turn with where it is; its first moon comes out on the side away from its giver.
-      const o = this.atWork ? this.giver.pos : sunNode.pos;
+      const o = this.joined ? this.giver.pos : sunNode.pos;
       const to = Math.atan2(this.pos.dot(CAM.up) - o.dot(CAM.up), this.pos.dot(CAM.right) - o.dot(CAM.right));
-      this.moonAxis = this.moonAxis === null ? to : this.atWork ? this.moonAxis : this.moonAxis + turnTo(this.moonAxis, to) * damp(3, dt);
+      this.moonAxis = this.moonAxis === null ? to : this.joined ? this.moonAxis : this.moonAxis + turnTo(this.moonAxis, to) * damp(3, dt);
     }
-    if (this.atWork) {
+    if (this.joined) {
       const at = this.moonAt;
       this.moonOff = this.moonOff === null ? at : this.moonOff + (at - this.moonOff) * damp(2, dt);
     }
@@ -677,14 +689,14 @@ class Session {
   }
 
   placeLabel() {
-    const visible = this.root.visible && !this.dying && this.homeKind !== 'park' && !hiddenByCore(this.pos);
+    const visible = this.root.visible && !this.dying && !parked(this) && !hiddenByCore(this.pos);
     this.labelObj.visible = this.ftObj.visible = visible;
     if (!visible) return;
     // clear of the hexagon, and of the shell round it
     const r = K.HEX * this.scale, sh = this.shell * this.scale;
     // In a shell the title goes to the side away from the core, a moon's to the side away from its giver; and it steps
     // back while it would lie across another planet or the core's numbers.
-    const y = this.pos.dot(CAM.up), side = this.atWork ? y - this.giver.pos.dot(CAM.up) : y;
+    const y = this.pos.dot(CAM.up), side = this.joined ? y - this.giver.pos.dot(CAM.up) : y;
     this.labelUp = !!sh && side > (this.labelUp ? -12 : 12);
     this.labelObj.center.y = this.labelUp ? 1 : 0;
     this.labelObj.position.copy(this.pos).addScaledVector(CAM.up, this.labelUp ? sh * 1.08 : -Math.max(r * 1.28, sh * 1.06));
@@ -714,7 +726,7 @@ class Session {
   }
 
   // `into`: the one it worked for, when its work is over and it goes back there; else it blows up where it is.
-  die(now, into = this.atWork ? this.giver : null) {
+  die(now, into = this.joined ? this.giver : null) {
     this.dying = now;
     this.dieScale = this.scale;
     this.dieFrom = this.pos.clone();
@@ -821,17 +833,17 @@ class Drone {
 
 let booted = false;
 const sunNode = { pos: new THREE.Vector3(), scale: 1 };
-// A helper at work goes round its giver like a moon, its giver always in the middle of its circle, several times for every
+// A helper goes round its giver like a moon, its giver always in the middle of its circle, several times for every
 // turn the giver makes round the core. It passes between the giver and the core, never round the core as well: SIDE is how
 // far it is from the giver towards and away from the core where there is room (left and right of the core), TOP and LOW the
 // same above and below it, where the map is low, and WIDE along the giver's way. What is below is nearer and so larger:
 // RISE lifts the giver's orbit to make up for it. DEEP: above and below, the near half of the
 // circle passes in front and the far half behind. Several share the circle. More than four, or helpers with helpers of
 // their own, need more room: planMoons.
-const MOON = { SIDE: 128, TOP: 90, LOW: 70, WIDE: 155, RISE: 22, DEEP: 40, SPEED: 0.72, SPEED2: 1.1, SCALE: 0.86, SCALE2: 0.76, HOLD_MS: 2800, STAY_MS: 5000, GIVER_R: 222, GIVER_TILT: 0.6, GIVER_PACE: 0.4 };
+const MOON = { SIDE: 128, TOP: 90, LOW: 70, WIDE: 155, RISE: 22, DEEP: 40, SPEED: 0.72, SPEED2: 1.1, SCALE: 0.86, SCALE2: 0.76, STAY_MS: 5000, GIVER_R: 222, GIVER_TILT: 0.6, GIVER_PACE: 0.4 };
 function moonAt(g, a, out) {
   const s = g.scale, c = g.circ;
-  if (g.atWork) {
+  if (g.joined) {
     // a helper's own helpers: a plain circle round it, a little behind it
     a += g.moonAxis;
     return out.copy(g.pos).addScaledVector(CAM.right, Math.cos(a) * c.ring * s).addScaledVector(CAM.up, Math.sin(a) * c.ring * s).addScaledVector(CAM.fwd, 14 * s);
@@ -895,11 +907,25 @@ function famScale(g, p) {
   return lerp(1, s, c.nest);
 }
 function moonHome(n, out) {
-  n.homeScale = n.giver.circ.kid * n.giver.homeScale;
-  return moonAt(n.giver, n.giver.moonTheta + (n.moonOff || 0), out);
+  const g = n.giver, u = easeInOut(g.still);
+  moonAt(g, g.moonTheta + (n.moonOff || 0), out);
+  n.homeScale = g.circ.kid * g.scale;
+  if (u > 0) {
+    n.homeScale = lerp(n.homeScale, besideAt(g, n, _beside) * g.scale, u);
+    out.lerp(_beside, u);
+  }
+  return out;
 }
-// Who works for whom, and so where everyone lives. A helper that finished keeps going round until its answer is back and
-// the bridge lets go (bridge.js); then both go where their own state sends them.
+// Beside a parked giver: next to it towards the middle of the map, several of them in an arc (smaller when they are many).
+// Returns the helper's scale to its giver's.
+const _beside = new THREE.Vector3(), BESIDE = 138;
+function besideAt(g, n, out) {
+  const all = Math.max(1, g.moons), kid = all < 3 ? MOON.SCALE : clamp((BESIDE * Math.sin(1.2 / (all - 1)) - 3) / SHELL, 0.15, MOON.SCALE);
+  n.fan = g.fan + (n.nth - (all - 1) / 2) * 2 * Math.asin((SHELL * kid + 3) / BESIDE);
+  out.copy(g.pos).addScaledVector(CAM.right, Math.cos(n.fan) * BESIDE * g.scale).addScaledVector(CAM.up, Math.sin(n.fan) * BESIDE * g.scale);
+  return kid;
+}
+// Who works for whom, and so where everyone lives.
 let relinkAt = 0;
 let ORDER = []; // the sessions, each after its giver: a helper's place follows from its giver's
 function link(now) {
@@ -912,20 +938,9 @@ function link(now) {
   for (const n of ORDER) {
     if (n.dying) continue;
     linkMoons(n, moons.get(n) || [], now);
-    if (n.onJob) {
-      n.atWork = true;
-      n.holdUntil = 0;
-    } else if (n.atWork) {
-      if (!n.holdUntil) n.holdUntil = now + MOON.HOLD_MS;
-      if (!n.giver || n.status === 'ended' || now >= n.holdUntil) n.atWork = false;
-      else relinkAt = relinkAt ? Math.min(relinkAt, n.holdUntil) : n.holdUntil;
-    }
-    if (!n.atWork) {
-      n.holdUntil = 0;
+    n.joined = !!n.giver && n.status !== 'ended' && n.giver.status !== 'ended';
+    if (!n.joined) {
       n.moonOff = null;
-      // Its work is done: it goes back into the one it worked for, and no quiet planet of it stays at the edge. With the next
-      // work it comes out of it again (syncSessions).
-      if (n.giver && n.s.helperDone && n.mode !== 'drag') n.die(now, n.giver);
       continue;
     }
     if (!moons.has(n.giver)) moons.set(n.giver, []);
@@ -948,13 +963,14 @@ function linkMoons(n, kids, now) {
   // Each gets as much of the circle as it takes up.
   const all = kids.reduce((a, k) => a + k.eff, 0);
   let at = 0;
-  for (const k of kids) {
+  kids.forEach((k, i) => {
+    k.nth = i;
     k.moonAt = ((at + (k.eff - kids[0].eff) / 2) / all) * TAU;
     at += k.eff;
-  }
+  });
   // From the moment it hands the work over, before the helper is even on the map, until a moment after the answer is back
   // (its own next turn takes a few seconds to begin): it doesn't park in between.
-  if (n.moons || n.s.helping) {
+  if (n.s.helping || kids.some((k) => k.onJob)) {
     n.gives = true;
     n.stayUntil = 0;
   } else if (n.gives) {
@@ -969,12 +985,9 @@ function syncSessions(st, now) {
   const first = !booted;
   const seen = new Set();
   const list = [...st.sessions].sort((a, b) => R.colorIndex(a.id) - R.colorIndex(b.id));
-  const ids = new Set(list.map((s) => s.id));
   let delay = 0;
   for (const s of list) {
     let n = NODES.get(s.id);
-    // A helper that is done and back in its giver isn't on the map (link()).
-    if (!n && s.helperDone && ids.has(s.helperOf)) continue;
     if (!n) {
       n = new Session(s, now, booted ? 0 : delay);
       delay += 160;
@@ -995,8 +1008,8 @@ function syncSessions(st, now) {
 function assignOrbits() {
   // Those with a moon share one orbit, wider and rounder than the others': there is room for a moon all the way round
   // between it and the core, and the moon stays in the picture.
-  const orb = [...NODES.values()].filter((n) => !n.dying && n.homeKind === 'orbit').sort((a, b) => b.gives - a.gives || (a.status === 'ended') - (b.status === 'ended') || a.ci - b.ci);
-  const givers = orb.filter((o) => o.gives), far = Math.max(0, ...givers.map((o) => o.plan.far));
+  const orb = [...NODES.values()].filter((n) => !n.dying && n.homeKind === 'orbit').sort((a, b) => b.roomy - a.roomy || (a.status === 'ended') - (b.status === 'ended') || a.ci - b.ci);
+  const givers = orb.filter((o) => o.roomy), far = Math.max(0, ...givers.map((o) => o.plan.far));
   const n = orb.length;
   orb.forEach((o, i) => {
     const k = givers.indexOf(o);
@@ -1822,11 +1835,11 @@ function clearStations() {
 // The circle a helper goes on round its giver, as faint as the orbits round the core are.
 function drawMoonPaths() {
   for (const g of NODES.values()) {
-    if (!g.moons || g.dying || !g.root.visible || g.moonAxis === null) continue;
-    for (const n of NODES.values()) if (n.giver === g && n.atWork && n.mode === 'locked') g.pathHue = n.hue;
+    if (!g.moons || g.dying || !g.root.visible || g.moonAxis === null || g.still > 0.95) continue;
+    for (const n of NODES.values()) if (n.giver === g && n.joined && n.mode === 'locked') g.pathHue = n.hue;
     if (!g.pathHue) continue;
     for (let i = 0; i <= 64; i++) moonAt(g, (i / 64) * TAU, _round[i]);
-    lines.path(_round, g.pathHue, 0.4);
+    lines.path(_round, g.pathHue, 0.4 * (1 - g.still));
   }
 }
 // Busy sessions: three dots run around the dashed ring. Parked ones keep sending out rings.
@@ -2123,7 +2136,7 @@ function drawMinimap() {
   x.arc(cx, cy, 3.2, 0, TAU);
   x.fill();
   for (const n of NODES.values()) {
-    if (n.dying || n.homeKind === 'park' || !n.root.visible) continue;
+    if (n.dying || parked(n) || !n.root.visible) continue;
     x.fillStyle = STATUS[n.look]?.color || '#f88008';
     x.beginPath();
     x.arc(cx + n.pos.x * S, cy + n.pos.z * S, n.mode === 'drag' ? 3.4 : 2.4, 0, TAU);
@@ -2139,12 +2152,12 @@ function drawMinimap() {
   });
   x.closePath();
   x.stroke();
-  const parked = [...NODES.values()].filter((n) => !n.dying && n.homeKind === 'park');
+  const still = [...NODES.values()].filter((n) => !n.dying && parked(n));
   const cars = SHIPS.size - lane.length - [...SHIPS.values()].filter((s) => s.dying).length;
-  if (parked.length + cars) {
+  if (still.length + cars) {
     x.font = `8px ${R.FONT}`;
-    x.fillStyle = parked.some((n) => n.status === 'waiting') ? '#ff2e63' : '#00e5ff';
-    x.fillText(window.t('orbit.parked', { n: parked.length + cars }), 4, h - 4);
+    x.fillStyle = still.some((n) => n.status === 'waiting') ? '#ff2e63' : '#00e5ff';
+    x.fillText(window.t('orbit.parked', { n: still.length + cars }), 4, h - 4);
   }
 }
 function minimapGo(e) {

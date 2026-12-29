@@ -3216,21 +3216,12 @@ final class RadarEngine {
                 helperLinks.helping.insert(g)
             }
         }
-        // Its work is over: it leaves the map, back into the one it worked for. Not while one it opened itself still works for it.
-        var done = Set(briefs.filter { b in helperLinks.giver[b.id] != nil && b.status == "idle" && !b.guessed && !b.fresh && b.agentsRunning == 0
-            && !helperLinks.starting.contains(b.id) && !helperLinks.helping.contains(b.id) }.map(\.id))
-        for _ in 0..<8 {
-            let still = done.filter { id in !helperLinks.giver.contains { $0.value == id && !done.contains($0.key) } }
-            if still.count == done.count { break }
-            done = still
-        }
         for i in briefs.indices { briefs[i].helperOf = helperLinks.giver[briefs[i].id] }
         for i in list.indices {
             let id = list[i]["id"] as? String ?? ""
             list[i]["helperOf"] = orNull(helperLinks.giver[id])
             list[i]["helperStart"] = helperLinks.starting.contains(id)
             list[i]["helping"] = helperLinks.helping.contains(id)
-            list[i]["helperDone"] = done.contains(id)
         }
         list.sort {
             let a = Self.statusOrder[$0["status"] as? String ?? "ended"] ?? 3, b = Self.statusOrder[$1["status"] as? String ?? "ended"] ?? 3

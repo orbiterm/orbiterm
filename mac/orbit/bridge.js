@@ -5,6 +5,7 @@ import { clamp, damp, easeInOut, rng } from './util.js';
 // "Entangled": round each planet a hollow shell of fine particles in its own colour, dark inside, bright only along its
 // limb and its folds; inside it, round the planet's icon, a small ball of the other one's colour; and between the two a
 // thin waist where each colour's sheet leaves its own shell and opens onto its ball in the other one.
+// It is there as long as both chats are, brighter and flowing while the helper works, quiet while it doesn't.
 // It is dim on purpose. The particles are laid over each other (not added up), so however many pile up a spot never gets
 // brighter than their own colour, which stays under the map's bloom; and they are drawn under the icons. Added up, they
 // flared and washed the planets' names out.
@@ -17,7 +18,7 @@ const T = { sphA: 0, sphB: 1, coreA: 2, coreB: 3, fwd: 4, back: 5 };
 export const SHELL = 58;
 const BALL = 0.72;
 const GLOW = 0.34; // the particles' own luminance (linear); the bloom starts at 0.6
-const BIRTH_MS = 3000, PULSE_MS = 1300, END_MS = 2500, LEAVE_MS = 1800;
+const BIRTH_MS = 3000, PULSE_MS = 1300, LEAVE_MS = 1800;
 const WAIT_COLOR = '#ff2e63'; // the map's own "needs you"
 
 const VERT = /* glsl */ `
@@ -246,8 +247,11 @@ class Bridge {
     this.phase = 0;
     this.speed = set.reduced ? 0 : 0.15;
     this.wait = this.status === 'waiting' ? 1 : 0;
-    this.stage = 'work'; // work → (pulse →) end, or leave
+    this.stage = 'live'; // live → close or leave → gone
     this.stageAt = now;
+    this.on = helper.onJob; // the helper works
+    this.rest = this.on ? 0 : 1; // eased: 1 while it doesn't
+    this.answerAt = 0; // its answer runs back into the giver from then on
     this.dissolve = 0;
     this.swell = 0;
     this.pulse = -1;
@@ -292,32 +296,33 @@ class Bridge {
     m.uniforms.uHot.value = light ? 0.1 : 0.55;
     m.blendSrc = THREE.OneFactor;
     m.blendDst = THREE.OneMinusSrcAlphaFactor;
-    m.uniforms.uGain.value = light ? 1.6 : 1;
+    this.gain = light ? 1.6 : 1;
   }
 
-  // The helper finished its turn: the answer runs back into the giver, then the bridge dissolves.
-  finish(now) {
-    if (this.stage !== 'work') return;
-    this.stage = 'pulse';
-    this.stageAt = now;
-    this.pokeFor(PULSE_MS + END_MS + 200);
+  // The helper went to work, or finished its turn: then its answer runs back into the giver.
+  work(on, now) {
+    if (this.on && !on && !this.set.reduced) {
+      this.answerAt = now;
+      this.pokeFor(PULSE_MS + 1000);
+    }
+    this.on = on;
   }
   // The helper chat closed: it goes back into the giver (the helper's own flight does the moving).
   close(now) {
-    if (this.stage === 'leave' || this.stage === 'end') return;
+    if (this.over) return;
     this.stage = 'close';
     this.stageAt = now;
     this.pokeFor(2800);
   }
-  // The giver went first, or the helper ended without a result: the bridge just loosens.
+  // The giver went first, or the helper's AI quit: the bridge just loosens.
   release(now) {
-    if (this.stage === 'leave' || this.stage === 'end') return;
+    if (this.over) return;
     this.stage = 'leave';
     this.stageAt = now;
     this.pokeFor(LEAVE_MS + 200);
   }
   get over() {
-    return this.stage === 'pulse' || this.stage === 'close' || this.stage === 'end' || this.stage === 'leave';
+    return this.stage !== 'live';
   }
 
   update(now, cam) {
@@ -346,10 +351,12 @@ class Bridge {
     u.uAppear.value = reduced ? clamp(age / 400, 0, 1) : clamp(age / 500, 0, 1);
     u.uBirth.value = this.birthMs ? clamp(age / this.birthMs, 0, 1) : 1;
 
-    // Calm: working flows at a gentle pace; waiting slows and thins it; ending slows it.
-    const waiting = this.status === 'waiting' && this.stage === 'work';
+    // Calm: working flows at a gentle pace; waiting slows and thins it; at rest it barely moves, and is dimmer.
+    const waiting = this.status === 'waiting' && this.stage === 'live';
     this.wait += ((waiting ? 1 : 0) - this.wait) * damp(3, dt);
-    const target = reduced ? 0 : this.stage === 'work' ? 0.15 - 0.105 * this.wait : this.stage === 'pulse' ? 0.2 : 0.07;
+    this.rest += ((this.on ? 0 : 1) - this.rest) * damp(1.6, dt);
+    const since = this.answerAt ? now - this.answerAt : Infinity;
+    const target = reduced ? 0 : since < PULSE_MS ? 0.2 : (0.15 - 0.105 * this.wait) * (1 - 0.75 * this.rest);
     this.speed += (target - this.speed) * damp(2.2, dt);
     this.phase += this.speed * dt;
     u.uPhase.value = this.phase;
@@ -357,20 +364,18 @@ class Bridge {
     u.uWait.value = this.wait;
 
     let dissolve = 0, pulse = -1, swell = 0;
-    if (this.stage === 'pulse') {
-      if (!reduced) {
-        pulse = easeInOut(clamp(st / PULSE_MS, 0, 1));
-        swell = Math.sin(Math.PI * clamp((st - PULSE_MS * 0.85) / 800, 0, 1));
-      }
-      dissolve = clamp((st - (reduced ? 0 : PULSE_MS * 1.1)) / (reduced ? 700 : END_MS), 0, 1);
-      if (st > PULSE_MS * 1.1 + END_MS) this.stage = 'gone';
-    } else if (this.stage === 'close') {
+    if (since < PULSE_MS + 1000) {
+      if (since < PULSE_MS) pulse = easeInOut(since / PULSE_MS);
+      swell = Math.sin(Math.PI * clamp((since - PULSE_MS * 0.85) / 800, 0, 1));
+    }
+    if (this.stage === 'close') {
       dissolve = clamp((st - 900) / 1100, 0, 1);
       if (dissolve >= 1) this.stage = 'gone';
     } else if (this.stage === 'leave') {
       dissolve = clamp(st / (reduced ? 700 : LEAVE_MS), 0, 1);
       if (dissolve >= 1) this.stage = 'gone';
     }
+    u.uGain.value = this.gain * (1 - 0.35 * this.rest);
     u.uPulse.value = pulse;
     u.uSwell.value = swell;
     u.uDissolve.value = dissolve;
@@ -409,26 +414,20 @@ export function makeBridges(scene, poke) {
   }
 
   return {
-    // After every state from the app: which helpers need a bridge, and what stage each is at. `instant`: the map is
-    // just starting, so what is working already is shown at once, without its birth.
+    // After every state from the app: which helpers have a bridge, and whether they work. `instant`: the map is just
+    // starting, so what is joined already is shown at once, without its birth.
     sync(nodes, now, instant) {
       for (const n of nodes.values()) {
         const g = n.giver, b = live.get(n);
-        const working = g && !g.dying && !n.dying && n.onJob;
+        const joined = g && !g.dying && !n.dying && n.joined;
         if (!b) {
-          if (working) live.set(n, make(g, n, now, instant));
+          if (joined) live.set(n, make(g, n, now, instant));
           continue;
         }
         b.status = n.status;
         if (n.dying) b.close(now);
-        else if (!g || g.dying) b.release(now);
-        else if (n.status === 'idle' && !n.onJob) b.finish(now);
-        else if (n.status === 'ended') b.release(now);
-        else if (b.over) {
-          // A new job: the old one ends as it is, a new bridge forms.
-          retire(n, b);
-          if (working) live.set(n, make(g, n, now, false));
-        }
+        else if (!joined) b.release(now);
+        else b.work(n.onJob, now);
         if (b.over && live.get(n) === b) retire(n, b);
       }
       for (const [n, b] of [...live]) if (!nodes.has(n.sid)) {
