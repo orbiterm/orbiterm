@@ -114,7 +114,8 @@ final class RadarEngine {
 
     /// The first index is what the dashboard waits for, so it runs as user-initiated work and keeps App Nap
     /// off until it is done (napping, a background app's utility-priority reads crawled for minutes).
-    /// Everything after it runs at utility priority, which macOS keeps on the efficiency cores.
+    /// Everything after it runs at utility priority, which macOS keeps on the efficiency cores. `enforceQoS`: without it a
+    /// queue's own priority wins over the block's, and on a busy Mac the first index took minutes.
     func start() {
         Limits.installScript()
         queue.async {
@@ -125,7 +126,7 @@ final class RadarEngine {
         CodexHooks.install()
         CursorHooks.install()
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated], reason: "Indexing Claude Code transcripts")
-        queue.async(qos: .userInitiated) {
+        queue.async(qos: .userInitiated, flags: .enforceQoS) {
             self.boot()
             ProcessInfo.processInfo.endActivity(activity)
         }
@@ -171,8 +172,11 @@ final class RadarEngine {
         var files = Set(collectFiles(since: day0))
         for S in sessions.values where S.live { files.insert(transcriptFor(S.cwd, S.id)) }
         // Oldest transcript first, so copied history is credited to the session that made it, not its fork.
-        let born: (String) -> Date = { ((try? FileManager.default.attributesOfItem(atPath: $0))?[.creationDate] as? Date) ?? .distantFuture }
-        for fp in files.sorted(by: { born($0) < born($1) }) where FileManager.default.fileExists(atPath: fp) { pump(fp) }
+        let born = files.compactMap { fp -> (path: String, at: Double)? in
+            var st = stat()
+            return stat(fp, &st) == 0 ? (fp, Double(st.st_birthtimespec.tv_sec) + Double(st.st_birthtimespec.tv_nsec) / 1e9) : nil
+        }
+        for f in born.sorted(by: { $0.at < $1.at }) { pump(f.path) }
         settleRings()
         booted = true
         pollProcesses()
@@ -946,13 +950,14 @@ final class RadarEngine {
             G.errors += 1
         }
         if let i = G.ticker.lastIndex(where: { $0["id"] as? String == id }) { G.ticker[i]["st"] = ok ? "ok" : "err" }
-        if let i = G.research.lastIndex(where: { $0["id"] as? String == id }) {
+        // Only in the list its call went into: at the start these hold the whole day (settleRings), thousands on a busy one.
+        if p == nil || p?.c == "web", let i = G.research.lastIndex(where: { $0["id"] as? String == id }) {
             G.research[i]["ok"] = ok
             G.research[i]["d"] = orNull(d)
             G.research[i]["m"] = meta
             G.research[i]["hosts"] = hosts
         }
-        if let i = G.shells.lastIndex(where: { $0["id"] as? String == id }) {
+        if p == nil || p?.n == "Bash", let i = G.shells.lastIndex(where: { $0["id"] as? String == id }) {
             G.shells[i]["ok"] = ok
             G.shells[i]["d"] = orNull(d)
         }
