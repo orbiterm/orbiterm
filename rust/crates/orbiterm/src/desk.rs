@@ -239,11 +239,16 @@ pub fn reopen(restored: Vec<Restored>, layout: Value, cx: &mut App) {
 fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
     let mut options = window_options(bounds);
     options.window_min_size = Some(size(px(360.0), px(220.0)));
-    options.window_background = WindowBackgroundAppearance::Transparent;
+    // See-through on the Mac only, as today's apps are.
+    if cfg!(target_os = "macos") {
+        options.window_background = WindowBackgroundAppearance::Transparent;
+    }
     // What is torn off a pinned window is pinned too.
     let pinned = cx.active_window().and_then(|a| Desk::global(cx).read(cx).in_window(a)).is_some_and(|w| crate::pin::is(w.entity_id(), cx));
     let opened = cx.open_window(options, |window, cx| {
-        cx.default_global::<SeeThrough>().0.insert(window.window_handle().window_id());
+        if cfg!(target_os = "macos") {
+            cx.default_global::<SeeThrough>().0.insert(window.window_handle().window_id());
+        }
         let workspace = cx.new(Workspace::new);
         if pinned {
             crate::pin::set(workspace.entity_id(), true, window, cx);
@@ -356,7 +361,7 @@ impl Render for TabsWindow {
             .flex()
             .flex_col()
             // Plainly, no frost: 90% keeps the text easy to read (ChatWindow.swift windowOpacity).
-            .bg(ca("code-bg", 0.9))
+            .bg(ca("code-bg", if cfg!(target_os = "macos") { 0.9 } else { 1.0 }))
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())

@@ -375,7 +375,8 @@ fn pager(page: i64, total: i64, size: usize, scope: &'static str, go: impl Fn(i6
         };
         last = x;
     }
-    Some(row.child(cell(">".into(), page + 1, page >= n, t("comments.page.next"), format!("{scope}-next"), &go)))
+    let row = row.child(cell(">".into(), page + 1, page >= n, t("comments.page.next"), format!("{scope}-next"), &go));
+    Some(div().child(row.id(SharedString::from(format!("{scope}-pager"))).aria_label(t("comments.page.nav"))))
 }
 
 // ---------- one comment ----------
@@ -873,7 +874,7 @@ impl Comments {
         self.emoji = if self.emoji.is_some() {
             None
         } else {
-            let picker = cx.new(|cx| Picker::new(window, cx));
+            let picker = cx.new(|cx| Picker::for_comments(window, cx));
             let subs = [
                 cx.subscribe_in(&picker, window, |me, _, e: &Picked, window, cx| me.draft.update(cx, |d, cx| d.insert(&e.0, window, cx))),
                 cx.subscribe_in(&picker, window, |me, _, _: &Closed, window, cx| me.close_emoji(window, cx)),

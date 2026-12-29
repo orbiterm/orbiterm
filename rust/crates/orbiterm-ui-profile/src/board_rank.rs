@@ -478,7 +478,7 @@ impl Leaderboard {
     }
 
     /// Which AI the tokens board ranks: all, one, and a model or effort once one is picked.
-    fn tokens_picker(&mut self, cx: &mut Context<Self>) -> Div {
+    fn tokens_picker(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
         let tools = self.board.pointer("/community/tools").cloned().unwrap_or_default();
         let all: f64 = AI_ORDER.iter().map(|k| cm::n(&tools, k)).sum();
         let chips = std::iter::once("").chain(AI_ORDER).map(|id| {
@@ -517,6 +517,9 @@ impl Leaderboard {
         });
         let effort = !self.pick[0].is_empty() && self.picked() && self.efforts;
         div()
+            .id("lb-ais")
+            .role(Role::Group)
+            .aria_label(t("leaderboard.whichAi"))
             .flex()
             .flex_wrap()
             .items_center()

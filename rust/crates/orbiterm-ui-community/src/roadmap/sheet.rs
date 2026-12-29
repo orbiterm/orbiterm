@@ -5,12 +5,13 @@ use super::art::*;
 use super::model::*;
 use super::view::{ago, count, day, full, rich, size};
 use super::{MAX, Roadmap, Ups};
-use crate::common::{arrive, drawing, hex, read_font, upper};
+use crate::common::{arrive, read_font, upper};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::Textarea;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::{c, ca, icon};
+use std::time::Duration;
 
 fn takes(n: i64) -> String {
     if (1..=3).contains(&n) { t(&format!("build.takes.{n}")) } else { String::new() }
@@ -496,7 +497,7 @@ impl Roadmap {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_status(k, cx)))
         };
         // ← → go through the three once one of them was clicked, as radio buttons do.
-        let segs = div().id("ups-status").track_focus(&self.segs).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.segs, cx))).on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+        let segs = div().id("ups-status").aria_label(t("build.ups.how")).track_focus(&self.segs).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.segs, cx))).on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
             let step = match ev.keystroke.key.as_str() {
                 "left" | "up" => 2,
                 "right" | "down" => 1,
@@ -534,6 +535,8 @@ impl Roadmap {
                     .text_size(p(13.0))
                     // What is being posted stays as it is.
                     .relative()
+                    .id("ups-compose")
+                    .aria_label(t("build.ups.aria"))
                     .child(Textarea::new(&self.composer))
                     .when(self.posting, |d| d.opacity(0.6).child(div().absolute().inset_0().occlude())),
             )
@@ -576,18 +579,25 @@ impl Roadmap {
             .text_center()
             .relative()
             .overflow_hidden()
-            // The glow the web page's flames leave at the foot of the card.
-            .child(
-                drawing(format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="416" height="200" viewBox="0 0 416 200"><defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(208 215) scale(260 170)"><stop offset="0" stop-color="{k}" stop-opacity=".5"/><stop offset=".6" stop-color="{k}" stop-opacity=".12"/><stop offset="1" stop-color="{k}" stop-opacity="0"/></radialGradient></defs><rect width="416" height="200" fill="url(#g)"/></svg>"##, k = hex(c("accent"))))
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .w_full()
-                    .h(p(200.0))
-                    .object_fit(ObjectFit::Fill)
-                    .rounded(p(17.0)),
-            )
+            // The flames at the card's foot (fire.js `burn`, 80 px tall, 2 s): they catch in 0.6 s and die down over the last 1.4 s.
+            // Nothing burns where less motion is asked for.
+            .when(!cx.reduce_motion(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(relative(0.55))
+                        .child(crate::flame::tongues(1, 80.0 / 12.5, 3, 1.0))
+                        .with_animation(("reward-fire", it.id as usize), Animation::new(Duration::from_millis(2000)), |d, k| {
+                            let ms = k * 2000.0;
+                            // Burnt out: not drawn at all, or the window would go on moving what nobody sees.
+                            let d = if k >= 1.0 { d.invisible() } else { d };
+                            d.opacity((ms / 600.0).min(1.0) * ((2000.0 - ms) / 1400.0).clamp(0.0, 1.0))
+                        }),
+                )
+            })
             .aria_label(t(if pr { "build.reward.aria" } else { "build.reward.shippedAria" }))
             .child(div().text_color(c("accent")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).font_weight(FontWeight::BOLD).child(upper(&tp(if pr { "build.reward.label" } else { "build.reward.shippedLabel" }, &[("id", &it.id.to_string())]))))
             .child(div().mt(p(5.0)).text_color(c("hi")).text_size(p(20.0)).font_weight(FontWeight::BOLD).child(it.title.clone()))

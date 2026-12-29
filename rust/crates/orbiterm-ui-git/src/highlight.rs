@@ -18,6 +18,8 @@ pub enum Kind {
     Type,
     Tag,
     Comment,
+    /// An escape inside a regular expression (`\.`): bold, in the tags' colour.
+    Escape,
     /// A line a patch takes away.
     Gone,
 }
@@ -31,9 +33,10 @@ pub fn style(kind: Kind) -> HighlightStyle {
         Kind::Type => "a3",
         Kind::Tag => "a2",
         Kind::Comment => "a8",
+        Kind::Escape => "a2",
         Kind::Gone => "a9",
     };
-    HighlightStyle { color: Some(c(token)), ..Default::default() }
+    HighlightStyle { color: Some(c(token)), font_weight: (kind == Kind::Escape).then_some(FontWeight::BOLD), ..Default::default() }
 }
 
 /// A comment that starts with a tag of the user's Better Comments has its colour (git-editor.js `BETTER`).
@@ -637,6 +640,57 @@ impl<'a> Lexer<'a> {
         name > 0 && value[name..].trim_start().starts_with("=>")
     }
 
+    /// A regular expression literal from its first `/` to `end` (after its last), coloured as VS Code's grammar names its parts
+    /// in the theme: anchors, `|`, quantifiers and back references like keywords, classes and `.` like constants, escapes bold in
+    /// the tags' colour, the rest as the string.
+    fn regex(&mut self, end: usize) {
+        let b = self.line.as_bytes();
+        let close = end - 1;
+        self.to(self.at + 1, Some(Kind::String));
+        let mut set = false;
+        while self.at < close {
+            let at = self.at;
+            let ch = b[at];
+            let one = self.next().len_utf8();
+            let (len, kind) = match ch {
+                b'\\' => {
+                    let more = self.line[at + 1..close].chars().next().map_or(0, char::len_utf8);
+                    let kind = match b.get(at + 1) {
+                        Some(b'd' | b'D' | b's' | b'S' | b'w' | b'W') => Kind::Constant,
+                        Some(b'b' | b'B' | b'1'..=b'9') if !set => Kind::Keyword,
+                        _ => Kind::Escape,
+                    };
+                    (1 + more, kind)
+                }
+                b'[' if !set => {
+                    set = true;
+                    (1, Kind::Constant)
+                }
+                b']' if set => {
+                    set = false;
+                    (1, Kind::Constant)
+                }
+                b'^' if set && b[at - 1] == b'[' => (1, Kind::Keyword),
+                _ if set => (one, Kind::Constant),
+                b'.' => (1, Kind::Constant),
+                b'^' | b'$' | b'|' | b'*' | b'+' | b'?' => (1, Kind::Keyword),
+                b'{' => match self.line[at + 1..close].find('}') {
+                    Some(e) if e > 0 && self.line[at + 1..at + 1 + e].bytes().all(|c| c.is_ascii_digit() || c == b',') => (e + 2, Kind::Keyword),
+                    _ => (1, Kind::String),
+                },
+                // (?: (?= (?! (?<= (?<! (?<name>: the group's opening, in the string's colour.
+                b'(' if b.get(at + 1) == Some(&b'?') => {
+                    let rest = &self.line[at + 2..close];
+                    let n = if rest.starts_with(['<']) && !rest.starts_with("<=") && !rest.starts_with("<!") { rest.find('>').map_or(1, |e| e + 1) } else if rest.starts_with("<=") || rest.starts_with("<!") { 2 } else { rest.chars().next().map_or(0, char::len_utf8) };
+                    (2 + n, Kind::String)
+                }
+                _ => (one, Kind::String),
+            };
+            self.to((at + len).min(close), Some(kind));
+        }
+        self.to(end, Some(Kind::String));
+    }
+
     fn sign(&mut self, ch: char) {
         let (lang, id) = (self.lang, self.lang.id);
         let js = matches!(id, "javascript" | "typescript");
@@ -673,7 +727,7 @@ impl<'a> Lexer<'a> {
                     i += 1;
                 }
                 if i < b.len() {
-                    self.to(i + 1, Some(Kind::String));
+                    self.regex(i + 1);
                     let flags = self.rest().bytes().take_while(u8::is_ascii_lowercase).count();
                     return self.to(self.at + flags, Some(Kind::Keyword));
                 }

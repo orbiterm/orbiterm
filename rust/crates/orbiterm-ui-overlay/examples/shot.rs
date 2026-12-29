@@ -96,12 +96,12 @@ impl CleanupHost for Engine {
     fn brief(&self, sid: &str) -> Option<ChatBrief> {
         self.chats.iter().map(|c| c.brief.clone()).find(|b| b.id == sid)
     }
-    fn end_chat(&self, sid: &str) -> bool {
+    fn end_chat(&self, sid: &str) -> orbiterm_engine::cleanup::EndChat {
         let root = self.chats.iter().zip(&self.roots).find(|(c, _)| c.brief.id == sid).map(|(_, r)| r.clone());
         eprintln!("end chat: {sid}");
-        root.is_some_and(|r| {
+        root.map_or(orbiterm_engine::cleanup::EndChat::NoWindow, |r| {
             proc::end_tree(r.pid, r.started, Duration::from_secs(1));
-            true
+            orbiterm_engine::cleanup::EndChat::Ended
         })
     }
     fn memory(&self) -> MemState {

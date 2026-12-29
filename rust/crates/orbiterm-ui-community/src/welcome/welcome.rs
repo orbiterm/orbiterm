@@ -40,6 +40,15 @@ enum Tone {
     Wait,
 }
 
+/// How far the name's field is off its place a fraction `k` into its shake: -5, 5, -5, 5 px at every fifth, each leg eased.
+fn shake_at(k: f32) -> f32 {
+    const LEGS: [f32; 6] = [0.0, -5.0, 5.0, -5.0, 5.0, 0.0];
+    let at = (k.clamp(0.0, 1.0) * 5.0).min(4.999);
+    let (leg, part) = (at as usize, at.fract());
+    let part = part * part * (3.0 - 2.0 * part);
+    LEGS[leg] + (LEGS[leg + 1] - LEGS[leg]) * part
+}
+
 /// The welcome is over: there is a name.
 pub struct Done;
 
@@ -59,6 +68,8 @@ pub struct Welcome {
     finished: bool,
     done: bool,
     flash: bool,
+    /// How many times the name's field was shaken (cloud.css `hk-shake`).
+    shakes: usize,
     name: Option<Entity<InputState>>,
     email_in: Option<Entity<InputState>>,
     code_in: Option<Entity<InputState>>,
@@ -99,6 +110,7 @@ impl Welcome {
             finished: false,
             done: false,
             flash: false,
+            shakes: 0,
             name: None,
             email_in: None,
             code_in: None,
@@ -134,6 +146,8 @@ impl Welcome {
     fn go(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
         self.poll = None;
         self.step = step;
+        self.shakes = 0;
+        self.flash = false;
         self.say = None;
         self.busy = false;
         self.blocked = false;
@@ -206,18 +220,27 @@ impl Welcome {
         self.blocked = false;
         if clean != v {
             input.update(cx, |s, cx| s.set_value(clean, window, cx));
-            // The hint under the field flashes.
-            self.flash = true;
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_millis(900)).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.flash = false;
-                    cx.notify();
-                });
-            })
-            .detach();
+            self.nudge(cx);
         }
         self.say = None;
+        cx.notify();
+    }
+
+    /// The field shakes and the hint under it flashes for 0.9 s (cloud.js `nudge`).
+    fn nudge(&mut self, cx: &mut Context<Self>) {
+        self.shakes += 1;
+        self.flash = true;
+        let shakes = self.shakes;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(900)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.shakes == shakes {
+                    this.flash = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -231,9 +254,7 @@ impl Welcome {
 
     fn submit_name(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.name_ready(cx) {
-            self.flash = true;
-            cx.notify();
-            return;
+            return self.nudge(cx);
         }
         let name = self.name_value(cx);
         let Some(online) = Online::global(cx) else { return self.set_say(Tone::Bad, err("offline"), cx) };
@@ -254,8 +275,8 @@ impl Welcome {
                     }
                     Outcome::Failed(code) => {
                         this.blocked = code != "offline";
-                        this.flash = true;
                         this.set_say(Tone::Bad, err(&code), cx);
+                        this.nudge(cx);
                     }
                 }
                 cx.notify();
@@ -485,15 +506,26 @@ impl Welcome {
 
     // ---------- drawing ----------
 
-    fn say_line(&self) -> Div {
+    fn say_line(&self, cx: &App) -> Div {
         let (tone, text) = self.say.clone().unwrap_or((Tone::Plain, String::new()));
-        let (color, mark, tail) = match tone {
-            Tone::Plain => (c("dim"), "", ""),
-            Tone::Ok => (c("green"), "✓ ", ""),
-            Tone::Bad => (c("red"), "✕ ", ""),
-            Tone::Wait => (c("dim"), "", "..."),
+        let (color, mark) = match tone {
+            Tone::Plain => (c("dim"), ""),
+            Tone::Ok => (c("green"), "✓ "),
+            Tone::Bad => (c("red"), "✕ "),
+            Tone::Wait => (c("dim"), ""),
         };
-        div().min_h(em(1.4)).text_color(color).child(if text.is_empty() { String::new() } else { format!("{mark}{text}{tail}") })
+        // The three dots after a wait come one by one, 0 to 3 of them, four steps in 1.2 s (cloud.css `hk-dots`).
+        let dots = (tone == Tone::Wait && !text.is_empty()).then(|| {
+            let calm = cx.reduce_motion();
+            div().flex().children((0..3usize).map(move |i| {
+                let dot = div().child(".");
+                if calm {
+                    return dot.into_any_element();
+                }
+                dot.with_animation(("hk-dot", i), Animation::new(Duration::from_millis(1200)).repeat().with_max_fps(10.0), move |d, k| d.opacity(if ((k * 4.0) as usize) > i { 1.0 } else { 0.0 })).into_any_element()
+            }))
+        });
+        div().min_h(em(1.4)).flex().text_color(color).child(div().min_w_0().child(if text.is_empty() { String::new() } else { format!("{mark}{text}") })).children(dots)
     }
 
     fn hint(&self, text: impl Into<SharedString>, flash: bool) -> Div {
@@ -583,7 +615,7 @@ impl Welcome {
                         .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c("dim"), 250.0))
                         .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c("accent-soft"), 950.0))
                         .child(div().flex().flex_col().gap(px(8.0)).mt(px(14.0)).mb(px(6.0)).child(a).child(e).child(n))
-                        .child(self.say_line())
+                        .child(self.say_line(cx))
                         .child(self.hint(t("cloud.welcome.haveAccount"), false))
                         .child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(terms)),
                     pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.welcome.footPick"))),
@@ -608,10 +640,16 @@ impl Welcome {
                     body = body.child(heading(t("cloud.welcome.nameHead")));
                 }
                 if let Some(i) = &input {
-                    body = body.child(self.field("$", i, count, window, cx));
+                    let field = self.field("$", i, count, window, cx);
+                    // It shakes once for every refusal (hk-shake: 5 px each way, 0.32 s).
+                    body = body.child(if self.shakes > 0 && !cx.reduce_motion() {
+                        field.relative().with_animation(("hk-shake", self.shakes), Animation::new(Duration::from_millis(320)), |d, k| d.left(px(shake_at(k)))).into_any_element()
+                    } else {
+                        field.into_any_element()
+                    });
                 }
                 body = body
-                    .child(self.say_line())
+                    .child(self.say_line(cx))
                     .child(self.hint(tp("cloud.name.hint1", &[("max", &MAX.to_string())]), self.flash))
                     .child(self.hint(t("cloud.name.hint2"), false));
                 if new && let Some(hint) = a.as_ref().and_then(|a| a.email_hint.clone()) {
@@ -649,7 +687,7 @@ impl Welcome {
                 if let Some(i) = &input {
                     body = body.child(self.field("@", i, None, window, cx).mt(px(0.0)));
                 }
-                body = body.child(self.say_line()).child(self.hint(t("cloud.welcome.emailHint"), false));
+                body = body.child(self.say_line(cx)).child(self.hint(t("cloud.welcome.emailHint"), false));
                 let send = pk_button("w-send", t("cloud.welcome.sendCode"), true).on_click(cx.listener(|this, _, window, cx| this.send_code(window, cx)));
                 (body, pk_foot().child(self.back_button(cx)).child(div().flex_1()).child(send))
             }
@@ -683,7 +721,7 @@ impl Welcome {
                 if let Some(i) = self.code_in.clone() {
                     body = body.child(self.field("#", &i, None, window, cx).mt(px(4.0)));
                 }
-                body = body.child(self.say_line()).child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(links));
+                body = body.child(self.say_line(cx)).child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(links));
                 let verify = pk_button("w-verify", t("cloud.welcome.signIn"), true).on_click(cx.listener(|this, _, window, cx| this.verify(window, cx)));
                 (body, pk_foot().child(self.back_button(cx)).child(div().flex_1()).child(verify))
             }
@@ -704,7 +742,7 @@ impl Welcome {
                     pk_body()
                         .child(heading(t("cloud.welcome.githubHead")))
                         .child(div().mb(px(8.0)).text_color(c("txt2")).line_height(relative(1.5)).child(t("cloud.welcome.githubWait")))
-                        .child(self.say_line())
+                        .child(self.say_line(cx))
                         .child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(links)),
                     pk_foot().child(self.back_button(cx)).child(div().flex_1()),
                 )

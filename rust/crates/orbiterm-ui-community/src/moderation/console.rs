@@ -68,6 +68,10 @@ pub struct Console {
     durs: FocusHandle,
     cools: FocusHandle,
     focus: FocusHandle,
+    /// The three tiles, the give / hold button and the keyboard's "cancel": where the keys go back to when a form closes or asks.
+    tiles: [FocusHandle; 3],
+    go: FocusHandle,
+    kb_no: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -136,6 +140,9 @@ impl Console {
             durs: cx.focus_handle(),
             cools: cx.focus_handle(),
             focus: cx.focus_handle(),
+            tiles: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            go: cx.focus_handle(),
+            kb_no: cx.focus_handle(),
             _subs: subs,
         }
     }
@@ -169,9 +176,10 @@ impl Console {
 
     // ---------- doing ----------
 
-    /// Esc closes an open form first: true when it did.
-    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.form.take().is_some() {
+    /// Esc closes an open form first: true when it did; the keys go back to its tile.
+    pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(f) = self.form.take() {
+            self.back(f.act, window, cx);
             cx.notify();
             true
         } else {
@@ -179,10 +187,16 @@ impl Console {
         }
     }
 
+    /// The keys go back to a curb's tile: what they were on is gone (its form), and without this they would stop working.
+    fn back(&self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.tiles[kind as usize], cx);
+    }
+
     fn open_form(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         self.touch(cx);
         self.form = if self.form.is_some_and(|f| f.act == kind) { None } else { Some(Form { act: kind, dur: Dur::default_for(kind), cool: 60, kb: false }) };
         self.reason.update(cx, |s, cx| s.set_value("", window, cx));
+        self.back(kind, window, cx);
         cx.notify();
     }
 
@@ -199,6 +213,8 @@ impl Console {
         }
         if heavy(f) {
             self.form = Some(Form { kb: true, ..f });
+            // The question's cancel has the keys, so a stray Enter doesn't give.
+            window.focus(&self.kb_no, cx);
             cx.notify();
         } else {
             self.commit(window, cx);
@@ -279,6 +295,12 @@ impl Console {
             }
         }
         // Given: the form closes (it would offer the same thing again).
+        // The form's button is gone now: the keys go back to its tile (a lift has no form), unless they are elsewhere by now.
+        if let (Some(f), Job::Give { .. }) = (self.form, job)
+            && self.focus.contains_focused(window, cx)
+        {
+            self.back(f.act, window, cx);
+        }
         self.form = None;
         self.fresh = match job {
             Job::Give { kind, .. } => Fresh::Curb(*kind),
@@ -452,8 +474,8 @@ impl Render for Console {
             .id("moderation-console")
             .track_focus(&self.focus)
             .key_context("Moderation")
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.escape(cx) {
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && this.escape(window, cx) {
                     cx.stop_propagation();
                 }
             }))
@@ -618,6 +640,7 @@ impl Console {
             let title = text(&format!("admin.menu.{}", kind.id()));
             let b = div()
                 .id(("tile", kind as usize))
+                .track_focus(&self.tiles[kind as usize])
                 .flex()
                 .items_center()
                 .gap(rem(0.625))
@@ -954,8 +977,10 @@ impl Console {
                     ),
             );
 
-        let cancel = small_button("form-cancel", text("admin.cancel"), false).on_click(cx.listener(|this, _, _, cx| {
-            this.form = None;
+        let cancel = small_button("form-cancel", text("admin.cancel"), false).on_click(cx.listener(|this, _, window, cx| {
+            if let Some(f) = this.form.take() {
+                this.back(f.act, window, cx);
+            }
             cx.notify();
         }));
         let asking = ok && hv && f.kb;
@@ -986,10 +1011,12 @@ impl Console {
                     .aria_label(text("admin.sure.yes"))
                     .child(text("admin.sure.yes"))
                     .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)));
-                let no = small_button("kb-no", text("admin.cancel"), false).on_click(cx.listener(|this, _, _, cx| {
+                let no = small_button("kb-no", text("admin.cancel"), false).track_focus(&self.kb_no).on_click(cx.listener(|this, _, window, cx| {
                     if let Some(f) = this.form.as_mut() {
                         f.kb = false;
                     }
+                    // The question is gone: the keys go to the button it was about.
+                    window.focus(&this.go, cx);
                     cx.notify();
                 }));
                 div()
@@ -1009,6 +1036,7 @@ impl Console {
                 let p = self.progress;
                 go_base()
                     .id("hold")
+                    .track_focus(&self.go)
                     .min_w(rem(17.0))
                     .bg(redc(0.16))
                     .border_1()
@@ -1027,12 +1055,13 @@ impl Console {
                             this.hold_end(cx);
                         }
                     }))
-                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
                         // Pressed without a pointer (the keyboard, VoiceOver): ask once. A mouse click never gives.
                         if ev.is_keyboard() {
                             if let Some(f) = this.form.as_mut() {
                                 f.kb = true;
                             }
+                            window.focus(&this.kb_no, cx);
                             cx.notify();
                         } else if !this.just_held {
                             layer::toast(text("admin.hold.short"), cx);
@@ -1044,6 +1073,7 @@ impl Console {
             let ok_look = f.act == Kind::Shield;
             go_base()
                 .id("go")
+                .track_focus(&self.go)
                 .map(|d| if ok_look { d.bg(orange()).text_color(ink()).hover(|s| s.bg(rgb(0xffad4d))) } else { d.bg(redc(0.16)).border_1().border_color(redc(0.7)).text_color(rgb(0xffd0d0)).hover(|s| s.bg(redc(0.26)).text_color(white())) })
                 .aria_label(label.clone())
                 .child(label.clone())

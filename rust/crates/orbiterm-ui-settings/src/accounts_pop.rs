@@ -125,8 +125,10 @@ fn window_row(name: &'static str, window: &Value) -> Option<Div> {
     let l = left(window);
     let color = l.map_or(c("txt3"), level);
     let when = window["resetsAt"].as_f64().filter(|_| l.is_some()).map(reset_at);
-    Some(
+    Some(div().child(
         div()
+            .id(name)
+            .aria_label(t(&format!("{name}.aria")))
             .flex()
             .items_center()
             .gap(u(8.0))
@@ -138,7 +140,7 @@ fn window_row(name: &'static str, window: &Value) -> Option<Div> {
             .child(div().flex_1().h(u(5.0)).rounded(u(3.0)).overflow_hidden().bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color)))
             .child(div().flex_none().w(u(41.6)).flex().justify_end().text_color(color).font_weight(FontWeight::BOLD).child(percent(l)))
             .child(div().flex_none().w(u(102.4)).whitespace_nowrap().text_color(c("txt3")).text_size(u(11.0)).children(when.map(|w| tp(if l == Some(0.0) { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &w)])))),
-    )
+    ))
 }
 
 /// An account: its mark, its name and who it is.

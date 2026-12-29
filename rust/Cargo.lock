@@ -5124,6 +5124,7 @@ dependencies = [
  "orbiterm-cloud",
  "orbiterm-term",
  "orbiterm-ui",
+ "orbiterm-ui-community",
  "parking_lot",
  "raw-window-handle",
  "regex",

@@ -283,7 +283,14 @@ impl notes::Host for ForNotes {
                 cx.global_mut::<Running>().desktop.set(None);
             });
             let machine = if cfg!(target_os = "macos") { "Mac" } else { "PC" };
-            failed.map_or(Ok(()), |why| Err(if why == "desktop_missing" { tp("settings.mcp.noDesktop", &[("machine", machine)]) } else { t("settings.toast.failed") }))
+            failed.map_or(Ok(()), |why| {
+                Err(match why {
+                    "desktop_missing" => tp("settings.mcp.noDesktop", &[("machine", machine)]),
+                    "desktop_unreadable" => t("settings.mcp.err.desktopUnreadable"),
+                    "desktop_write" => t("settings.mcp.err.desktopWrite"),
+                    _ => t("settings.toast.failed"),
+                })
+            })
         })
     }
 }

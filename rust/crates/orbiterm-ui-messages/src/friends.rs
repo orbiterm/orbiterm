@@ -17,6 +17,7 @@ use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::Page;
 use orbiterm_ui::shape::{pointer, spaced, upper};
 use orbiterm_ui::{self as ui, c, ca, icons, mono, one_line};
+use orbiterm_ui_community::moderation::Mode;
 use regex::Regex;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -134,6 +135,13 @@ impl FriendsPage {
                 _ => {}
             }),
         ];
+        // An admin's moderation mode shows who is invisible (the page's counts, order and dots follow it).
+        let mode = Mode::global(cx);
+        data::set_moderating(mode.read(cx).on);
+        subs.push(cx.observe(&mode, |_, mode, cx| {
+            data::set_moderating(mode.read(cx).on);
+            cx.notify();
+        }));
         // Your own card: only when what it shows is another.
         if let Some(online) = Online::global(cx) {
             let shown = |o: &Online| o.state.xp.as_ref().map(|x| (x.level, x.xp, x.today, x.total));

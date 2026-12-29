@@ -8,6 +8,7 @@ pub mod chrome;
 pub mod common;
 pub mod feed;
 pub mod feedback;
+pub mod flame;
 pub mod inbox;
 pub mod moderation;
 pub mod notes;

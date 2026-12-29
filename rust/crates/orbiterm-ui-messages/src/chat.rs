@@ -1626,7 +1626,7 @@ impl ChatPage {
                         None => d.child(div().flex_1()),
                     })
                     .child(div().flex_none().text_size(u(11.0)).text_color(ring).child(xp::rank(level).name()))
-                    .child(div().flex().flex_none().items_center().justify_center().size(u(30.0)).rounded_full().border_2().border_color(ring).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(12.0)).line_height(relative(1.0)).text_color(c("hi")).child(level.to_string())),
+                    .child(div().id("card-level").tooltip(ui::tip(tp("messages.card.level", &[("level", &level.to_string())]))).flex().flex_none().items_center().justify_center().size(u(30.0)).rounded_full().border_2().border_color(ring).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(12.0)).line_height(relative(1.0)).text_color(c("hi")).child(level.to_string())),
             )
             .child(div().px(u(16.0)).pt(u(2.0)).pb(u(10.0)).text_size(u(11.0)).text_color(c("dim")).child(t(if who.me { "messages.card.hint.me" } else { "messages.card.hint.them" })));
         Some(deferred(anchored().position(point(left, top)).snap_to_window_with_margin(edge).child(body)).with_priority(3).into_any_element())

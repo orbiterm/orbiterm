@@ -23,33 +23,31 @@ pub(crate) enum Sign {
 /// How long a change waits for the user to stop typing at most (agentApply in notes.js).
 pub(crate) const WAIT: Duration = Duration::from_secs(10);
 
+/// The light twice, with as much as the header's width between them: the one goes out at the right as the next comes in.
+const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 40"><defs><linearGradient id="l"><stop offset="0" stop-opacity="0"/><stop offset=".5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="40" fill="url(#l)"/><rect x="200" width="100" height="40" fill="url(#l)"/></svg>"##;
+
 /// The light that crosses a header every 7 s (`.panel > header::after`). Only while the window is the one in front, as the earlier
-/// app's page rested behind others; the header must be `relative`.
-pub(crate) fn sweep(id: impl Into<ElementId>, window: &Window, cx: &App) -> Option<AnyElement> {
+/// app's page rested behind others; the header must be `relative`. The window moves it by itself: the page isn't drawn again for a
+/// light that never stops.
+pub(crate) fn sweep(window: &Window, cx: &App) -> Option<AnyElement> {
     if cx.reduce_motion() || !window.is_window_active() {
         return None;
     }
-    let edge = || linear_color_stop(ca("accent-soft", 0.0), 0.0);
-    let half = |angle: f32| div().h_full().flex_1().bg(linear_gradient(angle, edge(), linear_color_stop(ca("accent-soft", 0.18), 1.0)));
-    Some(
-        div()
-            .absolute()
-            .inset_0()
-            .overflow_hidden()
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .h_full()
-                    .w_full()
-                    .flex()
-                    .child(half(90.0))
-                    .child(half(270.0))
-                    .with_animation(id, Animation::new(Duration::from_secs(7)).repeat(), |d, t| d.left(relative(-1.0 + 2.0 * t)))
-                    .into_any_element(),
-            )
-            .into_any_element(),
-    )
+    let color = ca("accent-soft", 0.18);
+    let light = canvas(
+        move |b, window, cx| {
+            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+            // It is drawn 300 x 40 and stretched to three headers' width and one's height, about its middle.
+            let pose = |middle: f32| Transformation::scale(size(w / 100.0, h / 40.0)).with_translation(point(px(middle - 150.0), px(h / 2.0 - 20.0)));
+            let across = TimedTransformation::new(Duration::from_secs(7)).from(pose(-0.5 * w)).to(pose(1.5 * w)).with_max_fps(30.0);
+            let light = svg().data(LIGHT.as_bytes()).absolute().top_0().left_0().w(px(300.0)).h(px(40.0)).text_color(color).with_timed_transformation(across);
+            let mut light = div().relative().size_full().overflow_hidden().child(light).into_any_element();
+            light.prepaint_as_root(b.origin, b.size.map(AvailableSpace::Definite), window, cx);
+            light
+        },
+        |_, mut light, window, cx| light.paint(window, cx),
+    );
+    Some(light.absolute().inset_0().size_full().into_any_element())
 }
 
 /// The ember and the ring, over an AI's face of `side` (in the style sheet's pixels): both lie 0.25rem outside it.
@@ -75,7 +73,7 @@ pub(crate) fn mark(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> 
                 return vec![spark(0.0).into_any_element()];
             }
             vec![spark(0.0)
-                .with_animation(("ember", id), Animation::new(Duration::from_millis(1600)).repeat(), move |d, t| {
+                .with_animation(("ember", id), Animation::new(Duration::from_millis(1600)).repeat().with_max_fps(30.0), move |d, t| {
                     let a = TAU * t;
                     d.left(pt(mid + round * a.sin() - 1.5)).top(pt(mid - round * a.cos() - 1.5))
                 })
@@ -126,7 +124,7 @@ pub(crate) fn shimmer(text: String, id: impl Into<ElementId>, cx: &App) -> AnyEl
     }
     let pale = c("accent-pale");
     let n = text.chars().count().max(1) as f32;
-    base.with_animation(id, Animation::new(Duration::from_millis(1800)).repeat(), move |d, t| {
+    base.with_animation(id, Animation::new(Duration::from_millis(1800)).repeat().with_max_fps(30.0), move |d, t| {
         // The light's middle goes from before the words to past their end; it is 0.75 of their length wide.
         let middle = -0.25 + 3.75 * t;
         let marks = text.char_indices().enumerate().map(|(i, (at, ch))| {

@@ -184,7 +184,9 @@ impl TopBar {
             }
             let mark = a["accounts"].as_array().and_then(|l| l.first()).and_then(|a| a["initial"].as_str()).map(|i| format!(" {i}")).unwrap_or_default();
             let name = format!("{}{mark}{}", text("name"), if monthly { t("app.limit.monthly") } else { String::new() });
-            div().id(("limit", i)).flex().flex_col().flex_none().gap(px(1.0)).tooltip(ui::tip(tip.join("\n"))).child(head(name, "txt2")).children(cells)
+            // The accessible name says whose column it is (the initials alone read as letters).
+            let whose = a["accounts"].as_array().filter(|l| !l.is_empty()).map(|l| tp("accounts.limits.ariaNamed", &[("names", &l.iter().filter_map(|x| x["label"].as_str()).collect::<Vec<_>>().join(", "))]));
+            div().id(("limit", i)).flex().flex_col().flex_none().gap(px(1.0)).tooltip(ui::tip(tip.join("\n"))).when_some(whose, |d, name| d.aria_label(name)).child(head(name, "txt2")).children(cells)
         });
         Some(
             div()

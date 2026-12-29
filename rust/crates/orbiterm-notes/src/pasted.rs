@@ -51,7 +51,7 @@ fn decode(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let named = rest[1..].find(';').filter(|e| *e <= 10).and_then(|e| entity(&rest[1..1 + e]).map(|c| (c, e + 2)));
+        let named = rest.bytes().skip(1).take(11).position(|b| b == b';').and_then(|e| entity(&rest[1..1 + e]).map(|c| (c, e + 2)));
         match named {
             Some((c, n)) => {
                 out.push(c);

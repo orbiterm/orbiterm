@@ -625,7 +625,13 @@ impl Edit {
             let mut r = Report::default();
             if let Some(name) = name {
                 r.name = Some(match cloud.rename(&name) {
-                    Outcome::Done | Outcome::Queued => Ok(()),
+                    // What the name did: said once it is saved (cloud.js rename).
+                    Outcome::Done => {
+                        let s = cloud.state();
+                        let now = format!("{}{}", s.hacker_name.unwrap_or_default(), s.tag.map(|t| format!("#{t:04}")).unwrap_or_default());
+                        Ok(Some(tp("cloud.name.nowYou", &[("name", &now)])))
+                    }
+                    Outcome::Queued => Ok(Some(tp("cloud.name.queued", &[("machine", if cfg!(windows) { "PC" } else { "Mac" })]))),
                     Outcome::Failed(code) => Err(code),
                 });
             }
@@ -664,7 +670,12 @@ impl Edit {
         let mut failed = false;
         if let Some(res) = r.name {
             match res {
-                Ok(()) => self.d.name = None,
+                Ok(said) => {
+                    self.d.name = None;
+                    if let Some(said) = said {
+                        orbiterm_ui::layer::toast(said, cx);
+                    }
+                }
                 Err(code) => {
                     failed = true;
                     self.d.name_err = if code.is_empty() { t("profile.edit.nameFailed") } else { error_text(&code) };
@@ -721,7 +732,7 @@ impl Edit {
 #[derive(Default)]
 struct Report {
     offline: bool,
-    name: Option<Result<(), String>>,
+    name: Option<Result<Option<String>, String>>,
     pic: Option<Result<(), (String, bool)>>,
     links: Option<Result<(), String>>,
     badge: Option<Result<(), String>>,
@@ -1539,9 +1550,9 @@ impl Render for Crop {
                     .items_center()
                     .gap(u(8.0))
                     .mt(u(12.0))
-                    .child(act("z-out", "−", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
+                    .child(act("z-out", "−", Look::Plain).aria_label(t("profile.crop.zoomOut")).tooltip(tip(t("profile.crop.zoomOut"))).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z - 0.25, false, cx))))
                     .child(track)
-                    .child(act("z-in", "+", Look::Plain).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
+                    .child(act("z-in", "+", Look::Plain).aria_label(t("profile.crop.zoomIn")).tooltip(tip(t("profile.crop.zoomIn"))).w(u(28.0)).px_0().on_click(cx.listener(|this, _, _, cx| this.zoom_to(this.z + 0.25, false, cx))))
                     .child(act("z-reset", t("profile.crop.reset"), Look::Plain).on_click(cx.listener(|this, _, _, cx| this.zoom_to(1.0, true, cx)))),
             )
             .child(sizes)

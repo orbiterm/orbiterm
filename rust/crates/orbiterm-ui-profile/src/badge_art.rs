@@ -8,8 +8,9 @@ use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_ui::{em, pictures};
 use serde_json::Value;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -465,13 +466,104 @@ struct Moments;
 struct Art {
     id: String,
     tier: i64,
+    /// The size its picture is asked at (and so cached at).
     size: Pixels,
+    /// The size it is drawn at.
+    shown: Pixels,
+    /// 1: as it is; more: lit up (the slam's white heat).
+    bright: f32,
+    /// How far a gleam has crossed it (0..1), when one does.
+    gleam: Option<f32>,
 }
 
 impl RenderOnce for Art {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        view(&self.id, self.tier, self.size / em(1.0).to_pixels(window.rem_size()), cx)
+        let side = self.size / em(1.0).to_pixels(window.rem_size());
+        let plain = view(&self.id, self.tier, side, cx).size(self.shown);
+        if self.bright <= 1.01 && self.gleam.is_none() {
+            return plain;
+        }
+        // Only a picture of the catalog is lit and gleams (badge-art.js `gleam`: nothing for a drawn one).
+        let (picture, here) = art(&self.id, self.tier, (side * 14.0).ceil() as u32, false, cx);
+        let Some(picture) = picture.filter(|_| !here) else { return plain };
+        let lit = lit(&picture);
+        let heat = ((self.bright - 1.0) / (HEAT - 1.0)).clamp(0.0, 1.0);
+        let over = |part: f32| div().absolute().inset_0().opacity(part);
+        plain
+            .when(heat > 0.0, |d| d.children(lit.hot().map(|hot| over(heat).child(img(hot).size_full()))))
+            .when_some(self.gleam.and_then(|k| Some((k, lit.gleam()?))), |d, (k, bright)| {
+                d.children((0..STEPS).map(move |step| {
+                    let bright = bright.clone();
+                    // The steps lie over each other: each adds what is missing to its own strength (0.85 in the stripe's middle).
+                    let strength = |step: usize| 0.85 * (step as f32 + 0.5) / STEPS as f32;
+                    let below = if step == 0 { 0.0 } else { strength(step - 1) };
+                    over((strength(step) - below) / (1.0 - below)).child(
+                        canvas(|_, _, _| {}, move |b, _, window, _| {
+                            // The stripe leans 20 degrees: rows thin enough that its edge has no stairs.
+                            let (w, h) = (b.size.width.as_f32(), b.size.height.as_f32());
+                            let rows = (h / 1.5).ceil().clamp(1.0, 400.0) as usize;
+                            let (mid, half) = (w * (-0.5 + 2.0 * k), 0.24 * w + 0.0291 * h);
+                            let reach = half * (1.0 - step as f32 / STEPS as f32);
+                            for row in 0..rows {
+                                let (y0, y1) = (h * row as f32 / rows as f32, h * (row + 1) as f32 / rows as f32);
+                                let x = mid - 0.364 * ((y0 + y1) / 2.0 - h / 2.0);
+                                let slice = Bounds::from_corners(b.origin + point(px(x - reach), px(y0)), b.origin + point(px(x + reach), px(y1))).intersect(&b);
+                                if slice.size.width > px(0.0) {
+                                    let _ = window.paint_image(slice, b, Corners::default(), bright.clone(), 0, false);
+                                }
+                            }
+                        })
+                        .size_full(),
+                    )
+                }))
+            })
     }
+}
+
+/// How many steps of light the gleam's stripe has from its edge to its middle.
+const STEPS: usize = 20;
+/// How much brighter the slam starts.
+const HEAT: f32 = 2.6;
+
+/// A badge's picture lit up, and the gleam's copy of it: each made when the reveal first shows it.
+struct Lit {
+    from: Arc<RenderImage>,
+    hot: OnceCell<Option<Arc<RenderImage>>>,
+    gleam: OnceCell<Option<Arc<RenderImage>>>,
+}
+
+impl Lit {
+    fn hot(&self) -> Option<Arc<RenderImage>> {
+        self.hot.get_or_init(|| bake(&self.from, HEAT, 1.0)).clone()
+    }
+
+    fn gleam(&self) -> Option<Arc<RenderImage>> {
+        self.gleam.get_or_init(|| bake(&self.from, 2.4, 0.4)).clone()
+    }
+}
+
+thread_local!(static LIT: RefCell<Option<Rc<Lit>>> = const { RefCell::new(None) });
+
+/// brightness(`mul`), then saturate(`sat`).
+fn bake(from: &RenderImage, mul: f32, sat: f32) -> Option<Arc<RenderImage>> {
+    let size = from.size(0);
+    let mut pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, from.as_bytes(0)?.to_vec())?;
+    for p in pixels.chunks_exact_mut(4) {
+        // Blue, green, red, alpha.
+        let lit = [p[0], p[1], p[2]].map(|c| (c as f32 * mul).min(255.0));
+        let luma = 0.2126 * lit[2] + 0.7152 * lit[1] + 0.0722 * lit[0];
+        for i in 0..3 {
+            p[i] = (luma + sat * (lit[i] - luma)).clamp(0.0, 255.0).round() as u8;
+        }
+    }
+    Some(Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(pixels), 1))))
+}
+
+fn lit(picture: &Arc<RenderImage>) -> Rc<Lit> {
+    LIT.with_borrow_mut(|slot| match slot {
+        Some(lit) if Arc::ptr_eq(&lit.from, picture) => lit.clone(),
+        _ => slot.insert(Rc::new(Lit { from: picture.clone(), hot: OnceCell::new(), gleam: OnceCell::new() })).clone(),
+    })
 }
 
 impl orbiterm_ui_moments::Badges for Moments {
@@ -501,7 +593,15 @@ impl orbiterm_ui_moments::Badges for Moments {
     }
 
     fn art(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
-        Art { id: id.to_owned(), tier, size }.into_any_element()
+        Art { id: id.to_owned(), tier, size, shown: size, bright: 1.0, gleam: None }.into_any_element()
+    }
+
+    fn art_fx(&self, id: &str, tier: i64, size: Pixels, shown: Pixels, bright: f32, gleam: Option<f32>) -> AnyElement {
+        Art { id: id.to_owned(), tier, size, shown, bright, gleam }.into_any_element()
+    }
+
+    fn rest(&self) {
+        LIT.with_borrow_mut(|slot| *slot = None);
     }
 }
 

@@ -500,7 +500,7 @@ impl ProfilePage {
         let friend = self.friend(cx).map(|f| (f.name, f.tag, f.nick, f.presence, f.afk, f.avatar, f.level, f.admin));
         let ship = Moments::global(cx).map(|m| {
             let m = m.read(cx);
-            (m.button(&self.id), m.block_of(&self.id).map(|b| b.label), m.world.orb.attack_price)
+            (m.button(&self.id), m.block_of(&self.id).map(|b| b.label), m.world.orb.attack_price, m.flown(&self.id))
         });
         format!("{friend:?}{ship:?}{}", self.relation(cx))
     }
@@ -638,7 +638,7 @@ impl ProfilePage {
             let id = self.id.clone();
             items.push(Item::danger(t("profile.menu.remove"), move |window, cx| {
                 if let Some(m) = Messages::global(cx) {
-                    orbiterm_ui_messages::parts::remove_dialog(&m, &id, Place::Friends, window, cx);
+                    orbiterm_ui_messages::parts::remove_dialog(&m, &id, Place::Profile, window, cx);
                 }
             }));
         }
@@ -692,7 +692,7 @@ impl ProfilePage {
             self.zoom = false;
         } else if let Some(edit) = self.edit.as_ref().map(|e| e.0.clone()) {
             edit.update(cx, |e, cx| e.close(false, window, cx));
-        } else if self.console.as_ref().is_some_and(|con| Mode::global(cx).read(cx).on && con.update(cx, |con, cx| con.escape(cx))) {
+        } else if self.console.as_ref().is_some_and(|con| Mode::global(cx).read(cx).on && con.update(cx, |con, cx| con.escape(window, cx))) {
         } else {
             return self.leave(window, cx);
         }
@@ -713,7 +713,7 @@ impl ProfilePage {
             pos.map_or(what.clone(), |p| format!("{what} · {}", tp("profile.meta.pos", &[("pos", &p.to_string())])))
         };
         let mode = (!person.me && self.admin(cx)).then(|| Mode::global(cx));
-        let tag = mode.as_ref().filter(|m| m.read(cx).on).map(|_| div().px(u(10.0)).py(u(2.0)).bg(rgb(0x0f0907)).text_color(rgb(0xfff1de)).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(12.0)).child(format!("# {}", t("profile.admin.tag"))));
+        let tag = mode.as_ref().filter(|m| m.read(cx).on).map(|_| moderation_tag());
         let left = div().flex().flex_none().items_center().gap(u(12.0)).child(back).when(!unavailable && room != Room::Small, |d| d.child(div().text_color(c("txt3")).child(meta)).children(tag));
         let right = div()
             .flex()
@@ -1118,4 +1118,44 @@ impl Render for NickPop {
             .child(row);
         deferred(anchored().position(self.at).snap_to_window_with_margin(px(8.0)).child(pop)).with_priority(2)
     }
+}
+
+/// The second sign that the moderation mode is on (moderation.css `.md-tag`): a plate on terminal black slanted at both ends, an
+/// orange cell with the `#`, then the word.
+fn moderation_tag() -> Div {
+    let (ground, cream) = (rgb(0x0f0907), rgb(0xfff1de));
+    let slant = u(5.0);
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(5.0))
+        .h(u(26.0))
+        .ml(u(-4.0))
+        .pl(u(10.0))
+        .pr(u(12.0))
+        .text_color(cream)
+        .font_weight(FontWeight::BOLD)
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |b, _, window, _| {
+                    let slant = slant.to_pixels(window.rem_size());
+                    let mut plate = PathBuilder::fill();
+                    plate.move_to(point(b.left() + slant, b.top()));
+                    plate.line_to(point(b.right(), b.top()));
+                    plate.line_to(point(b.right() - slant, b.bottom()));
+                    plate.line_to(point(b.left(), b.bottom()));
+                    plate.close();
+                    if let Ok(plate) = plate.build() {
+                        window.paint_path(plate, ground);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .child(div().relative().flex().items_center().justify_center().w(u(10.0)).h(u(13.0)).bg(rgb(0xff8a1a)).text_color(rgb(0x1a0d00)).text_size(u(10.0)).font_weight(FontWeight::EXTRA_BOLD).line_height(relative(1.0)).child("#"))
+        .child(div().relative().child(t("profile.admin.tag")))
 }

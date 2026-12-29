@@ -445,7 +445,7 @@ impl NotePanel {
             .child(div().flex_1())
             .child(div().min_w_0().px(px(7.0)).text_size(crate::em(0.9)).children(meta))
             .children(items)
-            .children(crate::motion::sweep("note-sweep", window, cx))
+            .children(crate::motion::sweep(window, cx))
             .into_any_element()
     }
 

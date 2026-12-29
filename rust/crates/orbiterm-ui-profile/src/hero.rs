@@ -156,8 +156,11 @@ impl ProfilePage {
             .line_height(u(18.0))
             .child(div().absolute().inset_0().bg(linear_gradient(150.0, linear_color_stop(who.rc.opacity(0.16), 0.0), linear_color_stop(who.rc.opacity(0.0), 0.62))))
             .children(fire);
+        let side = match room { Room::Wide => 112.0, Room::Banner => 128.0, Room::Small => 96.0 };
+        let hit = orbiterm_ui_moments::strike(&self.id, (24.0, 24.0, side), cx);
+        let watch = orbiterm_ui_moments::watching(&self.id, cx);
         let inner = div().relative().flex().flex_col().min_w_0();
-        card.child(match room {
+        let card = card.child(match room {
             Room::Wide => inner
                 .child(div().flex().justify_between().items_start().gap(u(16.0)).child(pic).child(acts))
                 .child(words.mt(u(24.0)))
@@ -185,7 +188,12 @@ impl ProfilePage {
                 .children(ai.map(under_line))
                 .children(links)
                 .children(theme),
-        })
+        });
+        // A ship you fired is hitting them: the card flashes, shakes and cracks as their row does (not the burning, which is a row's).
+        match hit {
+            Some(h) => card.left(u(h.shake.0)).top(u(h.shake.1)).children(watch).child(h.over),
+            None => card.children(watch),
+        }
     }
 
     /// The picture: what is being edited while the panel is open, else theirs. Its address or its drawing.

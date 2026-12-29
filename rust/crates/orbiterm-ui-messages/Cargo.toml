@@ -9,6 +9,7 @@ publish.workspace = true
 orbiterm-base.workspace = true
 orbiterm-cloud.workspace = true
 orbiterm-ui.workspace = true
+orbiterm-ui-community.workspace = true
 gpui.workspace = true
 gpui-base.workspace = true
 serde_json.workspace = true

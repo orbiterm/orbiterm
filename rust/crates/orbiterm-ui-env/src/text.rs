@@ -8,10 +8,12 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{
     Copy, Cut, DiagnosticColors, Editor as TextView, EditorState as TextState, FoldRange, HighlightStyleResolver, Input, InputAccessibility, InputEdit, InputEditorStyle, InputEvent, InputHighlighter,
-    InputState, Paste, Position, Rope, RopeExt,
+    InputState, OverviewRulerDecorationCollection, Paste, Position, RangeDecorationCollection, Rope, RopeExt,
 };
 use orbiterm_base::t;
+use orbiterm_ui::code::{self, Lights, MiniState};
 use orbiterm_ui::{c, ca, hair, icon_button};
+use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -43,15 +45,30 @@ fn editor_style(finding: bool, focused: bool) -> InputEditorStyle {
     }
 }
 
+/// The text as the grammar and the minimap read it, and how deep in brackets each line starts.
+#[derive(Default)]
+struct Doc {
+    text: Rope,
+    starts: Vec<u32>,
+}
+
 /// VS Code's dotenv grammar, over the lines that are drawn.
 struct Dotenv {
-    text: Rope,
+    doc: Rc<RefCell<Doc>>,
 }
+
+/// The colours of the brackets one inside the other (`editorBracketHighlight.foreground1…6`).
+const BRACKETS: [Token; 6] = ["a12", "a2", "a3", "a9", "a13", "a14"];
+
+/// A longer text has no coloured brackets.
+const BRACKETS_UP_TO: usize = 300_000;
 
 type Token = &'static str;
 
-/// The colour of each byte of a line ("": plain text).
-fn line_colors(line: &str) -> Vec<Token> {
+/// The colour of each byte of a line ("": plain text), and where the line is a comment or a string: brackets there aren't
+/// brackets of code.
+fn line_colors(line: &str) -> (Vec<Token>, Vec<Range<usize>>) {
+    let mut quoted: Vec<Range<usize>> = vec![];
     let mut out = vec![""; line.len()];
     let space = |s: &str| s.chars().next().filter(|c| c.is_whitespace()).map_or(0, char::len_utf8);
     let lead = space(line);
@@ -64,17 +81,19 @@ fn line_colors(line: &str) -> Vec<Token> {
     if line[lead..].starts_with('#') || line.starts_with('#') {
         let from = if line.starts_with('#') { 0 } else { lead };
         out[from..].fill("a8");
-        return out;
+        quoted.push(from..line.len());
+        return (out, quoted);
     }
-    let Some(eq) = line.find('=') else { return out };
+    let Some(eq) = line.find('=') else { return (out, quoted) };
     out[eq] = "a1";
     if let Some((num, comment)) = number(line, eq) {
         key(&mut out, 0, eq);
         out[num].fill("a12");
         if let Some(at) = comment {
             out[at..].fill("a8");
+            quoted.push(at..line.len());
         }
-        return out;
+        return (out, quoted);
     }
     let end = eq - line[..eq].chars().next_back().filter(|c| c.is_whitespace()).map_or(0, char::len_utf8);
     key(&mut out, lead.min(end), end);
@@ -99,9 +118,30 @@ fn line_colors(line: &str) -> Vec<Token> {
             2 => out[a..b].fill("a14"),
             _ => interpolation(a, b, "a3", &mut out),
         }
+        if kind < 3 {
+            quoted.push(a..b);
+        }
         at = b;
     }
-    out
+    (out, quoted)
+}
+
+/// The brackets of code on a line: where each is, and how deep (from `depth` on). The depth after the line.
+fn brackets(line: &str, quoted: &[Range<usize>], mut depth: u32) -> (Vec<(usize, u32)>, u32) {
+    let mut out = vec![];
+    for (i, b) in line.bytes().enumerate() {
+        if !matches!(b, b'(' | b'[' | b'{' | b')' | b']' | b'}') || quoted.iter().any(|q| q.contains(&i)) {
+            continue;
+        }
+        if matches!(b, b'(' | b'[' | b'{') {
+            out.push((i, depth));
+            depth += 1;
+        } else {
+            depth = depth.saturating_sub(1);
+            out.push((i, depth));
+        }
+    }
+    (out, depth)
 }
 
 fn interpolation(a: usize, b: usize, name: Token, out: &mut [Token]) {
@@ -164,19 +204,37 @@ impl InputHighlighter for Dotenv {
     }
 
     fn update(&mut self, _: Option<InputEdit>, text: &Rope, _: bool, _: &mut Window, _: &mut Context<TextState>) {
-        self.text = text.clone();
+        let mut doc = self.doc.borrow_mut();
+        doc.text = text.clone();
+        doc.starts.clear();
+        if text.len() > BRACKETS_UP_TO {
+            return;
+        }
+        let mut depth = 0;
+        for line in text.to_string().split('\n') {
+            doc.starts.push(depth);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            depth = brackets(line, &line_colors(line).1, depth).1;
+        }
     }
 
     fn styles(&self, range: &Range<usize>, _: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
+        let doc = self.doc.borrow();
+        let text = &doc.text;
         let mut out: Vec<(Range<usize>, HighlightStyle)> = vec![];
-        let end = range.end.min(self.text.len());
+        let end = range.end.min(text.len());
         let mut at = range.start;
         while at < end {
-            let row = self.text.offset_to_point(at).row;
-            let start = self.text.line_start_offset(row);
-            let line = self.text.slice_line(row).to_string();
+            let row = text.offset_to_point(at).row;
+            let start = text.line_start_offset(row);
+            let line = text.slice_line(row).to_string();
             let line = line.trim_end_matches(['\n', '\r']);
-            let colors = line_colors(line);
+            let (mut colors, quoted) = line_colors(line);
+            if let Some(depth) = doc.starts.get(row) {
+                for (i, level) in brackets(line, &quoted, *depth).0 {
+                    colors[i] = BRACKETS[level as usize % 6];
+                }
+            }
             let stop = (start + line.len()).min(end);
             while at < stop {
                 let token = colors[at - start];
@@ -185,7 +243,7 @@ impl InputHighlighter for Dotenv {
                 at = to;
             }
             // The line's end, up to the next line.
-            let next = (if row + 1 < self.text.lines_len() { self.text.line_start_offset(row + 1) } else { self.text.len() }).min(end);
+            let next = (if row + 1 < text.lines_len() { text.line_start_offset(row + 1) } else { text.len() }).min(end);
             if next <= at {
                 break;
             }
@@ -328,6 +386,15 @@ pub struct TextPane {
     /// Whole lines were copied with nothing selected (a mark of the text, never the text): they are pasted above the cursor's line.
     lines: Option<u64>,
     at: Position,
+    /// The other places of the word at the cursor or of the selection, and the scroll bar's marks of them and of what is found.
+    lights: Lights,
+    lit: RangeDecorationCollection,
+    lit_sel: Range<usize>,
+    ruler: OverviewRulerDecorationCollection,
+    rev: u64,
+    doc: Rc<RefCell<Doc>>,
+    mini: MiniState,
+    mini_w: f32,
     _subs: [Subscription; 2],
 }
 
@@ -344,16 +411,26 @@ impl TextPane {
         let state = cx.new(|cx| {
             TextState::new(window, cx).line_number(true).folding(false).soft_wrap(false).searchable(false).auto_close(false).smart_indent(false).context_menu(false).language("plaintext")
         });
+        let doc = Rc::new(RefCell::new(Doc::default()));
+        let (mut lit, mut ruler) = (None, None);
         state.update(cx, |s, cx| {
+            lit = Some(s.create_range_decorations_collection(vec![], cx));
+            ruler = Some(s.create_overview_ruler_decorations_collection(vec![], cx));
             s.set_editor_style(editor_style(false, false));
-            s.set_highlighter_factory(Rc::new(|_| Some(Box::new(Dotenv { text: Rope::new() }) as Box<dyn InputHighlighter>)), cx);
+            let shared = doc.clone();
+            s.set_highlighter_factory(Rc::new(move |_| Some(Box::new(Dotenv { doc: shared.clone() }) as Box<dyn InputHighlighter>)), cx);
             s.set_accessibility(InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(t("env.text.a11y").into())));
             s.set_value(text, window, cx);
             s.set_readonly(!editable, cx);
         });
         let subs = [
-            cx.subscribe(&state, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&state, |this: &mut Self, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
+                    this.rev += 1;
+                    this.light(cx);
+                    if this.find.is_some() {
+                        this.paint_ruler(cx);
+                    }
                     cx.emit(PaneEvent::Typed);
                 }
             }),
@@ -363,12 +440,86 @@ impl TextPane {
                     this.at = at;
                     cx.emit(PaneEvent::Moved);
                 }
+                this.light(cx);
                 if this.find.is_some() {
                     cx.notify();
                 }
             }),
         ];
-        TextPane { state, masked, find: None, centre: None, many: false, lines: None, at: Position::default(), _subs: subs }
+        TextPane {
+            state,
+            masked,
+            find: None,
+            centre: None,
+            many: false,
+            lines: None,
+            at: Position::default(),
+            lights: Lights::default(),
+            lit: lit.expect("made above"),
+            lit_sel: 0..0,
+            ruler: ruler.expect("made above"),
+            rev: 0,
+            doc,
+            mini: MiniState::default(),
+            mini_w: 0.0,
+            _subs: subs,
+        }
+    }
+
+    /// The backgrounds of the other places of the word at the cursor (or of the selected text) and their marks at the scroll bar:
+    /// looked for again only when it is another word, the text changed, or the selection moved.
+    fn light(&mut self, cx: &mut Context<Self>) {
+        let rev = self.rev;
+        let (changed, sel) = self.state.update(cx, |s, _| (self.lights.update(s, rev), s.selected_range()));
+        if !changed && !(self.lights.follow() && sel != self.lit_sel) {
+            return;
+        }
+        self.lit_sel = sel.clone();
+        self.lit.set(self.lights.marks(&sel), cx);
+        self.paint_ruler(cx);
+    }
+
+    /// What the scroll bar marks: the places of the word or selection, and what the find bar found.
+    fn paint_ruler(&mut self, cx: &mut Context<Self>) {
+        let mut marks = self.lights.ruler(&self.lit_sel);
+        if self.find.is_some() {
+            let s = self.state.read(cx);
+            marks.extend(code::ruler_found(&s.search_session().matcher.matched_ranges(), s.text().len()));
+        }
+        self.ruler.set(marks, cx);
+    }
+
+    /// The minimap at the right of the text (Monaco's default: the characters 1 by 2 points, the slider shown under the mouse).
+    fn minimap(&mut self, font: SharedString, size: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = window.text_system().resolve_font(&gpui::font(font));
+        let char_w = f32::from(window.text_system().layout_width(id, px(size), '0'));
+        let w = code::mini_width(self.state.read(cx), self.mini_w, char_w);
+        if (w - self.mini_w).abs() > 0.5 {
+            self.mini_w = w;
+            self.state.update(cx, |s, _| s.set_editor_paddings(Edges { right: px(w), ..Default::default() }));
+            cx.notify();
+        }
+        let (fg, key) = (c("code-fg"), self.rev ^ (u64::from(c("a1").h.to_bits()) << 20) ^ (u64::from(c("code-fg").l.to_bits()) << 40));
+        let view = code::mini_view(self.state.read(cx), key).filter(|_| w > 0.0)?;
+        let doc = self.doc.clone();
+        let draw: code::Cells = Rc::new(move |row| {
+            let Ok(doc) = doc.try_borrow() else { return vec![] };
+            let line = doc.text.slice_line(row).to_string();
+            let line = line.trim_end_matches(['\n', '\r']);
+            let (colors, _) = line_colors(line);
+            let mut runs: Vec<(Range<usize>, Hsla)> = vec![];
+            for (i, token) in colors.iter().enumerate() {
+                if token.is_empty() {
+                    continue;
+                }
+                match runs.last_mut() {
+                    Some((r, _)) if r.end == i && colors[i - 1] == *token => r.end = i + 1,
+                    _ => runs.push((i..i + 1, c(token))),
+                }
+            }
+            code::cells(line, &runs, fg, 4)
+        });
+        Some(div().absolute().top_0().bottom_0().right(px(14.0)).w(px(w)).child(code::minimap(&self.mini, view, draw, code::mini_jump(self.state.clone()))).into_any_element())
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -629,6 +780,7 @@ impl TextPane {
         let Some(f) = &self.find else { return };
         let (query, any_case) = (f.query.read(cx).value().to_string(), !f.case);
         self.state.update(cx, |s, cx| s.set_search_query(query, any_case, cx));
+        self.paint_ruler(cx);
         cx.notify();
     }
 
@@ -659,6 +811,7 @@ impl TextPane {
             s.close_search(cx);
             s.focus(window, cx);
         });
+        self.paint_ruler(cx);
         cx.notify();
     }
 
@@ -749,6 +902,7 @@ impl Render for TextPane {
         let (finding, focused) = (self.find.is_some(), self.writing(window, cx));
         self.state.update(cx, |s, _| s.set_editor_style(editor_style(finding, focused)));
         self.centre(line_h as f64, cx);
+        let mini = self.minimap(orbiterm_term::settings::terminal_font().into(), size, window, cx);
         div()
             .id("env-text")
             .relative()
@@ -780,6 +934,7 @@ impl Render for TextPane {
                     }))
                     .child(TextView::new(&self.state)),
             )
+            .children(mini)
             .children(self.find_bar(cx).map(deferred))
     }
 }

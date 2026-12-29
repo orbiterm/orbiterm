@@ -176,6 +176,15 @@ pub struct TrashResult {
 }
 
 /// What Clean Up asks of the rest of the app. The ones with a default say "nothing known".
+/// What came of asking a chat's window to end it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EndChat {
+    Ended,
+    /// Edits to its env file aren't saved: the window asks about them, and the chat goes on.
+    EnvUnsaved,
+    NoWindow,
+}
+
 pub trait CleanupHost: Send + Sync + 'static {
     /// This build's sessions' roots among `pids` (Detached.sessionRoots; on Windows the terminals whose parent is the session host).
     fn session_roots(&self, pids: &[Pid]) -> Vec<SessionRoot>;
@@ -192,8 +201,8 @@ pub trait CleanupHost: Send + Sync + 'static {
         Vec::new()
     }
     fn brief(&self, sid: &str) -> Option<ChatBrief>;
-    /// Ends a chat as its window's End does. False when there is no window to end it.
-    fn end_chat(&self, sid: &str) -> bool;
+    /// Ends a chat as its window's End does.
+    fn end_chat(&self, sid: &str) -> EndChat;
     fn memory(&self) -> MemState;
     /// A fresh look at the memory (MemoryWatch.refresh).
     fn refresh_memory(&self) {}
@@ -1976,12 +1985,18 @@ impl Cleanup {
             }
             let bytes = Self::tree_bytes(root_pid);
             self.step(sid, "chat", "now", "", 0, 0);
-            if self.host.end_chat(sid) {
-                ending.push(Ending { row: row.clone(), bytes, root: root_pid, root_started });
-            } else {
-                bad += 1;
-                self.step(sid, "chat", "bad", &tp("cleanupNative.step.stopFail", &[("name", &row.ai_name)]), 0, 0);
-                logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "fail", "no window to end it"]);
+            match self.host.end_chat(sid) {
+                EndChat::Ended => ending.push(Ending { row: row.clone(), bytes, root: root_pid, root_started }),
+                EndChat::EnvUnsaved => {
+                    let why = t("cleanupNative.blocker.envUnsaved");
+                    self.step(sid, "chat", "skip", &tp("cleanupNative.step.leftAlone", &[("title", &row.json.title), ("why", &why)]), 0, 0);
+                    logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "skipped", "env changes not saved"]);
+                }
+                EndChat::NoWindow => {
+                    bad += 1;
+                    self.step(sid, "chat", "bad", &tp("cleanupNative.step.stopFail", &[("name", &row.ai_name)]), 0, 0);
+                    logs(&["end", "chat", &row.ai, &format!("\"{}\"", row.title), &format!("sid={sid}"), "fail", "no window to end it"]);
+                }
             }
         }
         let mut pending = ending;

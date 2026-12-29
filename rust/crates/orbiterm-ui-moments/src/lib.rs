@@ -18,6 +18,7 @@ pub mod demo;
 mod fire;
 pub mod levelup;
 pub mod model;
+mod pointer;
 pub mod reveal;
 pub mod screen;
 pub mod show;
@@ -28,7 +29,7 @@ pub use alarm::Alarm;
 pub use corner::Corner;
 pub use model::{Card, Moments, init};
 pub use screen::Screen;
-pub use strike::{Strike, locking, strike};
+pub use strike::{Strike, locking, strike, watching};
 pub use world::{Friend, Person, World};
 
 use gpui::prelude::*;
@@ -122,6 +123,13 @@ pub trait Badges: Send + Sync {
             .child(letter)
             .into_any_element()
     }
+    /// The same, as the reveal's burst shows it: its picture asked at `size`, drawn `shown` wide, `bright` times as bright (the
+    /// slam's white heat) and with a gleam a fraction `gleam` of the way across it, when it has one.
+    fn art_fx(&self, id: &str, tier: i64, _size: Pixels, shown: Pixels, _bright: f32, _gleam: Option<f32>) -> AnyElement {
+        self.art(id, tier, shown)
+    }
+    /// The takeover is over: let go of what the pictures of a reveal made.
+    fn rest(&self) {}
     /// Only its dark shape with its colour around the edge: what stands there until a reveal's burst.
     fn shadow(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
         let ((r, g, b), _) = self.glow(id, tier);

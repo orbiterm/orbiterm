@@ -17,6 +17,8 @@ const LONG: usize = 20_000;
 pub struct Line {
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
     brackets: Vec<(usize, u32)>,
+    /// Where the line is a comment or a string: what is typed there brings no list of words (`quickSuggestions`).
+    quiet: Vec<Range<usize>>,
 }
 
 /// The colours of one buffer. What each line starts in (a comment, a string; how deep in brackets) is worked out only as far
@@ -90,6 +92,9 @@ impl Syntax {
         for (r, kind) in runs {
             gap(at..r.start, &mut out);
             at = r.end;
+            if matches!(kind, highlight::Kind::Comment | highlight::Kind::String) {
+                out.quiet.push(r.clone());
+            }
             let style = if kind == highlight::Kind::Comment { tag.unwrap_or(highlight::style(kind)) } else { highlight::style(kind) };
             out.runs.push((r, style));
         }
@@ -103,6 +108,13 @@ impl Syntax {
         let start = self.starts.borrow()[row];
         let out = self.lex(&line, start).0;
         (line, out)
+    }
+
+    /// Whether a place of the text is in a comment or a string.
+    pub fn quiet(&self, at: usize) -> bool {
+        let row = self.text.offset_to_point(at.min(self.text.len())).row;
+        let col = at - self.text.line_start_offset(row);
+        self.line(row).1.quiet.iter().any(|r| r.start < col && col <= r.end)
     }
 
     /// The bracket at (or right before) a place in the text and the one it belongs to, when that is not far away.

@@ -103,6 +103,8 @@ pub struct Picker {
     /// The tabs: an emoji, a name and the row its group starts at.
     tabs: Vec<(String, String, usize)>,
     scroll: UniformListScrollHandle,
+    /// Whose words the list uses: the chat's (`messages.emoji`) or the profile comments' (`comments.emoji`).
+    words: &'static str,
     _search: Subscription,
 }
 
@@ -117,7 +119,16 @@ impl Focusable for Picker {
 
 impl Picker {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t("messages.emoji.find")));
+        Self::worded("messages.emoji", window, cx)
+    }
+
+    /// The list under a comment box: its search, recents and empty result say what the comments' own page says.
+    pub fn for_comments(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::worded("comments.emoji", window, cx)
+    }
+
+    fn worded(words: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t(&format!("{words}.find"))));
         let sub = cx.subscribe_in(&find, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
                 let q = input.read(cx).value().trim().to_owned();
@@ -130,7 +141,7 @@ impl Picker {
             }
             _ => {}
         });
-        let mut picker = Picker { search: find, rows: Vec::new(), tabs: Vec::new(), scroll: UniformListScrollHandle::new(), _search: sub };
+        let mut picker = Picker { search: find, rows: Vec::new(), tabs: Vec::new(), scroll: UniformListScrollHandle::new(), words, _search: sub };
         picker.show("", cx);
         picker
     }
@@ -144,7 +155,7 @@ impl Picker {
             let recent: Vec<usize> = Messages::recent_emoji().iter().filter_map(|r| all.list.iter().position(|e| e.ch == *r)).collect();
             if !recent.is_empty() {
                 self.tabs.push(("🕘".into(), t("messages.emoji.recentTitle"), 0));
-                rows.push(Row::Heading(t("messages.emoji.recent")));
+                rows.push(Row::Heading(t(&format!("{}.recent", self.words))));
                 cells(recent, &mut rows);
             }
             for (g, name) in all.groups.iter().enumerate() {
@@ -196,7 +207,7 @@ impl Picker {
                         .on_click(cx.listener(move |_, _, _, cx| Self::pick(id, cx)))
                 }))
                 .into_any_element(),
-            _ => line.items_center().justify_center().text_color(c("dim")).child(t("messages.emoji.none")).into_any_element(),
+            _ => line.items_center().justify_center().text_color(c("dim")).child(t(&format!("{}.none", self.words))).into_any_element(),
         }
     }
 }

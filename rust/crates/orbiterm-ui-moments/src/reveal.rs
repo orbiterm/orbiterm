@@ -161,6 +161,34 @@ impl Sparks {
     }
 }
 
+/// CSS's `cubic-bezier(x1, y1, x2, y2)` at time `t` (0..1).
+fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+    let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s).powi(2) + 3.0 * b * s * s * (1.0 - s) + s.powi(3);
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.0;
+        if at(x1, x2, mid) < t { lo = mid } else { hi = mid }
+    }
+    at(y1, y2, (lo + hi) / 2.0)
+}
+
+/// The badge's white-hot slam on the burst (`rv-reveal`, 0.6 s, each of its two steps on the page's curve): its scale and how
+/// much brighter it is, both settling at 1.
+fn slam(after: f32) -> (f32, f32) {
+    let p = after / 600.0;
+    if p >= 1.0 {
+        return (1.0, 1.0);
+    }
+    let (from, to, local) = if p < 0.45 { ((1.22, 2.6), (0.94, 1.3), p / 0.45) } else { ((0.94, 1.3), (1.0, 1.0), (p - 0.45) / 0.55) };
+    let e = bezier(0.2, 0.9, 0.3, 1.3, local);
+    (from.0 + (to.0 - from.0) * e, from.1 + (to.1 - from.1) * e)
+}
+
+/// How far the gleam has crossed the badge (0..1): it crosses at 0.45 s and again at 3.2 s, 1.1 s each, ease-in-out.
+fn gleam_at(after: f32) -> Option<f32> {
+    [450.0, 3200.0].into_iter().find(|at| (*at..*at + 1100.0).contains(&after)).map(|at| bezier(0.42, 0.0, 0.58, 1.0, (after - at) / 1100.0))
+}
+
 /// Rays turning behind the badge, each one fading out along its length.
 fn rays(window: &mut Window, mid: Point<Pixels>, radius: f32, wide: f32, every: f32, turn: f32, color: Hsla) {
     let (from, upto) = (0.12 * radius, 0.62 * radius);
@@ -259,6 +287,11 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
             rays(window, mid, art * 1.838, wide, every, turn / round, soft.opacity(k * come));
             rays(window, mid, art * 1.556, 1.5, 11.0, 7.0 - turn / 40.0, main.opacity(0.22 * come));
             let pulse = if calm { 0.0 } else { 0.5 - 0.5 * ((after - 300.0).max(0.0) / 2600.0 * TAU).cos() };
+            // The slam's own glow (drop-shadow 0 0 4vh) fading over its first steps.
+            if !calm && after < 270.0 {
+                let r = px(art / 2.0 * slam(after).0);
+                window.paint_drop_shadows(Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(soft.opacity(1.0 - after / 270.0), px(h * 0.04))]);
+            }
             light(window, mid, px(art * 0.85 * (0.95 + 0.11 * pulse)), main.opacity(0.42 + 0.1 * pulse));
             light(window, mid, px(art * 0.5), soft.opacity(0.35));
             for (delay, long, line) in [(0.0, 750.0, 0.005), (120.0, 1000.0, 0.0025)] {
@@ -267,7 +300,17 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
                     let e = 1.0 - (1.0 - p).powi(3);
                     let r = px(art / 2.0 * (0.6 + 2.8 * e));
                     let ring = Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0));
-                    window.paint_quad(quad(ring, r, transparent_black(), px(h * line * (0.6 + 2.8 * e)), soft.opacity(0.9 * (1.0 - e)), BorderStyle::default()));
+                    let (grow, fade) = (0.6 + 2.8 * e, 1.0 - e);
+                    // box-shadow: 0 0 3vh outside it (drawn as rings of less and less light) and inset 0 0 3vh inside it.
+                    const SOFT: usize = 8;
+                    for i in (1..=SOFT).rev() {
+                        let (out, k) = (px(h * 0.03 * grow * i as f32 / SOFT as f32), 1.0 - i as f32 / (SOFT as f32 + 1.0));
+                        let (far, width) = (r + out, px(h * 0.03 * grow / SOFT as f32) + px(1.0));
+                        let outer = Bounds::new(point(mid.x - far, mid.y - far), size(far * 2.0, far * 2.0));
+                        window.paint_quad(quad(outer, far, transparent_black(), width, main.opacity(0.8 * fade * k * k * 0.5), BorderStyle::default()));
+                    }
+                    window.paint_inset_shadows(ring, Corners::all(r), &[BoxShadow { inset: true, ..glow(main.opacity(0.6 * fade), px(h * 0.03 * grow) / 2.0) }]);
+                    window.paint_quad(quad(ring, r, transparent_black(), px(h * line * grow), soft.opacity(0.9 * fade), BorderStyle::default()));
                 }
             }
         } else {
@@ -276,7 +319,11 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
     });
     let tremble = if calm || hit { 0.0 } else { along(&[(0.86, 0.0), (0.9, -0.0035), (0.94, 0.0035), (0.97, -0.002), (1.0, 0.0)], build.max(0.86)) };
     let art = if hit {
-        div().size_full().child(hooks.art(&badge.id, badge.tier, px(side)))
+        // It slams in big, white-hot and settles; a gleam crosses its face twice.
+        let (scale, bright) = if calm { (1.0, 1.0) } else { slam(after) };
+        let shown = side * scale;
+        let gleam = if calm { None } else { gleam_at(after) };
+        div().size_full().child(div().absolute().left(px((side - shown) / 2.0)).top(px((side - shown) / 2.0)).child(hooks.art_fx(&badge.id, badge.tier, px(side), px(shown), bright, gleam)))
     } else {
         // Only its shadow; the badge itself is drawn unseen, so its picture is there for the burst.
         let shown = along(&[(0.0, 0.0), (0.35, 0.85), (1.0, 1.0)], build);

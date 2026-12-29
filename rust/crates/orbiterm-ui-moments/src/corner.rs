@@ -450,6 +450,10 @@ impl Corner {
         let (hot, amber) = (hex(HOT), hex(AMBER));
         let hits = moments.read(cx).hits_face.clone();
         let Some(first) = hits.first().cloned() else { return (hot, None, div()) };
+        let shield_say = match moments.read(cx).shield_left() {
+            left if left > 0 => tp("messages.fired.shield", &[("clock", &crate::attack::mmss(left))]),
+            _ => String::new(),
+        };
         let tag = |text: String| Tag { ink: hex(0x1a0d00), glow: hot, ..Tag::new(text, amber) };
         let foot = |shield: Option<AnyElement>, fire: Option<AnyElement>| div().flex().flex_wrap().items_center().justify_between().gap_x(u(12.0)).gap_y(u(8.0)).pt(u(10.0)).px(u(12.0)).pb(u(12.0)).child(div().children(shield)).children(fire);
         if hits.len() == 1 {
@@ -486,7 +490,8 @@ impl Corner {
                 )
                 .child(foot(shield, Some(fire_back(&first.fid, false))));
             let fid = first.fid.clone();
-            return (hot, Some((tp("messages.fired.openWith", &[("name", &name)]), Box::new(move |m, cx| m.open_chat_of_hit(&fid, cx)))), body);
+            let aria = tp("messages.fired.aria", &[("name", &name), ("ago", &ago(first.at)), ("shield", &shield_say)]);
+            return (hot, Some((t("messages.openChat"), Box::new(move |m, cx| m.open_chat_of_hit(&fid, cx)))), div().child(div().id("fired-card").aria_label(aria).child(body)));
         }
         let since = div().child(small(tp("messages.fired.since", &[("clock", &clock(hits.iter().map(|h| h.at).min().unwrap_or(first.at)))])));
         let mut rows = div().flex().flex_col().pt(u(6.0)).px(u(6.0));
@@ -523,7 +528,9 @@ impl Corner {
         let shield = shield_chip(cx);
         let tag = tag(tp("messages.fired.manyTag", &[("count", &hits.len().to_string())]));
         let end = if shield.is_some() { foot(shield, None) } else { div().h(u(6.0)) };
-        (hot, None, div().child(head(tag, since, None, vec![self.close()])).child(rows).child(end))
+        let who = names(&hits.iter().map(|h| name_of(moments.read(cx), h)).collect::<Vec<_>>());
+        let aria = format!("{} {shield_say}", tp("messages.fired.many", &[("count", &hits.len().to_string()), ("names", &who)])).trim().to_owned();
+        (hot, None, div().child(div().id("fired-card").aria_label(aria).child(head(tag, since, None, vec![self.close()])).child(rows).child(end)))
     }
 
     // ---------- a shared env ----------

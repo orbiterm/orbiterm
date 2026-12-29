@@ -7,7 +7,7 @@ use crate::{desk, worktrees};
 use gpui::*;
 use orbiterm_base::{now_ms, proc};
 use orbiterm_engine::cleanup::{
-    ChatBrief, ChatCandidate, Cleanup, CleanupHost, GitWorktree, Leftover, MemState, RunawayItem, SessionRoot, TrashResult, Tree, WorktreeInfoLite, WorktreeProof,
+    ChatBrief, ChatCandidate, Cleanup, CleanupHost, EndChat, GitWorktree, Leftover, MemState, RunawayItem, SessionRoot, TrashResult, Tree, WorktreeInfoLite, WorktreeProof,
 };
 use orbiterm_engine::memory;
 use orbiterm_engine::runaways::{Item as RunawayFound, Left as LeftFound};
@@ -35,7 +35,7 @@ struct Facts {
 struct AppHost {
     facts: Arc<Mutex<Facts>>,
     found: Arc<Mutex<Found>>,
-    ends: async_channel::Sender<(String, SyncSender<bool>)>,
+    ends: async_channel::Sender<(String, SyncSender<EndChat>)>,
 }
 
 /// The programs of an Orbiterm: this one, and the installed one that may run beside it.
@@ -86,9 +86,10 @@ impl CleanupHost for AppHost {
         self.facts.lock().briefs.iter().find(|b| b.id == sid).cloned()
     }
 
-    fn end_chat(&self, sid: &str) -> bool {
+    fn end_chat(&self, sid: &str) -> EndChat {
         let (tx, answer) = sync_channel(1);
-        self.ends.try_send((sid.to_owned(), tx)).is_ok() && answer.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
+        let asked = self.ends.try_send((sid.to_owned(), tx)).is_ok();
+        asked.then(|| answer.recv_timeout(Duration::from_secs(5)).ok()).flatten().unwrap_or(EndChat::NoWindow)
     }
 
     fn memory(&self) -> MemState {
@@ -383,12 +384,13 @@ fn look(hub: &Entity<Hub>, cx: &mut App) -> Facts {
 }
 
 /// Ends the chat the user ticked, as its End button does. False: it isn't there, or it is at work.
-fn end_chat(sid: &str, cx: &mut App) -> bool {
+fn end_chat(sid: &str, cx: &mut App) -> EndChat {
     let hub = Hub::global(cx);
     let pid = hub.read(cx).chats.briefs.get(sid).filter(|b| b.live && b.status == "idle").and_then(|b| b.pid);
-    let Some(name) = pid.and_then(session::hosting).map(|s| s.name()) else { return false };
-    let Some(main) = crate::window::main_window(cx) else { return false };
-    let mut ended = false;
-    let _ = main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| ended = w.close_at(id, window, cx)));
-    ended
+    let Some(name) = pid.and_then(session::hosting).map(|s| s.name()) else { return EndChat::NoWindow };
+    let Some(main) = crate::window::main_window(cx) else { return EndChat::NoWindow };
+    let mut end = EndChat::NoWindow;
+    // Only edits not saved keep a terminal that is there from closing.
+    let _ = main.update(cx, |_, window, cx| desk::with(&name, window, cx, |w, id, window, cx| end = if w.close_at(id, window, cx) { EndChat::Ended } else { EndChat::EnvUnsaved }));
+    end
 }

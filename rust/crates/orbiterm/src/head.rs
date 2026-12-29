@@ -245,8 +245,8 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
     if let Some(b) = &f.brief {
         row = row.when(!b.spark.is_empty() && f.width > 72.0, |d| d.child(spark(&b.spark, color)));
         buttons = buttons
-            .child(square("copy-reply", Ok(icons::COPY), false, false, t("chat.help.copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)))
-            .child(square("read-reply", Err(t("chat.reader.button")), false, false, t("chat.help.speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
+            .child(square("copy-reply", Ok(icons::COPY), false, false, keyed("chat.help.copyReply", "copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)))
+            .child(square("read-reply", Err(t("chat.reader.button")), false, false, keyed("chat.help.speedRead", "speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
     }
     let (dot, help) = env_facts(f, cx);
     buttons = buttons.child(square("env", Err("env".into()), false, dot, help, c("amber")).on_click(act(f.id, Workspace::env_files, cx)));
@@ -256,16 +256,28 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
     }
     let pinned = crate::pin::is(cx.entity_id(), cx);
     buttons = buttons.child(square("pin", Ok(icons::PIN), pinned, false, t(if pinned { "chat.help.pinOff" } else { "chat.help.pinOn" }), color).on_click(act(f.id, pin, cx)));
-    let end = t(if f.brief.is_some() { "chat.help.endChat" } else { "chat.help.endTerminal" });
+    let end = t(if f.brief.is_some() { "chat.help.endChat" } else if cfg!(windows) { "chat.help.endTerminalWin" } else { "chat.help.endTerminal" });
     buttons = buttons.child(square("end", Ok(icons::POWER), false, false, end, c("red")).on_click(act(f.id, Workspace::ask_end, cx)));
     div().flex_none().w_full().child(first).child(row.child(buttons))
+}
+
+/// A button's help with its shortcut: the Mac's text carries its own glyphs; Windows says it in its own words and keys.
+fn keyed(key: &str, action: &str) -> String {
+    if !cfg!(windows) {
+        return t(key);
+    }
+    let keys = orbiterm_model::shortcuts::Shortcuts::default();
+    let label = keys.label(&keys.combo(action));
+    let text = t(&format!("{key}.win"));
+    if label.is_empty() { text } else { format!("{text} ({label})") }
 }
 
 /// Whether the env button has a dot (edits not saved, a friend's change not looked at), and what it says.
 fn env_facts(f: &Facts, cx: &App) -> (bool, String) {
     let (unsaved, unseen) = (env::unsaved(&f.cwd, cx), env::unseen(&f.cwd, cx));
     let more = if unsaved { t("chat.help.envUnsaved") } else { String::new() };
-    (unsaved || unseen, format!("{}{more}", t("chat.help.env")))
+    // Windows names its own keys (Ctrl+Shift+E), as env.js does.
+    (unsaved || unseen, format!("{}{more}", t(if cfg!(windows) { "env.tip.open" } else { "chat.help.env" })))
 }
 
 /// The slim bar of a terminal in a split.
@@ -294,6 +306,11 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             })
     };
     let env = env_facts(f, cx).0;
+    let env_help = {
+        let keys = orbiterm_model::shortcuts::Shortcuts::default();
+        let unsaved = if env::unsaved(&f.cwd, cx) { format!(" {}", t("tabs.envUnsaved")) } else { String::new() };
+        format!("{} ({}).{unsaved}", t("tabs.envFiles"), keys.label(&keys.combo("envFiles")))
+    };
     let pinned = crate::pin::is(cx.entity_id(), cx);
     let chips = [worktrees::chip(f, true, cx), accounts::chip(f, true, cx)].map(|c| c.filter(|_| f.width > 34.0));
     let drag = PaneDrag(id, title.clone().into());
@@ -332,10 +349,10 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             d.when(f.width > 37.0, |d| d.child(div().flex().flex_none().max_w(em(16.0)).overflow_hidden().child(counts(b))))
                 .when(f.width > 27.0, |d| d.child(context(b, 36.0)))
                 .child(div().flex_none().text_color(c("txt")).child(fmt::tokens(b.ctx as f64)))
-                .child(small("read", Err(t("tabs.readButton")), t("tabs.speedRead"), c("accent-soft")).on_click(act(id, Workspace::speed_read, cx)))
+                .child(small("read", Err(t("tabs.readButton")), keyed("tabs.speedRead", "speedRead"), c("accent-soft")).on_click(act(id, Workspace::speed_read, cx)))
                 .child(small("copy", Ok(icons::COPY), t("tabs.copyReply"), c("accent-soft")).on_click(act(id, Workspace::copy_reply, cx)))
         })
-        .child(small("env", Err(if env { "env•".into() } else { "env".into() }), t("tabs.envFiles"), c("amber")).on_click(act(id, Workspace::env_files, cx)))
+        .child(small("env", Err(if env { "env•".into() } else { "env".into() }), env_help, c("amber")).on_click(act(id, Workspace::env_files, cx)))
         .when(f.brief.is_some(), |d| {
             let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
             d.child(small("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), help, c(if starred { "amber" } else { "accent-soft" })).on_click(act(id, Workspace::star, cx)))

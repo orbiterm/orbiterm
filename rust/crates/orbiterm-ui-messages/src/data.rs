@@ -4,6 +4,14 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone, Timelike};
 use orbiterm_base::{i18n, t, tp};
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The admin's moderation mode is on: the friends page shows who is invisible.
+static MODERATING: AtomicBool = AtomicBool::new(false);
+
+pub fn set_moderating(on: bool) {
+    MODERATING.store(on, Ordering::Relaxed);
+}
 
 pub fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
@@ -186,9 +194,9 @@ impl Friend {
         self.unread + self.atk_unseen + self.nudge.unread
     }
 
-    /// Someone's "invisible" reads as offline (only moderation is told).
+    /// Someone's "invisible" reads as offline, unless the admin's moderation mode is on (moderation.js `seen`).
     pub fn seen(&self) -> &str {
-        if self.presence == "invisible" { "offline" } else { &self.presence }
+        if self.presence == "invisible" && !MODERATING.load(Ordering::Relaxed) { "offline" } else { &self.presence }
     }
 
     pub fn on(&self) -> bool {

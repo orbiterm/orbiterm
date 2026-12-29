@@ -13,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 const SHAKE: f32 = 280.0;
 /// The cracks draw out from the impact, and seal at the end.
 const CRACK: f32 = 220.0;
-const FADE: f32 = 700.0;
+const FADE: f32 = hit_ms::SEAL as f32;
 
 pub struct Strike {
     /// Drawn over the card, which is `relative` and lets every click through it.
@@ -27,6 +27,26 @@ pub struct Strike {
 /// Their button is locking on: what it stands in stays in sight without the pointer, so it can be taken back.
 pub fn locking(id: &str, cx: &App) -> bool {
     Moments::global(cx).is_some_and(|m| m.read(cx).button(id) == Button::Locking)
+}
+
+/// Their page (a profile) is on the screen: a hit on them is a toast then, not the plate on the screen (attack.js `spots`). Put it
+/// inside the card; it draws nothing.
+pub fn watching(id: &str, cx: &App) -> Option<AnyElement> {
+    let moments = Moments::global(cx)?;
+    let id = id.to_owned();
+    Some(
+        canvas(
+            move |b, window, cx| {
+                if window.content_mask().bounds.intersects(&b) {
+                    moments.update(cx, |m, _| m.in_sight(&id));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
+    )
 }
 
 /// `picture`: where their picture is on the card (left, top, side).

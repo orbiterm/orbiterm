@@ -159,6 +159,8 @@ pub struct Notice {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Place {
     Friends,
+    /// A person's profile page: removing a friend fails with its own words.
+    Profile,
     Banner,
     Notice,
     Chat,
@@ -1208,6 +1210,7 @@ impl Messages {
         let text = match place {
             Place::Chat if e.is_offline() => t("messages.remove.offline"),
             Place::Chat => t(chat),
+            Place::Profile => t("profile.toast.removeFailed"),
             _ => e.message(),
         };
         layer::toast_error(text, cx);

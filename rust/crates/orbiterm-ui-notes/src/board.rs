@@ -740,7 +740,7 @@ impl NotesBoard {
         let aria = if coming { t("notes.tile.loading") } else { note.title.clone() };
         let (open, menu) = (id.clone(), id.clone());
         let carried = Carried { tile: n.clone(), side };
-        page(n, side, Some((whose.join(" · "), coming)), marks, label.into_iter().collect(), crate::motion::sweep(SharedString::from(format!("sweep-{id}")), window, cx), cx)
+        page(n, side, Some((whose.join(" · "), coming)), marks, label.into_iter().collect(), crate::motion::sweep(window, cx), cx)
             .id(SharedString::from(format!("note-{id}")))
             .role(Role::ListItem)
             .aria_label(aria)

@@ -513,6 +513,9 @@ impl EditorModel {
         self.update_keys();
         if let Some(n) = say {
             self.say(n);
+        } else if cfg!(windows) && self.st.lock().open.as_ref().is_some_and(|o| o.hard_linked) {
+            // Windows says it as the file opens (env.js); the band says it too.
+            self.say(Notice::Error(Msg::new("env.locked.copy.w")));
         }
         self.sync.notify();
         // What waited for the edits applies now; and the file is watched.

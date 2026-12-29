@@ -4,6 +4,7 @@
 use crate::blaze::{self, Blaze};
 use crate::levelup::{DECRYPT_MS, Kind, LAND_MS, OUT_MS, Takeover};
 use crate::model::Moments;
+use crate::pointer::Pointer;
 use crate::reveal::{self, Sparks};
 use crate::{hex, rgb};
 use gpui::prelude::*;
@@ -208,13 +209,14 @@ pub struct Screen {
     running: Vec<Running>,
     noise: Option<Arc<RenderImage>>,
     blaze: Blaze,
+    pointer: Pointer,
     _watch: Subscription,
 }
 
 impl Screen {
     pub fn new(moments: Entity<Moments>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&moments, |_, _, cx| cx.notify());
-        Self { moments, running: Vec::new(), noise: None, blaze: Blaze::default(), _watch: watch }
+        Self { moments, running: Vec::new(), noise: None, blaze: Blaze::default(), pointer: Pointer::default(), _watch: watch }
     }
 
     fn running(&mut self, tk: &Takeover, cx: &App) -> &Running {
@@ -242,7 +244,12 @@ impl Render for Screen {
         }
         let strips = self.blaze.strips.clone();
         let root = div().size_full().relative().overflow_hidden();
+        // No pointer over a takeover that takes no click yet.
+        self.pointer.want_hidden(takeover.as_ref().is_some_and(|tk| !tk.free) && window.is_window_active());
         let Some(tk) = takeover else {
+            if !self.running.is_empty() {
+                crate::badges().rest();
+            }
             self.running.clear();
             return root
                 .child(canvas(|_, _, _| {}, move |b, _, window, _| {

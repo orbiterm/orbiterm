@@ -4,6 +4,7 @@
 pub mod ask;
 pub mod caption;
 pub mod chart;
+pub mod code;
 pub mod controls;
 pub mod fmt;
 pub mod hub;

@@ -42,6 +42,8 @@ pub mod hit_ms {
     pub const BURN: u64 = 2500;
     pub const FLASH: u64 = 80;
     pub const CRACK: u64 = 15_400;
+    /// The cracks fade over this long before `CRACK`.
+    pub const SEAL: u64 = 700;
     pub const STALE: u64 = 1000;
 }
 
@@ -364,6 +366,11 @@ impl Moments {
         if self.block_of(id).is_some() { Button::Dim } else { Button::Ready }
     }
 
+    /// How long ago (ms) your ship at them left, until the cracks it makes have sealed.
+    pub fn flown(&self, id: &str) -> Option<u128> {
+        self.attacks.flights.get(id).map(|f| f.t0.elapsed().as_millis())
+    }
+
     /// Why a friend can't be fired at, if so.
     pub fn block_of(&self, id: &str) -> Option<Block> {
         status(&self.world, self.world.friend(id)?, &self.attacks.daily_max)
@@ -611,7 +618,10 @@ impl Moments {
                 }
             });
         };
-        at(hit_ms::LAUNCH, false, |_, _, _| crate::sample("attack-launch", 0.5, 0.0));
+        at(hit_ms::LAUNCH, false, |_, _, cx| {
+            crate::sample("attack-launch", 0.5, 0.0);
+            cx.notify();
+        });
         for ms in hit_ms::MARKS {
             at(ms, false, |_, _, cx| {
                 crate::sample("attack-hitmark", 0.4, 0.0);
@@ -626,6 +636,8 @@ impl Moments {
             cx.notify();
         });
         at(hit_ms::TOAST, false, |m, id, cx| m.hit_said(id, cx));
+        // The cards stand still by now: they are drawn again for the cracks to seal (strike.rs).
+        at(hit_ms::CRACK - hit_ms::SEAL, false, |_, _, cx| cx.notify());
         at(hit_ms::CRACK + 300, true, |m, id, cx| {
             m.attacks.flights.remove(id);
             cx.notify();

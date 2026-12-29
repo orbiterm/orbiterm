@@ -71,6 +71,8 @@ pub struct ChatsView {
     reach: Rc<Cell<bool>>,
     /// The shared envs' row, once their panel runs.
     envs: Option<Subscription>,
+    /// What Source Control found: the changes chip on the cards.
+    scm: Entity<git::Last>,
     _subs: Vec<Subscription>,
 }
 
@@ -80,7 +82,9 @@ impl ChatsView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = Hub::global(cx);
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("chats.search.placeholder")));
+        let scm = git::last(cx);
         let subs = vec![
+            cx.observe(&scm, |_, _, cx| cx.notify()),
             cx.subscribe(&hub, |this, _, event: &HubEvent, cx| {
                 if !matches!(event, HubEvent::Events) {
                     this.rebuild(cx);
@@ -126,6 +130,7 @@ impl ChatsView {
             place: Rc::default(),
             reach: Rc::default(),
             envs: None,
+            scm,
             _subs: subs,
         };
         this.rebuild(cx);
@@ -422,6 +427,7 @@ impl ChatsView {
         Some(
             div()
                 .id("rename")
+                .aria_label(t("chats.rename.aria"))
                 .w_full()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -622,11 +628,55 @@ impl ChatsView {
             .child(div().absolute().left_0().top_0().bottom_0().w(px(if ui::shape::current().soft_lines { 2.0 } else { 3.0 })).bg(stripe))
             .child(head)
             .children(rename.map(|d| d.mt(px(4.0))))
-            .when(!folded, |d| d.children(self.card_body(s, clash, hub)))
+            .when(!folded, |d| d.children(self.card_body(s, clash, hub, self.changes_chip(s, cx))))
             .children(self.ring(&Stop::Card(s.id.clone())))
     }
 
-    fn card_body(&self, s: &SessionView, clash: Option<&Vec<String>>, hub: &Hub) -> Vec<AnyElement> {
+    /// The changes this chat's repo has, as Source Control counts them: the files it wrote (else all of them), their lines; a press
+    /// opens that repo there (git.js `gchip`).
+    fn changes_chip(&self, s: &SessionView, cx: &Context<Self>) -> Option<AnyElement> {
+        let scm = self.scm.read(cx);
+        let repo = scm.repos.iter().find(|r| r.sessions.iter().any(|x| x.id == s.id))?;
+        if repo.files.is_empty() {
+            return None;
+        }
+        let mine: Vec<_> = repo.files.iter().filter(|f| f.editors.iter().any(|e| *e == s.id)).collect();
+        let list: Vec<_> = if mine.is_empty() { repo.files.iter().collect() } else { mine };
+        let (add, del) = list.iter().fold((0, 0), |(a, d), f| (a + f.add.unwrap_or(0), d + f.del.unwrap_or(0)));
+        let count = list.iter().map(|f| f.path.as_str()).collect::<HashSet<_>>().len();
+        let root = repo.root.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!("changes-{}", s.id)))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .mt(px(4.0))
+                .px(px(7.0))
+                .py(px(2.0))
+                .border_1()
+                .border_color(ca("accent", 0.25))
+                .rounded(px(5.0))
+                .text_color(c("dim"))
+                .text_size(em(0.86))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|d| d.border_color(c("accent")).text_color(c("txt")))
+                .tooltip(ui::tip(tp("git.chip.open", &[("name", &repo.name)])))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    git::open_repo(&root, window, cx);
+                })
+                .child(icon(icons::SOURCE_CONTROL, 0.9, c("accent")))
+                .child(repo.name.clone())
+                .child(div().text_color(c("txt")).child(tp("git.chip.files", &[("count", &count.to_string())])))
+                .child(div().text_color(c("green")).child(format!("+{add}")))
+                .child(div().text_color(c("red")).child(format!("\u{2212}{del}")))
+                .into_any_element(),
+        )
+    }
+
+    fn card_body(&self, s: &SessionView, clash: Option<&Vec<String>>, hub: &Hub, chip: Option<AnyElement>) -> Vec<AnyElement> {
         let small = |text: String| one_line(text).text_color(c("dim")).text_size(em(0.88));
         let title = [&s.title, &s.last_prompt].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_else(|| "—".into());
         let path = if s.branch.is_empty() { s.cwd.clone() } else { format!("{}  ⎇ {}", s.cwd, s.branch) };
@@ -641,6 +691,9 @@ impl ChatsView {
         let mut body = vec![
             one_line(title).mt(px(4.0)).text_color(c("title")).into_any_element(),
             small(path).into_any_element(),
+        ];
+        body.extend(chip);
+        body.extend([
             self.action_line(s).into_any_element(),
             div()
                 .flex()
@@ -657,6 +710,7 @@ impl ChatsView {
                 .flex()
                 .flex_wrap()
                 .gap_x(px(10.0))
+                .gap_y(px(1.0))
                 .mt(px(4.0))
                 .text_color(c("dim"))
                 .text_size(em(0.88))
@@ -669,13 +723,12 @@ impl ChatsView {
                     let tip = if list.is_empty() { t("app.mem.title") } else { tp("app.mem.title.top", &[("list", &list.join(" · "))]) };
                     d.child(number("app.card.mem", fmt::bytes(memory), c("amber")).id("mem").tooltip(ui::tip(tip)))
                 })
-                .child(div().flex_1())
                 .when(s.tool.is_empty() || s.tool == "Claude Code", |d| {
-                    d.child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(fmt::usd(s.cost)))
+                    d.child(div().ml_auto().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(fmt::usd(s.cost)))
                 })
                 .into_any_element(),
             bars(&s.spark, hub.hue(&s.id)).h(px(20.0)).mt(px(5.0)).into_any_element(),
-        ];
+        ]);
         if !s.agents.is_empty() {
             let text = tp("app.card.agents", &[("running", &s.agents_running.to_string()), ("count", &s.agents.len().to_string())]);
             body.push(small(text).text_color(c("violet")).into_any_element());
@@ -821,7 +874,7 @@ impl ChatsView {
                             .invisible()
                             .group_hover(group, |s| s.visible())
                             .child(
-                                ui::icon_button("star", if r.row.fav { icons::STAR_FILL } else { icons::STAR }, t(if r.row.fav { "chats.star.remove" } else { "chats.star.add" }))
+                                ui::icon_button("star", if r.row.fav { icons::STAR_FILL } else { icons::STAR }, t(if r.row.fav { "chats.star.remove" } else { "chats.star.add.title" }))
                                     .size(em(1.8))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -893,7 +946,7 @@ impl ChatsView {
             .when(f.worktree.is_some(), |d| d.child(icon(icons::BRANCH, 0.95, c("accent-soft"))))
             .child(one_line(f.name.clone()).font_weight(FontWeight::BOLD))
             .when(f.total > 0, |d| d.child(div().flex_none().text_color(c("txt3")).text_size(em(0.9)).child(f.total.to_string())))
-            .when(f.pinned, |d| d.child(icon(icons::PIN, 0.95, ca("accent", 0.8))))
+            .when(f.pinned, |d| d.child(div().id("pinned").aria_label(t("chats.pin.aria")).child(icon(icons::PIN, 0.95, ca("accent", 0.8)))))
             .when(f.term_count > 0, |d| {
                 d.child(div().flex().flex_none().items_center().gap(em(0.2)).text_color(c("txt3")).text_size(em(0.9)).child(icon(icons::TERMINAL, 0.95, c("txt3"))).child(f.term_count.to_string()))
             })
@@ -973,7 +1026,10 @@ impl ChatsView {
     /// Where the saved chats begin: a label with "Hide ⌘B", or one wide button while they are folded.
     fn fold_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let key = self.hub.read(cx).list.chats_key.clone();
-        let bar = div().id("fold-bar").relative().children(self.ring(&Stop::Fold)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
+        let shut = !self.saved_shown;
+        let label = if shut { tp("chats.fold.show", &[("count", &self.list.saved.to_string())]) } else { t("chats.fold.hideAria") };
+        let hint = format!("{}{}", t(if shut { "chats.fold.title.show" } else { "chats.fold.title.hide" }), if key.is_empty() { String::new() } else { format!(" ({key})") });
+        let bar = div().id("fold-bar").relative().children(self.ring(&Stop::Fold)).cursor_pointer().aria_label(label).tooltip(ui::tip(hint)).on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
         if self.saved_shown {
             return bar
                 .flex()

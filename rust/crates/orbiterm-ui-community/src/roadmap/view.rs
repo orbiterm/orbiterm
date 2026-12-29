@@ -490,8 +490,8 @@ impl Roadmap {
     }
 
     /// Your task, above the board: the code to paste in your pull request's title, and where the code is.
-    fn mine_strip(&mut self, it: &Job, b: &Board, width: f32, cx: &mut Context<Self>) -> Div {
-        let Some(t_) = b.me.task.as_ref() else { return div() };
+    fn mine_strip(&mut self, it: &Job, b: &Board, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let Some(t_) = b.me.task.as_ref() else { return div().id("mine-strip") };
         let left = (t_.days - t_.day).max(0);
         let late = left <= 2;
         let id = it.id;
@@ -534,6 +534,8 @@ impl Roadmap {
                 )
         });
         div()
+            .id("mine-strip")
+            .aria_label(t("build.mine.aria"))
             .mb(p(24.0))
             .px(p(20.0))
             .py(p(16.0))
