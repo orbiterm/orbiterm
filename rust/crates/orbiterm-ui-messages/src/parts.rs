@@ -17,6 +17,18 @@ use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The nudge's drawing (messages.js GLYPH), a tick, and the "#" of an admin's plate.
+/// The chat box's and a line's tools, drawn as messages.js draws them.
+macro_rules! tool_icon {
+    ($name:ident, $width:literal, $body:literal) => {
+        pub const $name: &str = concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width=""#, $width, r#"" stroke-linecap="round" stroke-linejoin="round">"#, $body, "</svg>");
+    };
+}
+tool_icon!(EMOJI, "1.3", r#"<circle cx="8" cy="8" r="6.2"/><path d="M5.4 9.5c.7 1 1.6 1.5 2.6 1.5s1.9-.5 2.6-1.5"/><circle cx="5.9" cy="6.5" r=".9" fill="black" stroke="none"/><circle cx="10.1" cy="6.5" r=".9" fill="black" stroke="none"/>"#);
+tool_icon!(CODE, "1.3", r#"<path d="M5.2 4.3 1.6 8l3.6 3.7M10.8 4.3 14.4 8l-3.6 3.7M9.2 2.8 6.8 13.2"/>"#);
+tool_icon!(SEND, "1.8", r#"<path d="M2.6 8h9.6M8.4 4.1 12.3 8l-3.9 3.9"/>"#);
+tool_icon!(REPLY, "1.4", r#"<path d="M6.2 4 2.6 7.5 6.2 11M2.8 7.5h6.4c2.4 0 4.2 1.7 4.2 4.3"/>"#);
+tool_icon!(COPY, "1.4", r#"<rect x="5.3" y="5.3" width="8" height="8.6" rx="1.4"/><path d="M10.6 3.4V3a1.2 1.2 0 0 0-1.2-1.2H3.9A1.2 1.2 0 0 0 2.7 3v6.5a1.2 1.2 0 0 0 1.2 1.2h.4"/>"#);
+
 pub const NUDGE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/></svg>"#;
 pub const CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.4l2.9 2.9 6.1-6.6"/></svg>"#;
 const HASH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 10" fill="none" stroke="black" stroke-width="1.3" stroke-linecap="round"><path d="M2.75 .7v8.6M5.25 .7v8.6M.7 3.55h6.6M.7 6.45h6.6"/></svg>"#;
@@ -36,7 +48,7 @@ pub fn dot(presence: &str, size: f32, ground: Hsla) -> Div {
     let col = presence_color(presence);
     let base = div().relative().flex_none().size(u(size)).rounded_full();
     match presence {
-        "online" => base.bg(col).shadow(vec![BoxShadow { color: ca(data::presence_token(presence), 0.6), offset: point(px(0.0), px(0.0)), blur_radius: px(4.0), spread_radius: px(0.0), inset: false }]),
+        "online" => base.bg(col).shadow(vec![BoxShadow { color: ca(data::presence_token(presence), 0.75), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]),
         "idle" => base.bg(col).child(div().absolute().top(u(size * -0.1)).left(u(size * -0.1)).size(u(size * 0.65)).rounded_full().bg(ground)),
         "dnd" => base.bg(col).child(div().absolute().left(u(size * 0.2)).top(u(size * 0.4)).w(u(size * 0.6)).h(u(size * 0.2)).rounded_full().bg(ground)),
         _ => base.border_1().border_color(col),
@@ -102,16 +114,17 @@ pub fn level_chip(level: i64) -> Div {
 pub fn count_chip(n: i64) -> Div {
     div()
         .flex_none()
-        .min_w(u(17.0))
-        .h(u(17.0))
-        .px(u(5.0))
+        .min_w(u(16.0))
+        .h(u(16.0))
+        .px(u(4.0))
         .flex()
         .items_center()
         .justify_center()
-        .rounded_full()
-        .bg(c("accent"))
-        .text_color(c("ink"))
-        .font_family(mono())
+        .rounded(u(8.0))
+        .bg(c("warn"))
+        .text_color(white())
+        .shadow(vec![BoxShadow { color: ca("warn", 0.6), offset: point(px(0.0), px(0.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+        .font_family(sans())
         .text_size(u(10.5))
         .line_height(relative(1.0))
         .font_weight(FontWeight::BOLD)
@@ -122,8 +135,9 @@ pub fn count_chip(n: i64) -> Div {
 pub fn admin_mark() -> Stateful<Div> {
     const HEIGHT: f32 = 14.0;
     const CELL: f32 = 9.5;
-    let slanted = |color: Hsla| {
+    let slanted = |color: Hsla, grow: f32| {
         canvas(|_, _, _| {}, move |b, _, window, _| {
+            let b = Bounds::new(b.origin + point(px(grow), px(grow)), size(b.size.width - px(2.0 * grow), b.size.height - px(2.0 * grow)));
             // CSS's skewX(-12deg) about the middle.
             let dx = b.size.height * 0.2126 / 2.0;
             let mut path = PathBuilder::fill();
@@ -157,13 +171,19 @@ pub fn admin_mark() -> Stateful<Div> {
         .text_color(rgb(0xfff1de))
         .aria_label(label.clone())
         .tooltip(ui::tip(label))
-        .child(slanted(rgb(0x0f0907).into()))
+        .child(slanted(rgba(0xfff1de42).into(), 0.0))
+        .child(slanted(rgb(0x0f0907).into(), 1.0))
         .child(div().pl(u(5.0)).pr(u(4.0)).child("root"))
-        .child(div().relative().h_full().w(u(CELL)).flex().items_center().justify_center().child(slanted(rgb(0xff8a1a).into())).child(div().relative().child(svg().data(HASH.as_bytes()).w(u(6.4)).h(u(8.0)).text_color(rgb(0x1a0d00)))))
+        .child(div().relative().h_full().w(u(CELL)).flex().items_center().justify_center().child(slanted(rgb(0xff8a1a).into(), 0.0)).child(div().relative().child(svg().data(HASH.as_bytes()).w(u(6.4)).h(u(8.0)).text_color(rgb(0x1a0d00)))))
 }
 
 /// A catalog text with its tags and values as one text: the bold in `hi`, the quoted in the quiet colour.
 pub fn rich(src: &str, values: &[(&str, &str)]) -> StyledText {
+    rich_as(src, values, c("hi"), FontWeight::BOLD)
+}
+
+/// `rich` with the bold words in another colour and weight.
+pub fn rich_as(src: &str, values: &[(&str, &str)], bold: Hsla, weight: FontWeight) -> StyledText {
     let mut text = String::new();
     let mut marks = Vec::new();
     for (s, tone) in data::rich(src, values) {
@@ -171,7 +191,7 @@ pub fn rich(src: &str, values: &[(&str, &str)]) -> StyledText {
         text.push_str(&s);
         let style = match tone {
             Tone::Plain => continue,
-            Tone::Bold => HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::BOLD), ..Default::default() },
+            Tone::Bold => HighlightStyle { color: Some(bold), font_weight: Some(weight), ..Default::default() },
             Tone::Quote => HighlightStyle { color: Some(c("txt2")), ..Default::default() },
         };
         marks.push((from..text.len(), style));
@@ -228,7 +248,7 @@ pub fn act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, 
         .line_height(relative(1.0))
         .whitespace_nowrap()
         .map(|d| match look {
-            Look::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).hover(|s| s.border_color(c("accent-soft")).bg(c("accent-soft"))),
+            Look::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).shadow(vec![BoxShadow { color: ca("accent", 0.28), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]).hover(|s| s.border_color(c("accent-soft")).bg(c("accent-soft"))),
             Look::Quiet => d.border_color(transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi"))),
             _ => d.border_color(ca("accent", 0.34)).bg(black().opacity(0.22)).text_color(c("txt")).hover(|s| s.border_color(ca("accent", 0.7)).bg(ca("accent", 0.1)).text_color(c("hi"))),
         })

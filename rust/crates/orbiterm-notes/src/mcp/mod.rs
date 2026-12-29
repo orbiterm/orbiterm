@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 /// Everything the server needs to know about this build.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// One socket and one token per build (installed app "", staging "s", a development run…), as the sessions are.
-    /// See `new` for the copy that runs beside the installed app.
+    /// One socket, one token and one name in the AIs' settings per build: "" is the installed app, a trial beside it has a tag, or it
+    /// would put itself in the installed app's place there.
     pub tag: String,
     /// The app's executable, as the AIs run it (`<exe> --mcp-bridge`).
     pub exe: PathBuf,
@@ -42,9 +42,6 @@ pub struct Config {
 
 impl Config {
     pub fn new(tag: &str, exe: PathBuf, session_prefixes: Vec<String>) -> Self {
-        // The plain names (`orbiterm`, `orbiterm-notes`) are the installed app's in the AIs' settings. A copy that works in a folder of
-        // its own beside it goes by another one, or it would put itself in the installed app's place there.
-        let tag = if tag.is_empty() && orbiterm_base::paths::legacy_data().is_none_or(|d| d != orbiterm_base::paths::data()) { "rust" } else { tag };
         Self { tag: tag.to_owned(), exe, session_prefixes, dir: orbiterm_base::paths::data().join("mcp") }
     }
 

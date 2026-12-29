@@ -1,42 +1,45 @@
-//! The spaceship attack on the screen: the show (the ship, its shots, the cockpit's frame, the glass that cracks and seals) as a
-//! film of the original 3D scene, and over it the strips: LOCKED ON, LOCK LOST, DANGER, and the plate of your own hit (attack.css).
-//! Every click passes through the window it is in. With reduced motion there is no ship: two still pictures fade in and out.
+//! The spaceship attack on the screen: the show (the ship, its shots, the cockpit's frame, the glass that cracks and seals), and over
+//! it the strips (strips.rs). Every click passes through the window it is in. On the Mac the show is drawn live (`show3d`), made
+//! ready while the lock-on is held back; if that fails or is late, and with reduced motion, two still pictures fade in and out
+//! instead. On Windows it is a film: compiling the shaders on a weak GPU takes longer than the lock-on may wait.
 //!
-//! `assets/show.bin` was made from the original scene (attack3d/scene3d.js), drawn without its noise at 1600x960 and 30 frames a
-//! second from -1600 ms on the show's clock: "OSHW", then width, height, tile, rate and count as u16; for each frame the box of
-//! 64 px tiles that changed (x, y, w, h in tiles, a u32 length; w 0: nothing changed), a bit for each of its tiles, and a WebP of
-//! the box with the colour times its opacity, and under it the opacity as grey.
+//! The film, `assets/show.bin`, was made from the web page's scene (attack3d/scene3d.js), drawn without its noise at 1600x960 and
+//! 30 frames a second from -1600 ms on the show's clock: "OSHW", then width, height, tile, rate and count as u16; for each frame
+//! the box of 64 px tiles that changed (x, y, w, h in tiles, a u32 length; w 0: nothing changed), a bit for each of its tiles, and
+//! a WebP of the box with the colour times its opacity, and under it the opacity as grey.
 
-use crate::attack::{BANNER_MS, HIT_PLATE_MS, LOST_MS, STRIP_MS, Stage, t_ms};
+use crate::attack::{Stage, t_ms};
+#[cfg(not(windows))]
+use crate::attack::Live;
 use crate::model::Moments;
-use crate::screen::{along, bars, glow};
-use crate::{hex, rgb, sans};
+use crate::screen::along;
+use crate::strips;
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{t, tp};
+#[cfg(not(windows))]
+use crate::show3d::compose::Show3d;
+#[cfg(not(windows))]
+use orbiterm_gpu::{Gpu, Picture, Screen, picture};
 use orbiterm_ui::pictures;
-use orbiterm_ui::shape::spaced;
-use orbiterm_ui_messages::data::{Tone, plain, rich};
-use orbiterm_ui_messages::parts::admin_mark;
+#[cfg(windows)]
 use smallvec::SmallVec;
+#[cfg(windows)]
 use std::collections::VecDeque;
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
 const FILM: &[u8] = include_bytes!("../assets/show.bin");
 const FRAME: &[u8] = include_bytes!("../assets/calm-frame.webp");
 const CRACKS: &[u8] = include_bytes!("../assets/calm-cracks.webp");
-const RETICLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="1.6" fill="black" stroke="none"/></svg>"#;
-/// The strips leave in this long.
-const LEAVE_MS: f32 = 380.0;
-const HOT: u32 = 0xff6a1a;
-const AMBER: u32 = 0xffb020;
-const CREAM: u32 = 0xfff1de;
 
 /// This many frames are worked out at once, so a busy computer keeps up too.
+#[cfg(windows)]
 const AHEAD: usize = 3;
 
 /// One frame that changes something: when it is due, the box of tiles it is about, which of them it has, and their picture.
+#[cfg(windows)]
 struct Piece {
     at: f32,
     area: [usize; 4],
@@ -44,11 +47,13 @@ struct Piece {
     webp: &'static [u8],
 }
 
+#[cfg(windows)]
 fn head(i: usize) -> usize {
     u16::from_le_bytes([FILM[4 + i * 2], FILM[5 + i * 2]]) as usize
 }
 
 /// The film's frames in order.
+#[cfg(windows)]
 fn film() -> impl Iterator<Item = Piece> {
     let (rate, count) = (head(3) as f32, head(4));
     let mut at = 14;
@@ -62,6 +67,7 @@ fn film() -> impl Iterator<Item = Piece> {
     })
 }
 
+#[cfg(windows)]
 impl Piece {
     /// Every line of the tiles it has: where in the box (a tile's column and the line), for each.
     fn lines(&self, tile: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -104,26 +110,83 @@ impl Piece {
     }
 }
 
-/// One of the still pictures.
-fn still(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    pictures::decode(bytes, u32::MAX).ok().map(Arc::new)
-}
-
 pub struct Show {
     moments: Entity<Moments>,
     /// The film's picture now; `old`: those the window can forget once another is drawn.
+    #[cfg(windows)]
     now: Option<Arc<RenderImage>>,
+    #[cfg(windows)]
     old: Vec<Arc<RenderImage>>,
     /// The attack whose film runs or ran.
+    #[cfg(windows)]
     rolled: Option<u64>,
-    stills: Option<[Arc<RenderImage>; 2]>,
+    /// The live show: being made ready, or drawing.
+    #[cfg(not(windows))]
+    live: Option<Live3>,
+    /// The two still pictures once they are needed; empty while they are unpacked.
+    stills: Option<Vec<Arc<RenderImage>>>,
     _watch: Subscription,
+}
+
+/// Everything the live show holds: the GPU frames and the scene. Dropped when the attack is over.
+#[cfg(not(windows))]
+struct Engine {
+    seq: u64,
+    screen: Screen,
+    show: Show3d,
+}
+
+#[cfg(not(windows))]
+impl Engine {
+    /// Everything of it goes, the memory back to the system; on another thread, it takes a moment.
+    async fn let_go(self, cx: &AsyncApp) {
+        cx.background_spawn(async move { drop(self) }).await;
+        crate::tidy(cx);
+    }
+}
+
+#[cfg(not(windows))]
+enum Live3 {
+    Building(u64),
+    Ready(Engine),
+}
+
+/// The live show's picture size: the window in device pixels, at most 1.5 per point and 2560 x 1440 in all.
+#[cfg(not(windows))]
+fn live_size(window: &Window) -> (u32, u32) {
+    let (v, s) = (window.viewport_size(), window.scale_factor().min(1.5));
+    let (w, h) = (v.width.as_f32() * s, v.height.as_f32() * s);
+    let k = (2560.0 / w).min(1440.0 / h).min(1.0);
+    (((w * k).round() as u32).max(16), ((h * k).round() as u32).max(16))
+}
+
+#[cfg(not(windows))]
+fn build(size: (u32, u32)) -> anyhow::Result<(Screen, Show3d)> {
+    let gpu = Gpu::get()?;
+    let screen = Screen::new(&gpu, size.0, size.1)?;
+    let show = Show3d::new(&gpu, size, true)?;
+    Ok((screen, show))
 }
 
 impl Show {
     pub fn new(moments: Entity<Moments>, cx: &mut Context<Self>) -> Self {
         let watch = cx.observe(&moments, |_, _, cx| cx.notify());
-        Self { moments, now: None, old: Vec::new(), rolled: None, stills: None, _watch: watch }
+        // The window goes with the attack, and this with it.
+        #[cfg(not(windows))]
+        cx.on_release(|s: &mut Self, cx| s.let_go(cx)).detach();
+        Self {
+            moments,
+            #[cfg(windows)]
+            now: None,
+            #[cfg(windows)]
+            old: Vec::new(),
+            #[cfg(windows)]
+            rolled: None,
+            #[cfg(not(windows))]
+            live: None,
+            stills: None,
+            _watch: watch,
+        }
     }
 
     /// The show's clock; None once it is over or taken back.
@@ -132,6 +195,7 @@ impl Show {
         a.run.as_ref().filter(|r| r.stage != Stage::Lost).and(a.clock())
     }
 
+    #[cfg(windows)]
     fn put(&mut self, picture: Option<Arc<RenderImage>>, cx: &mut Context<Self>) {
         self.old.extend(std::mem::replace(&mut self.now, picture));
         cx.notify();
@@ -139,6 +203,7 @@ impl Show {
 
     /// Runs the film along the show's clock: a few frames are worked out ahead on other threads, each waits for its moment.
     /// Nothing of it stays once the show is over.
+    #[cfg(windows)]
     fn roll(&mut self, cx: &mut Context<Self>) {
         let run = self.moments.read(cx).attacks.run.as_ref().map(|r| r.seq);
         if std::mem::replace(&mut self.rolled, run) == run {
@@ -191,9 +256,89 @@ impl Show {
         .detach();
     }
 
-    /// Reduced motion: the frame from the lock-on, the cracks from the blast until the glass is sealed.
-    fn calm(&mut self, clock: f32, window: &mut Window) -> Vec<(Arc<RenderImage>, f32)> {
-        let [frame, cracks] = self.stills.get_or_insert_with(|| [FRAME, CRACKS].map(|b| still(b).expect("one of our own pictures")));
+    /// The live show: makes it ready when the lock-on asks, draws a frame while the show runs, lets everything go when it is over.
+    /// The picture to show, or None when there is none (the stills stand in).
+    #[cfg(not(windows))]
+    fn tend_live(&mut self, clock: Option<f32>, window: &mut Window, cx: &mut Context<Self>) -> Option<Picture> {
+        let (run, state) = {
+            let a = &self.moments.read(cx).attacks;
+            let run = a.run.as_ref().map(|r| r.seq);
+            (run, a.live.filter(|l| Some(l.0) == run).map(|l| l.1))
+        };
+        let (Some(seq), Some(state)) = (run, state) else {
+            self.let_go(cx);
+            return None;
+        };
+        if state == Live::Skipped {
+            self.let_go(cx);
+            return None;
+        }
+        // The window is given the screen a moment after it opens.
+        if state == Live::Pending && window.viewport_size().width >= px(600.0) && !matches!(self.live, Some(Live3::Building(q)) if q == seq) {
+            self.let_go(cx);
+            self.live = Some(Live3::Building(seq));
+            let size = live_size(window);
+            let moments = self.moments.clone();
+            cx.spawn(async move |this, cx| {
+                // The lock-on waits for this one.
+                let mut built = match cx.background_executor().spawn_with_priority(Priority::High, async move { build(size) }).await {
+                    Ok((screen, show)) => Some(Engine { seq, screen, show }),
+                    Err(e) => {
+                        tracing::warn!("the live show could not be made: {e:#}");
+                        None
+                    }
+                };
+                let ok = built.is_some();
+                let _ = this.update(cx, |s, _| {
+                    if matches!(s.live, Some(Live3::Building(q)) if q == seq) {
+                        s.live = built.take().map(Live3::Ready);
+                    }
+                });
+                let _ = moments.update(cx, |m, cx| m.live_done(seq, ok, cx));
+                // Nobody waited for it any more.
+                if let Some(e) = built {
+                    e.let_go(cx).await;
+                }
+            })
+            .detach();
+        }
+        let (Some(t), Some(Live3::Ready(e))) = (clock, self.live.as_mut()) else { return None };
+        if e.seq != seq || state != Live::Ready || e.screen.gpu().is_lost() {
+            return None;
+        }
+        if let Some(frame) = e.screen.begin() {
+            let mut enc = e.screen.gpu().device.create_command_encoder(&Default::default());
+            e.show.draw(&mut enc, t as f64, &frame.view);
+            e.screen.finish(frame, enc);
+        }
+        // (None comes while nobody can see the window.)
+        window.request_animation_frame();
+        Some(picture(&e.screen))
+    }
+
+    #[cfg(not(windows))]
+    fn let_go(&mut self, cx: &mut App) {
+        if let Some(Live3::Ready(e)) = self.live.take() {
+            cx.spawn(async move |cx| e.let_go(cx).await).detach();
+        }
+    }
+
+    /// The two still pictures: the frame from the lock-on, the cracks from the blast until the glass is sealed.
+    fn calm(&mut self, clock: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<(Arc<RenderImage>, f32)> {
+        if self.stills.is_none() {
+            self.stills = Some(Vec::new());
+            cx.spawn(async move |this, cx| {
+                let both = cx.background_spawn(async { [FRAME, CRACKS].iter().filter_map(|b| pictures::decode(b, u32::MAX).ok().map(Arc::new)).collect() }).await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.stills.is_some() {
+                        s.stills = Some(both);
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        let Some([frame, cracks]) = self.stills.as_deref() else { return Vec::new() };
         let shown = along(&[(t_ms::LOCK_START, 0.0), (t_ms::LOCK_START + 300.0, 1.0), (13_800.0, 1.0), (14_300.0, 0.0)], clock);
         let broken = along(&[(t_ms::HITS[2], 0.0), (t_ms::HITS[2] + 400.0, 1.0), (t_ms::SEAL, 1.0), (t_ms::SEAL + 400.0, 0.0)], clock);
         // Frames only while one of them fades.
@@ -205,158 +350,33 @@ impl Show {
     }
 }
 
-/// A slanted plate as CSS's skewX(-12deg) makes it, with its line, its light and stripes at its ends.
-fn plate(line: f32, line_color: Hsla, light: BoxShadow, stripes: bool) -> Div {
-    let slant = |b: Bounds<Pixels>, inset: Pixels| {
-        let b = b.dilate(-inset);
-        let dx = b.size.height * 0.2126 / 2.0;
-        [b.origin + point(dx, px(0.0)), b.top_right() + point(dx, px(0.0)), b.bottom_right() - point(dx, px(0.0)), b.bottom_left() - point(dx, px(0.0))]
-    };
-    let drawn = canvas(|_, _, _| {}, move |b, _, window, _| {
-        window.paint_drop_shadows(b, Corners::default(), &[light]);
-        let (out, inn) = (slant(b, px(0.0)), slant(b, px(line)));
-        bars(window, rgb(18, 7, 2).opacity(0.95), [inn].into_iter());
-        bars(window, line_color, (0..4).map(|i| [out[i], out[(i + 1) % 4], inn[(i + 1) % 4], inn[i]]));
-        if !stripes {
-            return;
-        }
-        let b = b.dilate(-px(line));
-        let (h, wide) = (b.size.height, px(28.0));
-        let at = |x: Pixels, y: Pixels| point(x + (h / 2.0 - (y - b.top())) * 0.2126, y);
-        let ends = [b.left(), b.right() - wide];
-        for left in ends {
-            bars(window, hex(0x1c0d04), [[at(left, b.top()), at(left + wide, b.top()), at(left + wide, b.bottom()), at(left, b.bottom())]].into_iter());
-        }
-        let mask = ContentMask { bounds: Bounds::new(point(b.left() - h, b.top()), size(b.size.width + h * 2.0, h)) };
-        window.with_content_mask(Some(mask), |window| {
-            // Nine points of amber, nine of dark, leaning right.
-            let (step, thick) = (px(25.46), px(12.73));
-            let all = ends.into_iter().flat_map(|left| {
-                (0..=((h + wide) / step) as usize + 1).map(move |i| {
-                    let y = b.top() + step * i as f32;
-                    [at(left, y), at(left + wide, y - wide), at(left + wide, y - wide + thick), at(left, y + thick)]
-                })
-            });
-            bars(window, hex(AMBER), all);
-        });
-    });
-    div().relative().flex().items_center().font_family(sans()).child(drawn.absolute().inset_0().size_full())
-}
-
 impl Render for Show {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(windows)]
         for image in self.old.drain(..) {
             let _ = window.drop_image(image);
         }
         let calm = cx.reduce_motion();
         let clock = self.clock(cx);
         let mut pictures = Vec::new();
+        #[cfg(not(windows))]
+        let live = if calm { None } else { self.tend_live(clock, window, cx) };
         match clock {
-            Some(clock) if calm => pictures = self.calm(clock, window),
+            Some(clock) if calm => pictures = self.calm(clock, window, cx),
+            #[cfg(windows)]
             Some(_) => {
                 self.roll(cx);
                 pictures.extend(self.now.clone().map(|p| (p, 1.0)));
             }
+            #[cfg(not(windows))]
+            Some(clock) => {
+                if live.is_none() {
+                    pictures = self.calm(clock, window, cx);
+                }
+            }
             None => self.stills = None,
         }
-        let (run, danger, hit) = {
-            let a = &self.moments.read(cx).attacks;
-            (a.run.clone(), a.danger.clone(), a.plate.clone())
-        };
-        let screen = window.viewport_size();
-        let (w, h) = (screen.width.as_f32(), screen.height.as_f32());
-
-        // How a strip comes and goes: its time so far, how long it stays, how it slides in.
-        let moves = |ms: f32, long: f32, come: f32, from: f32| {
-            let into = (ms / come).clamp(0.0, 1.0);
-            let out = ((ms - (long - LEAVE_MS)) / LEAVE_MS).clamp(0.0, 1.0);
-            let e = 1.0 - (1.0 - into).powi(3);
-            (if calm { into.min(1.0 - out) } else { e * (1.0 - out) }, if calm { (0.0, 0.0) } else { (from * (1.0 - e), -14.0 * out) })
-        };
-        let strip = if let Some(d) = danger {
-            let ms = d.t0.elapsed().as_secs_f32() * 1000.0;
-            let (shown, (x, y)) = moves(ms, BANNER_MS as f32, 340.0, -40.0);
-            // A pulse and a blink on each of the alarm's three whoops.
-            let whoop = (!calm && (120.0..1740.0).contains(&ms)).then(|| ((ms - 120.0) % 540.0) / 540.0);
-            let pulse = whoop.map_or(0.0, |p| along(&[(0.0, 0.0), (0.45, 1.0), (1.0, 0.0)], p));
-            let sign = if whoop.is_some_and(|p| p >= 0.5) { 0.25 } else { 1.0 };
-            let line: Hsla = Rgba { r: 1.0, g: (106.0 + 86.0 * pulse) / 255.0, b: (26.0 + 48.0 * pulse) / 255.0, a: 1.0 }.into();
-            let taunt = "hahaha yowai mo";
-            let who = rich(&t("attack.danger.who"), &[("name", &d.name)]).into_iter().map(|(text, tone)| {
-                div().child(text).when(tone == Tone::Bold, |d| d.text_color(hex(0xffd9a8)).font_weight(FontWeight::EXTRA_BOLD))
-            });
-            let banner = plate(2.0, line, glow(hex(0xff6014).opacity(0.55 + 0.35 * pulse), px(17.0 + 10.0 * pulse)), true)
-                .id("danger")
-                .min_w(px(540.0f32.min(w * 0.86)))
-                .max_w(px(w * 0.92))
-                .aria_label(format!("{} {taunt}", tp("attack.danger.aria", &[("name", &d.name)])))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .mx(px(28.0))
-                        .pt(px(12.0))
-                        .px(px(30.0))
-                        .pb(px(14.0))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(13.0))
-                                .text_size(px(46.0))
-                                .line_height(px(46.0))
-                                .font_weight(FontWeight::BLACK)
-                                .text_color(hex(AMBER))
-                                .child(div().opacity(sign).child("\u{26A0}\u{fe0e}"))
-                                .child(spaced(&t("attack.danger"), 0.2, px(46.0))),
-                        )
-                        .child(div().mt(px(8.0)).flex().items_center().max_w_full().overflow_hidden().whitespace_nowrap().text_size(px(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(admin_mark)).children(who))
-                        .child(div().mt(px(4.0)).text_size(px(15.0)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).italic().text_color(hex(AMBER)).child(format!("\u{201c}{taunt}\u{201d}"))),
-                );
-            Some((banner, shown, x, y))
-        } else if let Some(r) = run.filter(|r| r.stage == Stage::Lost || r.began.elapsed().as_millis() < STRIP_MS as u128) {
-            let lost = r.stage == Stage::Lost;
-            let ms = if lost { r.t0 } else { r.began }.elapsed().as_secs_f32() * 1000.0;
-            let (shown, (x, y)) = moves(ms, if lost { LOST_MS } else { STRIP_MS } as f32, 180.0, -24.0);
-            let pulse = if calm || lost { 0.0 } else { 0.5 - 0.5 * ((ms - 180.0).max(0.0) / 1000.0 * std::f32::consts::TAU).cos() };
-            let (text, aria) = if lost { ("attack.lost", "attack.lost.aria") } else { ("attack.lock", "attack.lock.aria") };
-            let strip = plate(2.0, hex(HOT), glow(hex(0xff6014).opacity(0.4 + 0.2 * pulse), px(11.0 + 5.0 * pulse)), false)
-                .id("lock")
-                .min_w(px(430.0f32.min(w * 0.86)))
-                .gap(px(12.0))
-                .pl(px(28.0))
-                .pr(px(26.0))
-                .pt(px(6.0))
-                .pb(px(7.0))
-                .aria_label(t(aria))
-                .child(orbiterm_ui::icon(RETICLE, 26.0 / 12.5, hex(AMBER)).size(px(26.0)).relative().flex_none())
-                .child(div().relative().text_size(px(28.0)).line_height(px(28.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(if lost { 0xffd9a8 } else { AMBER })).child(spaced(&t(text), 0.2, px(28.0))));
-            Some((strip, shown, x, y))
-        } else if let Some(p) = hit {
-            let ms = p.t0.elapsed().as_secs_f32() * 1000.0;
-            let (shown, (x, _)) = moves(ms, HIT_PLATE_MS as f32, 280.0, -40.0);
-            let photo = p.avatar.as_deref().filter(|a| a.starts_with("http")).and_then(|a| pictures::picture(a, 72, cx));
-            let name: String = p.name.chars().take(40).collect();
-            let strip = plate(1.0, hex(HOT), glow(hex(0xff6014).opacity(0.35), px(9.0)), false)
-                .id("hit")
-                .gap(px(10.0))
-                .max_w(px(w * 0.86))
-                .pt(px(7.0))
-                .pr(px(18.0))
-                .pb(px(8.0))
-                .pl(px(14.0))
-                .aria_label(plain(&t("attack.hitToast"), &[("name", &name)]))
-                .children(photo.map(|p| img(p).relative().size(px(24.0)).rounded(px(2.0)).object_fit(ObjectFit::Cover)))
-                .child(div().relative().text_size(px(16.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child("\u{2715}"))
-                .child(div().relative().text_size(px(16.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child(spaced(&t("attack.hit"), 0.16, px(16.0))))
-                .child(div().relative().min_w_0().truncate().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).child(name));
-            Some((strip, shown, x, 0.0))
-        } else {
-            None
-        };
+        let strip = strips::strip(&self.moments, window.viewport_size(), cx);
         if strip.is_some() {
             window.request_animation_frame();
         }
@@ -364,12 +384,22 @@ impl Render for Show {
             .size_full()
             .relative()
             .overflow_hidden()
+            .children({
+                #[cfg(not(windows))]
+                {
+                    live.map(|p| p.size_full().absolute().inset_0())
+                }
+                #[cfg(windows)]
+                {
+                    None::<Div>
+                }
+            })
             .children(pictures.into_iter().filter(|p| p.1 > 0.0).map(|(picture, k)| {
                 let drawn = canvas(|_, _, _| {}, move |b, _, window, _| {
                     let _ = window.paint_image(b, b, Corners::default(), picture, 0, false);
                 });
                 div().absolute().inset_0().opacity(k).child(drawn.size_full())
             }))
-            .children(strip.map(|(strip, shown, x, y)| div().absolute().top(px(h * 0.12 + y)).left(px(x)).w_full().flex().justify_center().child(strip.opacity(shown))))
+            .children(strip)
     }
 }

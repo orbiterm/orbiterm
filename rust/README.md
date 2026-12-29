@@ -1,8 +1,7 @@
 # Orbiterm in Rust
 
 One program for the Mac and Windows, drawn with GPUI, in place of the Swift app (`../mac`) and the Electron app (`../windows`).
-Only the orbit map, Viktoria, the year's story and the 3D raid are still web pages; each has a web view only while it is on the
-screen.
+Only the year's story (Orbited) is still a web page, with a web view while it is on the screen.
 
 ## Where things are
 
@@ -17,11 +16,13 @@ screen.
 | `orbiterm-git`, `orbiterm-env`, `orbiterm-notes` | Source Control and worktrees, env files, notes and their MCP servers |
 | `orbiterm-ui` | the kit every screen is made of; `UI.md` says how |
 | `orbiterm-ui-*` | the screens |
-| `orbiterm-web` | the web windows |
+| `orbiterm-gpu` | the 3D kit on wgpu: scene, lights, bloom, and its pictures inside GPUI windows |
+| `orbiterm-flame` | card flames: the pages' fire shader on the graphics card (a still from the processor without one), used by every screen with a burning card |
+| `orbiterm-map`, `orbiterm-mascot` | the orbit map of the dashboard, and Viktoria |
 | `vendor/` | GPUI and its base controls, with our changes |
 
 The texts, themes, pictures, sounds and web pages are the ones in `../mac/Resources`: there is one copy of each.
-`PORTING.md` has the rules the code follows.
+`AGENTS.md` has the architecture and the rules every change follows (AIs read it by themselves).
 
 ## Building
 
@@ -41,8 +42,9 @@ cargo check -p orbiterm --bins --target x86_64-pc-windows-gnu       # Windows, c
 ```
 
 A build is a trial unless `ORBITERM_RELEASE=1` is set: it runs beside the installed Orbiterm, keeps its own data
-(`orbiterm-rust`), takes the settings and the open chats over by copying them, and leaves the AIs' settings, their hooks and the
-updates to the installed one.
+(`orbiterm-rust`), takes the settings and the notes over by copying them, and leaves the AIs' settings, their hooks and the
+updates to the installed one. The release has a folder of its own again (`orbiterm`), so its first start copies from the installed app,
+never from a trial.
 
 | Variable | For |
 | --- | --- |

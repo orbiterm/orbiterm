@@ -2,8 +2,8 @@
 
 use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
-use crate::look;
 use crate::ui::{self, c, ca, controls, em, fmt, icons, layer};
+use crate::ui::scope::cpx;
 use crate::{me, sync};
 use gpui::prelude::*;
 use gpui::*;
@@ -22,10 +22,29 @@ use orbiterm_ui_profile::level::{Clicked, LevelChip};
 use orbiterm_ui_profile::orb::OrbChip;
 use orbiterm_ui_settings::AccountsPopover;
 use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
+
+/// How a top button looks: the main one, the sound switch while on, the usual, and the sound switch while off (dimmer).
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Primary,
+    Lit,
+    Plain,
+    Dim,
+}
 
 /// Room for the window's own buttons at the left.
 const LIGHTS: f32 = 78.0;
+
+/// What the counters row measured last: its own width and its cells', and whether the fade is shown.
+#[derive(Default)]
+struct Clip {
+    row: Cell<f32>,
+    inner: Cell<f32>,
+    cut: Cell<bool>,
+}
 
 pub struct TopBar {
     hub: Entity<Hub>,
@@ -39,6 +58,7 @@ pub struct TopBar {
     menu: Option<(Entity<AccountMenu>, [Subscription; 2])>,
     /// How often a theme was kept in this run.
     kept: usize,
+    clip: Rc<Clip>,
     _subs: Vec<Subscription>,
 }
 
@@ -82,13 +102,13 @@ impl TopBar {
                 cx.notify();
             }
         }));
-        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, kept: 0, _subs: subs }
+        TopBar { hub, layout, me: chip, orb: cx.new(OrbChip::new), update, panels: false, accounts: None, menu: None, kept: 0, clip: Default::default(), _subs: subs }
     }
 
+    /// The day's numbers in one row that never wraps: what does not fit is cut off, with a fade at the cut edge.
     fn counters(&self, narrow: bool, cx: &App) -> Div {
         let state = self.hub.read(cx).state.clone();
-        // One that doesn't fit whole goes under the row, out of sight.
-        let row = div().flex().flex_wrap().flex_initial().min_w_0().h(em(3.35)).gap_x(px(16.0)).gap_y(px(20.0)).overflow_hidden();
+        let row = div().relative().flex().flex_initial().min_w_0().overflow_hidden();
         let Some(s) = state else { return row };
         let k = &s.totals;
         let today = |n: i64| tp("app.kpi.today", &[("n", &n.to_string())]);
@@ -97,27 +117,59 @@ impl TopBar {
         let one = |label: &str, value: String, note: String, hot: bool| {
             div()
                 .relative()
-                .when(tracks && label != "app.kpi.sessions", |d| d.child(div().absolute().left(px(-8.0)).top(px(2.0)).bottom(px(2.0)).w(px(1.0)).bg(ui::hair())))
+                .when(tracks && label != "app.kpi.sessions", |d| d.child(div().absolute().left(cpx(-8.0)).top(cpx(2.0)).bottom(cpx(2.0)).w(cpx(1.0)).bg(ui::hair())))
                 .flex()
                 .flex_col()
                 .flex_none()
-                .min_w(px(58.0))
-                .line_height(relative(1.15))
+                .min_w(cpx(58.0))
+                .line_height(relative(1.12))
                 .whitespace_nowrap()
-                .child(if tracks { ui::shape::spaced(&ui::shape::upper(&t(label)), 0.12, em(0.66)).text_size(em(0.66)).text_color(c("dim")) } else { div().text_color(c("dim")).text_size(em(0.78)).child(t(label)) })
-                .child(div().text_color(c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" })).text_size(em(1.28)).font_weight(FontWeight::BOLD).child(value))
+                .child(if tracks {
+                    ui::shape::spaced(&ui::shape::upper(&t(label)), 0.12, em(0.66)).text_size(em(0.66)).text_color(c("dim"))
+                } else {
+                    // `letter-spacing: 0.04em`, which the end of the text keeps too.
+                    ui::shape::spaced(&t(label), 0.04, em(0.78)).text_size(em(0.78)).text_color(c("dim"))
+                })
+                .child({
+                    let value_box = div().text_color(c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" })).text_size(em(1.28)).font_weight(FontWeight::BOLD);
+                    // `.kpi.hot b`: a 12 px amber glow (not in the track theme).
+                    if hot && !tracks { value_box.child(ui::glow::glow(value, 12.0, ca("amber", 0.35))) } else { value_box.child(value) }
+                })
                 .child(div().text_color(c("dim")).text_size(em(0.74)).child(note))
         };
-        row.child(one("app.kpi.sessions", k.live.to_string(), today(k.sessions_today), false))
-            .child(one("app.kpi.agents", k.running_agents.to_string(), today(k.agents_today), false))
-            .child(one("app.kpi.tools", format!("{:.1}", k.tools_per_min), t("app.kpi.last5"), false))
-            .child(one("app.kpi.tokens", fmt::tokens(k.tok_per_min), t("app.kpi.inclCache"), false))
-            .child(one("app.kpi.cost", fmt::usd(k.cost), tp("app.kpi.burn", &[("usd", &fmt::usd(k.cost_per_hour))]), true))
-            .child(one("app.kpi.cache", fmt::percent(k.cache_hit, 1), tp("app.kpi.saved", &[("usd", &fmt::usd(k.saved))]), false))
-            .when(!narrow, |d| {
-                d.child(one("app.kpi.web", k.web.to_string(), t("app.kpi.todaySub"), false))
-                    .child(one("app.kpi.ok", fmt::percent(k.ok_rate, 1), tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false))
-            })
+        let cells = [
+            one("app.kpi.sessions", k.live.to_string(), today(k.sessions_today), false),
+            one("app.kpi.agents", k.running_agents.to_string(), today(k.agents_today), false),
+            one("app.kpi.tools", format!("{:.1}", k.tools_per_min), t("app.kpi.last5"), false),
+            one("app.kpi.tokens", fmt::tokens(k.tok_per_min), t("app.kpi.inclCache"), false),
+            one("app.kpi.cost", fmt::usd(k.cost), tp("app.kpi.burn", &[("usd", &fmt::usd(k.cost_per_hour))]), true),
+            one("app.kpi.cache", fmt::percent(k.cache_hit, 1), tp("app.kpi.saved", &[("usd", &fmt::usd(k.saved))]), false),
+            one("app.kpi.web", k.web.to_string(), t("app.kpi.todaySub"), false),
+            one("app.kpi.ok", fmt::percent(k.ok_rate, 1), tp("app.kpi.failed", &[("n", &k.errors.to_string())]), false),
+        ];
+        // style.css, `max-width: 1250px`: the last two numbers and what goes by give way.
+        let cells = cells.into_iter().take(if narrow { 6 } else { 8 });
+        // Whether the cells are wider than the row is known after they are laid out: the next draw fades the edge.
+        let (outer, inner) = (self.clip.clone(), self.clip.clone());
+        let watch = |at: Rc<Clip>, row: bool| {
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let width = f32::from(bounds.size.width);
+                    if row { at.row.set(width) } else { at.inner.set(width) }
+                    let cut = at.inner.get() > at.row.get() + 1.0 && at.row.get() > 0.0;
+                    if at.cut.replace(cut) != cut {
+                        window.refresh();
+                    }
+                },
+            )
+            .absolute()
+            .size_full()
+        };
+        let fade = self.clip.cut.get().then(|| {
+            div().absolute().top_0().bottom_0().right_0().w(cpx(32.0)).bg(linear_gradient(90.0, linear_color_stop(c("panel").opacity(0.0), 0.0), linear_color_stop(c("panel"), 1.0)))
+        });
+        row.child(watch(outer, true)).child(div().relative().flex().flex_none().gap(cpx(16.0)).children(cells).child(watch(inner, false))).children(fade)
     }
 
     /// What is left of every AI's limits, all at once: a column for each, its 5 hours over its week.
@@ -127,7 +179,11 @@ impl TopBar {
         if state.limits_by_ai.is_empty() {
             return None;
         }
-        let head = |text: String, color: &str| div().h(em(1.05)).text_color(c(color)).text_size(em(0.78)).whitespace_nowrap().child(text);
+        let head = |text: String, color: &str| {
+            let size = em(0.78);
+            let spaced = ui::shape::spaced(&text, 0.04, size).flex().items_center().h(em(0.78 * 1.12)).text_color(c(color)).text_size(size);
+            spaced
+        };
         let columns = state.limits_by_ai.iter().enumerate().map(|(i, a)| {
             let monthly = a["monthly"] == true;
             let text = |k: &str| a[k].as_str().unwrap_or_default().to_owned();
@@ -169,31 +225,69 @@ impl TopBar {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
-                        .h(em(1.15))
+                        .gap(cpx(5.0))
+                        .h(em(0.94 * 1.12))
                         .text_size(em(0.94))
                         .text_color(color)
                         .whitespace_nowrap()
-                        .child(div().flex_none().w(px(24.0)).h(px(4.0)).when_some(left, |d, l| d.bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l as f32 / 100.0)).bg(color))))
-                        .child(div().flex_none().w(em(2.5)).text_right().font_weight(FontWeight::BOLD).child(left.map_or_else(|| "—".into(), |l| fmt::percent(l / 100.0, 0))))
-                        .when_some(at.filter(|_| left.is_some_and(|l| l < 50.0)), |d, at| d.child(div().text_size(em(0.84)).opacity(0.85).child(format!("↻{}", reset(at, false))))),
+                        .child(div().flex_none().w(cpx(24.0)).h(cpx(4.0)).when_some(left, |d, l| d.bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l as f32 / 100.0)).bg(color))))
+                        .child(div().flex_none().w(em(2.3 * 0.94)).text_right().font_weight(FontWeight::BOLD).child(match left {
+                            // `.limits .hot b`: a 10 px red glow.
+                            Some(l) if l < 20.0 => div().flex().justify_end().child(ui::glow::glow(fmt::percent(l / 100.0, 0), 10.0, ca("red", 0.5))).into_any_element(),
+                            _ => left.map_or_else(|| "—".into(), |l| fmt::percent(l / 100.0, 0)).into_any_element(),
+                        }))
+                        .when_some(at.filter(|_| left.is_some_and(|l| l < 50.0)), |d, at| d.child(div().text_size(em(0.84 * 0.94)).opacity(0.85).child(format!("↻{}", reset(at, false))))),
                 );
             }
             if let Some(at) = a["at"].as_f64().filter(|at| *at > 0.0) {
                 tip.push(tp("app.limit.asOf", &[("time", &fmt::hour(at))]));
             }
-            let mark = a["accounts"].as_array().and_then(|l| l.first()).and_then(|a| a["initial"].as_str()).map(|i| format!(" {i}")).unwrap_or_default();
-            let name = format!("{}{mark}{}", text("name"), if monthly { t("app.limit.monthly") } else { String::new() });
+            let accounts = a["accounts"].as_array().filter(|l| !l.is_empty());
+            let head_cell = match accounts.filter(|_| text("tool") == "Claude Code") {
+                // Several accounts or one named: its initials in the account's colour, and its label.
+                Some(list) => {
+                    let (size, label) = (0.78, list.iter().filter_map(|x| x["label"].as_str()).map(str::to_lowercase).collect::<Vec<_>>().join(" · "));
+                    let chip = |x: &Value| {
+                        let rgb: Vec<f32> = x["hue"].as_str().unwrap_or("255, 176, 87").split(',').filter_map(|v| v.trim().parse().ok()).collect();
+                        let hue = Rgba { r: rgb.first().copied().unwrap_or(255.0) / 255.0, g: rgb.get(1).copied().unwrap_or(176.0) / 255.0, b: rgb.get(2).copied().unwrap_or(87.0) / 255.0, a: 1.0 };
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(em(size * 0.86 * 1.34))
+                            .rounded_full()
+                            .bg(hue)
+                            .text_color(c("ink"))
+                            .text_size(em(size * 0.86))
+                            .font_weight(FontWeight::EXTRA_BOLD)
+                            .line_height(relative(1.0))
+                            .shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), black().opacity(0.35)).spread_radius(cpx(1.0))])
+                            .child(x["initial"].as_str().unwrap_or_default().to_owned())
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(em(size * 0.35))
+                        .h(em(size * 1.12))
+                        .text_size(em(size))
+                        .child(ui::shape::spaced("claude", 0.04, em(size)).text_color(c("dim")))
+                        .children(list.iter().map(chip))
+                        .child(ui::shape::spaced(&label, 0.04, em(size)).max_w(em(size * 7.5)).overflow_hidden().text_color(c("txt2")))
+                        .into_any_element()
+                }
+                None => head(format!("{}{}", text("name"), if monthly { t("app.limit.monthly") } else { String::new() }), "txt2").into_any_element(),
+            };
             // The accessible name says whose column it is (the initials alone read as letters).
             let whose = a["accounts"].as_array().filter(|l| !l.is_empty()).map(|l| tp("accounts.limits.ariaNamed", &[("names", &l.iter().filter_map(|x| x["label"].as_str()).collect::<Vec<_>>().join(", "))]));
-            div().id(("limit", i)).flex().flex_col().flex_none().gap(px(1.0)).tooltip(ui::tip(tip.join("\n"))).when_some(whose, |d, name| d.aria_label(name)).child(head(name, "txt2")).children(cells)
+            div().id(("limit", i)).flex().flex_col().flex_none().gap(cpx(2.0)).tooltip(ui::tip(tip.join("\n"))).when_some(whose, |d, name| d.aria_label(name)).child(head_cell).children(cells)
         });
         Some(
             div()
                 .flex()
                 .flex_none()
-                .gap(px(10.0))
-                .child(div().flex().flex_col().gap(px(1.0)).child(head(String::new(), "dim")).children(ROWS.map(|(_, short, _)| head(t(short), "dim").h(em(1.15)).flex().items_center())))
+                .gap(cpx(10.0))
+                .child(div().flex().flex_col().gap(cpx(2.0)).child(head(String::new(), "dim")).children(ROWS.map(|(_, short, _)| head(t(short), "dim").h(em(0.94 * 1.12)).flex().items_center())))
                 .children(columns),
         )
     }
@@ -229,17 +323,20 @@ impl TopBar {
             div()
                 .id("restricted")
                 .flex_none()
-                .px(em(0.55))
-                .py(em(0.12))
-                .rounded(em(0.35))
+                .flex()
+                .items_center()
+                .h(cpx(22.0))
+                .px(cpx(10.0))
+                .rounded_full()
                 .border_1()
-                .border_color(color.opacity(0.6))
-                .bg(color.opacity(0.14))
+                .border_color(color.opacity(0.7))
+                .bg(color.opacity(0.12))
                 .text_color(color)
-                .text_size(em(0.82))
+                .text_size(cpx(12.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
                 .cursor_pointer()
-                .hover(|s| s.bg(color.opacity(0.26)))
+                .hover(|s| s.bg(color.opacity(0.24)))
                 .tooltip(ui::tip(chip.title))
                 .child(chip.word)
                 .on_click(|_, window, cx| restrictions::open(window, cx)),
@@ -268,18 +365,42 @@ impl TopBar {
                 cx.notify();
             }))
             .when_some(self.accounts.as_ref(), |d, (view, _)| {
-                d.child(deferred(div().absolute().top_full().right_0().mt(px(6.0)).occlude().child(view.clone())).with_priority(2))
+                d.child(deferred(div().absolute().top_full().right_0().mt(cpx(6.0)).occlude().child(view.clone())).with_priority(2))
             })
     }
 
-    /// The last prompts, searches, edits and subagents, the newest first.
-    fn goes_by(&self, cx: &App) -> Div {
+    /// The last prompts, searches, edits and subagents, the oldest first, going by from the right edge to the left in 55 s.
+    fn goes_by(&self, window: &Window, cx: &App) -> Div {
         let hub = self.hub.read(cx);
-        let mut texts: Vec<String> = hub.log.iter().rev().filter_map(|e| going(hub, e)).take(6).collect();
+        let mut texts: Vec<String> = hub.log.iter().filter_map(|e| going(hub, e)).collect();
+        let from = texts.len().saturating_sub(16);
+        let mut texts = texts.split_off(from);
         if texts.is_empty() {
             texts.push(t("app.marquee.wait"));
         }
-        div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(texts.join("   ·   "))
+        let text: SharedString = texts.join("      \u{25c7}      ").into();
+        let style = window.text_style();
+        let size = ui::scope::em_size(window.viewport_size().width);
+        let run = TextRun { len: text.len(), font: style.font(), color: c("dim"), background_color: None, underline: None, strikethrough: None };
+        let long = window.text_system().shape_line(text.clone(), size, &[run], None).width;
+        let fade = |left: bool| {
+            let (from, to) = if left { (c("panel"), c("panel").opacity(0.0)) } else { (c("panel").opacity(0.0), c("panel")) };
+            let d = div().absolute().top_0().bottom_0().w(relative(0.06)).bg(linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0)));
+            if left { d.left_0() } else { d.right_0() }
+        };
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_color(c("dim"))
+            .child(ui::motion::looping(Duration::from_secs(55), move |k| {
+                div().absolute().top_0().bottom_0().w_full().flex().items_center().left(relative(1.0 - k)).child(div().flex_none().ml(-long * k).child(text.clone())).into_any_element()
+            }))
+            .child(fade(true))
+            .child(fade(false))
     }
 
     fn panels_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -287,16 +408,16 @@ impl TopBar {
         let name = |id: &str| t(&format!("app.panel.{}", id.trim_start_matches("p-")));
         let part = |head: &str, area: Area| {
             let rows: Vec<_> = l.all(area).iter().map(|id| (*id, !l.hidden(id))).collect();
-            div().child(div().px(px(12.0)).pt(px(6.0)).pb(px(3.0)).text_color(c("dim")).text_size(em(0.82)).child(t(head))).children(rows.into_iter().map(|(id, on)| {
+            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(t(head))).children(rows.into_iter().map(|(id, on)| {
                 let layout = self.layout.clone();
                 let toggle = self.layout.clone();
                 div()
                     .id(id)
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
-                    .px(px(12.0))
-                    .py(px(4.0))
+                    .gap(cpx(9.0))
+                    .px(cpx(12.0))
+                    .py(cpx(4.0))
                     .cursor_pointer()
                     .text_color(c(if on { "txt" } else { "txt3" }))
                     .hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
@@ -315,8 +436,8 @@ impl TopBar {
                 .absolute()
                 .top(em(2.6))
                 .right_0()
-                .w(px(240.0))
-                .py(px(6.0))
+                .w(cpx(240.0))
+                .py(cpx(6.0))
                 .occlude()
                 .border_1()
                 .border_color(ui::line())
@@ -329,11 +450,11 @@ impl TopBar {
                 .child(part("layout.menu.right", Area::Right))
                 .child(part("layout.menu.bottom", Area::Bottom))
                 .child(
-                    div().mx(px(12.0)).mt(px(8.0)).pt(px(8.0)).border_t_1().border_color(ui::hair()).child(
+                    div().mx(cpx(12.0)).mt(cpx(8.0)).pt(cpx(8.0)).border_t_1().border_color(ui::hair()).child(
                         controls::button("reset", t("layout.menu.reset"), controls::Look::Plain).w_full().on_click(move |_, _, cx| layout.update(cx, |l, cx| l.reset(cx))),
                     ),
                 )
-                .child(div().px(px(12.0)).pt(px(6.0)).text_color(c("dim2")).text_size(em(0.82)).child(t("layout.menu.tip"))),
+                .child(div().px(cpx(12.0)).pt(cpx(6.0)).text_color(c("dim2")).text_size(em(0.82)).child(t("layout.menu.tip"))),
         )
         .with_priority(2)
     }
@@ -369,10 +490,38 @@ impl Render for TopBar {
         let on = sound::pings();
         let waiting = self.hub.read(cx).sessions().iter().any(|s| s.status == "waiting");
         let named = Online::global(cx).is_some_and(|o| o.read(cx).state.hacker_name.is_some());
-        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { px(LIGHTS) } else { px(10.0) };
-        let width = f32::from(window.viewport_size().width) / look::ui_scale();
-        let button = |id: &'static str, svg: &'static str, tip: String| {
-            ui::icon_button(id, svg, tip).border_1().border_color(ui::line()).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let left = if cfg!(target_os = "macos") && !window.is_fullscreen() { cpx(LIGHTS) } else { cpx(10.0) };
+        // `.topbtn`: a 13 px icon in 3 / 6 px of room and a hairline, square-cornered.
+        let side = ui::scope::css_em(window, 13.0);
+        let narrow = window.viewport_size().width <= px(1250.0 * ui::scope::zoom());
+        let button = |id: &'static str, svg: &'static str, tip: String, look: Look| {
+            let (tint, hover) = match look {
+                Look::Primary => (c("ink"), c("ink")),
+                Look::Lit => (c("accent"), c("accent")),
+                Look::Plain => (c("dim"), c("hi")),
+                Look::Dim => (c("dim").opacity(0.55), c("hi")),
+            };
+            let label = SharedString::from(tip);
+            div()
+                .id(id)
+                .group(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .px(cpx(6.0))
+                .py(cpx(3.0))
+                .border_1()
+                .border_color(if look == Look::Primary { c("accent") } else { ui::line() })
+                .when(look == Look::Primary, |d| d.bg(c("accent")))
+                .cursor_pointer()
+                .aria_label(label.clone())
+                .tooltip(ui::tip(label))
+                .hover(move |s| {
+                    let s = s.border_color(c("accent")).shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0))]);
+                    if look == Look::Primary { s.bg(c("accent-soft")) } else { s }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(ui::icon(svg, side, tint).group_hover(id, move |s| s.text_color(hover)))
         };
         // Windows draws the window's own buttons at the right end, outside the bar: the bar is what moves the window.
         let bar = div()
@@ -382,10 +531,11 @@ impl Render for TopBar {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(16.0))
+            .gap(cpx(16.0))
             .pl(left)
-            .pr(px(10.0))
-            .border_b_1()
+            .pr(cpx(10.0))
+            .when(!cfg!(windows), |d| d.border_1())
+            .when(cfg!(windows), |d| d.border_b_1())
             .border_color(ui::line())
             .relative()
             .bg(c("panel"))
@@ -393,7 +543,7 @@ impl Render for TopBar {
             // A theme with a time ruler was kept: the playhead crosses the bar once.
             .when(self.kept > 0 && ui::shape::current().ruler && !cx.reduce_motion(), |d| {
                 let cross = Animation::new(Duration::from_millis(900)).with_easing(ease_in_out);
-                d.child(div().absolute().top_0().bottom_0().w(px(1.0)).bg(c("accent")).with_animation(("playhead", self.kept), cross, |d, k| {
+                d.child(div().absolute().top_0().bottom_0().w(cpx(1.0)).bg(c("accent")).with_animation(("playhead", self.kept), cross, |d, k| {
                     d.left(relative(k)).opacity(if k < 1.0 { 1.0 - 0.6 * k } else { 0.0 })
                 }))
             })
@@ -401,42 +551,72 @@ impl Render for TopBar {
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
-            .child(if named {
-                div().flex().flex_none().items_center().gap(px(10.0)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.me.clone()).children(self.restricted(cx)).child(self.orb.clone()).children(self.menu.as_ref().map(|(m, _)| m.clone()))
-            } else {
-                div().flex_none().font_weight(FontWeight::BOLD).text_size(em(1.15)).text_color(c("hi")).child("ORBITERM")
+            .child({
+                // Above the scan lines and the vignette (`#top .brand.id { z-index: 51 }`): the window leaves them out here.
+                let seen = ui::screen::above();
+                let hair = |h: f32| div().w_full().h(cpx(h));
+                let line = ca("accent", 0.3);
+                ui::scope::base(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(cpx(12.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.me.clone())
+                        .when(named, |d| d.child(self.orb.clone()).children(self.restricted(cx)))
+                        // `.brand.id::after`: a hairline that closes the corner off from the clock.
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_none()
+                                .ml(cpx(4.0))
+                                .w(cpx(1.0))
+                                .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line.opacity(0.0), 0.0), linear_color_stop(line, 1.0))))
+                                .child(hair(15.68).bg(line))
+                                .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line, 0.0), linear_color_stop(line.opacity(0.0), 1.0)))),
+                        )
+                        .child(canvas(|_, _, _| {}, move |b, _, _, _| seen.set(b)).absolute().size_full())
+                        .children(self.menu.as_ref().map(|(m, _)| m.clone())),
+                )
             })
-            .child(div().flex_none().text_color(c("accent-soft")).text_size(em(1.15)).child(fmt::time(now_ms())))
-            .child(self.counters(width < 1250.0, cx))
+            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08, em(1.15)).flex_none().text_color(c("accent-soft")).text_size(em(1.15)))
+            .child(self.counters(narrow, cx))
             .children(self.limits(cx).map(|l| self.with_accounts(l, cx)))
             // A few letters of what goes by say nothing.
-            .child(if width < 1520.0 { div().flex_1() } else { self.goes_by(cx) })
+            .children((!narrow).then(|| self.goes_by(window, cx)))
             .child(
                 div()
                     .flex()
                     .flex_none()
-                    .gap(px(6.0))
+                    .ml_auto()
+                    .gap(cpx(16.0))
                     .child(self.update.clone())
                     .child(
-                        ui::icon_main("new", icons::PLUS, t("app.newTerminal")).relative().child(tips::anchor("newchat")).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(|_, window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)),
+                        button("new", icons::TOP_PLUS, t("app.newTerminal"), Look::Primary)
+                            .relative()
+                            .child(tips::anchor("newchat"))
+                            .on_click(|_, window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)),
                     )
+                    .child(button("sound", if on { icons::TOP_SOUND_ON } else { icons::TOP_SOUND_OFF }, t(if on { "app.sound.on" } else { "app.sound.off" }), if on { Look::Lit } else { Look::Dim }).on_click(cx.listener(|_, _, _, cx| {
+                        sound::set_pings(!sound::pings());
+                        orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
+                        cx.notify();
+                    })))
                     .child(
-                        div().relative().child(button("panels", icons::DASHBOARD, t("layout.menu.title")).on_click(cx.listener(|this, _, _, cx| {
+                        div().relative().child(button("panels", icons::TOP_PANELS, t("layout.menu.title"), Look::Plain).on_click(cx.listener(|this, _, _, cx| {
                             this.panels = !this.panels;
                             cx.notify();
                         })))
                         .when(self.panels, |d| d.child(self.panels_menu(cx))),
                     )
-                    .child(button("sound", if on { icons::SOUND_ON } else { icons::SOUND_OFF }, t(if on { "app.sound.on" } else { "app.sound.off" })).on_click(cx.listener(|_, _, _, cx| {
-                        sound::set_pings(!sound::pings());
-                        orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::Pref("soundOn"), cx);
-                        cx.notify();
-                    })))
-                    .child(button("settings", icons::GEAR, t("app.settings")).relative().children(crate::companion::mark("settings:open")).on_click(|_, window, cx| {
+                    .child(button("settings", icons::TOP_GEAR, t("app.settings"), Look::Plain).relative().children(crate::companion::mark("settings:open")).on_click(|_, window, cx| {
                         orbiterm_ui_settings::open_settings(None, window, cx);
                         // Settings opens on the category used last: her switch lives in Appearance.
                         if orbiterm_base::prefs::string("settings.pane").is_none_or(|p| p == "appearance") {
-                            orbiterm_web::mascot::theme_chooser_opened(cx);
+                            orbiterm_mascot::theme_chooser_opened(cx);
                         }
                     })),
             );
@@ -445,6 +625,7 @@ impl Render for TopBar {
 }
 
 /// How tall the bar is: three lines of small text.
-pub fn height() -> Pixels {
-    px((ui::TEXT * look::ui_scale() * 4.1).round())
+pub fn height(window: &Window) -> Pixels {
+    // The limits' three rows (3.4 em) between a 6 px padding and a 1 px line on both sides.
+    ui::scope::em_size(window.viewport_size().width) * 3.4 + px(14.0 * ui::scope::zoom())
 }

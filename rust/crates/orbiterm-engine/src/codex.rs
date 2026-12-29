@@ -41,7 +41,7 @@ fn plain_path(p: &str) -> String {
 }
 
 /// Whether two folders are the same one: on Windows without regard to case or the `\\?\` prefix.
-fn same_folder(a: &str, b: &str) -> bool {
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
     let (x, y) = (plain_path(a), plain_path(b));
     if x.is_empty() || y.is_empty() {
         return false;

@@ -22,7 +22,10 @@ mod pointer;
 pub mod reveal;
 pub mod screen;
 pub mod show;
+#[cfg(not(windows))]
+pub mod show3d;
 pub mod strike;
+mod strips;
 pub mod world;
 
 pub use alarm::Alarm;
@@ -133,7 +136,7 @@ pub trait Badges: Send + Sync {
     /// Only its dark shape with its colour around the edge: what stands there until a reveal's burst.
     fn shadow(&self, id: &str, tier: i64, size: Pixels) -> AnyElement {
         let ((r, g, b), _) = self.glow(id, tier);
-        div().size(size).p(size * 0.09).child(div().size_full().rounded_full().bg(black()).shadow(vec![screen::glow(rgb(r, g, b).opacity(0.85), size * 0.045)])).into_any_element()
+        div().size(size).p(size * 0.09).child(div().size_full().rounded_full().bg(black()).shadow(vec![screen::glow(rgb(r, g, b).opacity(0.85), size * 0.09)])).into_any_element()
     }
 }
 

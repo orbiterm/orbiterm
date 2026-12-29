@@ -128,7 +128,7 @@ pub fn stage(card: Stateful<Div>, shut: impl Fn(&mut Window, &mut App) + 'static
         .items_center()
         .justify_center()
         .p(u(24.0))
-        .bg(black().opacity(0.45))
+        .bg(black().opacity(0.32))
         .font_family(sans())
         .text_size(u(13.0))
         .line_height(relative(1.45))
@@ -169,9 +169,14 @@ pub fn card(width: f32, busy: bool, scroll: &ScrollHandle, body: Vec<AnyElement>
         .rounded(u(14.0))
         .border_1()
         .border_color(ca("accent", 0.42))
-        .bg(linear_gradient(170.0, linear_color_stop(c("surface"), 0.0), linear_color_stop(c("bg"), 1.0)))
-        .shadow_lg()
+        .shadow(vec![
+            BoxShadow { color: black().opacity(0.62), offset: point(px(0.0), px(26.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: ca("accent", 0.2), offset: point(px(0.0), px(0.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+        ])
         .text_color(c("txt"))
+        // The glass: the top colour, the surface at 55 %, the base at the bottom.
+        .child(div().absolute().top_0().left_0().right_0().h(relative(0.55)).bg(linear_gradient(170.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("surface"), 1.0))))
+        .child(div().absolute().bottom_0().left_0().right_0().h(relative(0.45)).bg(linear_gradient(170.0, linear_color_stop(c("surface"), 0.0), linear_color_stop(c("bg"), 1.0))))
         .child(div().id("wt-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(scroll).flex().flex_col().px(u(20.0)).pt(u(18.0)).pb(u(4.0)).children(body))
         .child(div().flex_none().px(u(20.0)).pb(u(16.0)).children(foot.map(|f| div().pt(u(14.0)).child(f))))
         .children(run)

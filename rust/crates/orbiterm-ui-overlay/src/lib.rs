@@ -9,6 +9,8 @@
 //! - `push(name, json)` from the app's `CleanupHost::push`.
 
 mod cleanup_page;
+mod cleanup_parts;
+mod cleanup_summary;
 mod cleanup_view;
 mod feed;
 mod finder;

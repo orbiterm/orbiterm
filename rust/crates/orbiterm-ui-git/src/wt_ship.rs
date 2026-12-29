@@ -17,6 +17,7 @@ use orbiterm_git::ship_state::{Ship, ShipEvent};
 use orbiterm_git::text::{and_list, here, list, pl, trash_name};
 use orbiterm_git::worktrees::{self, StepState};
 use orbiterm_model::streamer;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::{c, ca, kbd, layer, shape};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -1423,5 +1424,6 @@ impl Render for ShipSheet {
         })
         .track_focus(&self.focus)
         .on_key_down(cx.listener(Self::key))
+        .backdrop(3.0, 1.0, px(0.0))
     }
 }

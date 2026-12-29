@@ -351,7 +351,7 @@ pub struct BoxShadow {
     pub color: Hsla,
     /// How should it be offset from its element?
     pub offset: Point<Pixels>,
-    /// How much should the shadow be blurred?
+    /// How much should the shadow be blurred? ORBITERM: css's number, twice the Gaussian's deviation.
     pub blur_radius: Pixels,
     /// How much should the shadow spread?
     pub spread_radius: Pixels,
@@ -550,9 +550,12 @@ impl TextStyle {
         }
     }
 
-    /// Returns the rounded line height in pixels.
+    /// Returns the line height in whole pixels. ORBITERM: on the Mac the fraction is dropped, as WebKit does it (13 px at
+    /// 1.35 are 17, not 17.55): the pages this app replaces were drawn by it there.
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size).round()
+        let height = self.line_height.to_pixels(self.font_size, rem_size);
+        // A whole number may come out of the multiplication a hair too small.
+        if cfg!(target_os = "macos") { px((height.0 + 0.001).floor()) } else { height.round() }
     }
 
     /// Convert this text style into a [`TextRun`], for the given length of the text.
@@ -720,7 +723,7 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
-        window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        window.paint_box_shadows(bounds, corner_radii, &self.box_shadow); // ORBITERM: not inside the box
 
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {

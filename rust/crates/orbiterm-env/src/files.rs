@@ -847,12 +847,14 @@ fn owned() -> &'static parking_lot::Mutex<HashSet<String>> {
 /// language works). Best effort: a failure never fails the write and never says a path or a value.
 #[cfg(windows)]
 fn owner_only(file: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     static SID: OnceLock<Option<String>> = OnceLock::new();
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
     let sys = |n: &str| Path::new(&root).join("System32").join(n);
     let sid = SID.get_or_init(|| {
-        let out = Command::new(sys("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).stderr(Stdio::null()).output().ok()?;
+        let out = Command::new(sys("whoami.exe")).args(["/user", "/fo", "csv", "/nh"]).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).into_owned();
         let start = s.find("S-1-5-")?;
         let end = s[start..].find('"').map_or(s.len(), |e| start + e);
@@ -864,6 +866,7 @@ fn owner_only(file: &Path) -> bool {
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:F"), "*S-1-5-18:F", "*S-1-5-32-544:F"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .is_ok_and(|s| s.success())
 }

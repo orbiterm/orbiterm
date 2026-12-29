@@ -105,7 +105,7 @@ fn head(st: &LinkState, cx: &mut App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("env.invite.title")))
+                .child(div().flex().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.invite.title"), -0.02)))
                 .child(facts().pt(r(0.375)).child(kit::rich(&from, vec![kit::strong(&st.from.name, c("hi"))])).child(kit::dot()).children(counts(st))),
         )
 }
@@ -434,7 +434,7 @@ fn done(st: &LinkState, o: &Outcome, cx: &mut App) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(one_line(st.title.clone()).text_size(r(1.75)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")))
+                        .child(crate::track::tight(st.title.clone(), -0.025).text_size(r(1.75)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")))
                         .child(
                             div()
                                 .flex()

@@ -20,7 +20,12 @@ pub const MAC_DOMAIN: &str = "com.atalaykarahan.atalay-terminal";
 /// The marker in the new settings: when it was copied, from where, how many settings.
 const DONE_KEY: &str = "importedFromOldApp";
 /// The old app's own files that come over when this app has none yet.
-const FILES: [&str; 2] = ["claude-accounts.json", "ai-colors.json"];
+const FILES: [&str; 4] = ["claude-accounts.json", "ai-colors.json", "shortcuts.json", "picker-shortcuts.json"];
+/// The account's on its server (`orbiterm_cloud::takeover` has the same ones for Windows).
+const OF_ACCOUNT: [&str; 4] = ["xp", "hackerName", "hackerTag", "pendingHackerName"];
+/// Where the dashboard was: AppKit's own setting on the Mac, a setting of the app's on Windows (`window::last_place` reads both).
+const MAC_PLACE: &str = "NSWindow Frame atalay-terminal.main";
+pub const PLACE: &str = "dashboardBounds";
 /// The deleted chats that came from the old app: id to when it was deleted there (ms).
 const TRASH_IMPORTED: &str = "chatTrashImported";
 /// Windows keeps the whole chats list in one setting, `chatList`; here (as on the Mac) each part has its own.
@@ -134,13 +139,6 @@ pub fn imported_trash() -> BTreeMap<String, f64> {
     prefs::get(TRASH_IMPORTED).as_ref().and_then(Value::as_object).into_iter().flatten().filter_map(|(id, at)| Some((id.clone(), at.as_f64()?))).collect()
 }
 
-/// The names of the old app's settings that would be copied (never their values): what a check prints.
-pub fn legacy_key_names() -> Result<Vec<String>> {
-    let mut names: Vec<String> = legacy_settings()?.keys().filter(|k| !skip(k)).cloned().collect();
-    names.sort();
-    Ok(names)
-}
-
 /// Whether the copy was made already.
 pub fn done() -> bool {
     prefs::get(DONE_KEY).is_some()
@@ -159,31 +157,62 @@ pub struct Report {
     pub files: Vec<String>,
 }
 
-/// Copies what is not here yet. Runs once: later calls do nothing unless `again`. The old app's data is only read.
-pub fn run(again: bool) -> Result<Report> {
+/// Copies what is not here yet. Runs once: later calls do nothing unless `again`. The old app's data is only read. `same_server`:
+/// see `webstore::run`.
+pub fn run(again: bool, same_server: bool) -> Result<Report> {
     if done() && !again {
         return Ok(Report::default());
     }
-    Ok(copy(&legacy_settings()?, paths::legacy_data().as_deref()))
+    Ok(copy(&settings_now()?, paths::legacy_data().as_deref(), same_server))
+}
+
+/// The old app's settings for the copy. None there is an old app that never changed one, or no old app.
+fn settings_now() -> Result<Map<String, Value>> {
+    if cfg!(target_os = "macos") {
+        return legacy_settings();
+    }
+    let Some(dir) = paths::legacy_data() else { return Ok(Map::new()) };
+    let mut tries = 0;
+    loop {
+        match legacy_settings() {
+            Ok(m) => return Ok(m),
+            Err(e) => match std::fs::read(dir.join("settings.json")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+                // The old app writes it in place: read in the middle of that, it is whole a moment later. Cut off for good,
+                // the old app has no settings either.
+                Ok(_) if tries == 10 => {
+                    tracing::error!("the settings of the older Orbiterm are damaged, none come over: {e:#}");
+                    return Ok(Map::new());
+                }
+                Err(_) if tries == 10 => return Err(e),
+                _ => {}
+            },
+        }
+        tries += 1;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 /// The copy itself, from settings and a folder given (made-up ones, to try it).
-pub fn copy(settings: &Map<String, Value>, folder: Option<&Path>) -> Report {
+pub fn copy(settings: &Map<String, Value>, folder: Option<&Path>, same_server: bool) -> Report {
     let mut report = Report::default();
-    // Known before the chats themselves come over: a copy cut short must not leave them looking like this app's own.
+    let mut whole = true;
+    // Written together at the end: a start cut short leaves nothing half here.
+    let mut new: Vec<(String, Value)> = Vec::new();
     let theirs = deleted_at(settings.get("chatTrash"));
     if !theirs.is_empty() && prefs::get("chatTrash").is_none() {
-        prefs::set(TRASH_IMPORTED, json!(theirs));
+        new.push((TRASH_IMPORTED.into(), json!(theirs)));
     }
     let mut keys: Vec<&String> = settings.keys().collect();
     keys.sort();
     for key in keys {
-        if skip(key) {
+        let name = if key == MAC_PLACE { PLACE } else { key };
+        if skip(name) || (!same_server && OF_ACCOUNT.contains(&key.as_str())) {
             report.skipped.push(key.clone());
-        } else if prefs::get(key).is_some() {
+        } else if prefs::get(name).is_some() {
             report.kept.push(key.clone());
         } else {
-            prefs::set(key, settings[key].clone());
+            new.push((name.into(), settings[key].clone()));
             report.copied.push(key.clone());
         }
     }
@@ -194,7 +223,10 @@ pub fn copy(settings: &Map<String, Value>, folder: Option<&Path>) -> Report {
             if from.is_file() && !to.exists() {
                 match copy_file(&from, &to) {
                     Ok(()) => report.files.push(name.to_owned()),
-                    Err(e) => tracing::warn!("cannot copy {}: {e}", from.display()),
+                    Err(e) => {
+                        tracing::warn!("cannot copy {}: {e}", from.display());
+                        whole = false;
+                    }
                 }
             }
         }
@@ -205,11 +237,18 @@ pub fn copy(settings: &Map<String, Value>, folder: Option<&Path>) -> Report {
         if !to.exists() && let Ok(bytes) = serde_json::to_vec_pretty(rec) {
             match paths::write_private(&to, &bytes) {
                 Ok(()) => report.files.push("ai-colors.json".into()),
-                Err(e) => tracing::warn!("cannot save the AI colours: {e}"),
+                Err(e) => {
+                    tracing::warn!("cannot save the AI colours: {e}");
+                    whole = false;
+                }
             }
         }
     }
-    prefs::set(DONE_KEY, json!({"at": now_ms(), "from": if cfg!(target_os = "macos") { MAC_DOMAIN } else { "settings.json" }, "count": report.copied.len()}));
+    // Else again at the next start, for what is missing.
+    if whole {
+        new.push((DONE_KEY.into(), json!({"at": now_ms(), "from": if cfg!(target_os = "macos") { MAC_DOMAIN } else { "settings.json" }, "count": report.copied.len()})));
+    }
+    prefs::set_all(new);
     report
 }
 

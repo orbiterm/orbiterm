@@ -5,7 +5,7 @@
 use crate::chat::ChatPage;
 use crate::native::{self, Frame, Native};
 use crate::parts::jolt;
-use crate::rem;
+use crate::{rem, u};
 use crate::store::{Messages, MessagesEvent};
 use gpui::prelude::*;
 use gpui::*;
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 const PLACE: &str = "chatWindowTopLeft";
 const SIZE: &str = "chatWindowSize";
-/// The app before this one kept a ring for its glow around the chat: its places are of that larger window.
+/// The see-through ring around the box, room for its glow; it is where the window is made larger or smaller.
 const RING: f64 = 8.0;
 const SMALLEST: (f64, f64) = (400.0, 400.0);
 const FIRST: (f64, f64) = (740.0, 650.0);
@@ -205,13 +205,13 @@ impl ChatWindow {
         let (store, me) = (self.store.clone(), cx.weak_entity());
         store.update(cx, |m, cx| m.load_me(cx));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(px(place.width as f32), px(place.height as f32))))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(px((place.width + 2.0 * RING) as f32), px((place.height + 2.0 * RING) as f32))))),
             titlebar: Some(TitlebarOptions { title: Some(t("cloud.friends.message").into()), appears_transparent: true, traffic_light_position: None }),
             focus: false,
             show: false,
             is_minimizable: false,
-            window_min_size: Some(size(px(SMALLEST.0 as f32), px(SMALLEST.1 as f32))),
-            window_background: WindowBackgroundAppearance::Opaque,
+            window_min_size: Some(size(px((SMALLEST.0 + 2.0 * RING) as f32), px((SMALLEST.1 + 2.0 * RING) as f32))),
+            window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
         let mut made = None;
@@ -220,6 +220,7 @@ impl ChatWindow {
             let native = Native::of(window);
             if let Some(n) = &native {
                 n.bare();
+                n.frost(RING, 10.0);
             }
             made = Some((page.clone(), native));
             let frame = cx.new(|cx| ChatRoot::new(page, store, me, window, cx));
@@ -227,7 +228,7 @@ impl ChatWindow {
         });
         let (Ok(handle), Some((page, native))) = (handle, made) else { return };
         if let Some(n) = native.clone() {
-            native::later(cx, move || n.set_frame(place));
+            native::later(cx, move || n.set_frame(Frame { left: place.left - RING, top: place.top - RING, width: place.width + 2.0 * RING, height: place.height + 2.0 * RING }));
         }
         self.open = Some(Open { handle: handle.into(), page, native });
         self.front(cx);
@@ -286,8 +287,8 @@ impl ChatWindow {
     fn keep(&self) {
         let Some(f) = self.native().filter(Native::visible).map(|n| n.frame()) else { return };
         let up = if cfg!(target_os = "macos") { -1.0 } else { 1.0 };
-        prefs::set(PLACE, json!([f.left - RING, (f.top - RING) * up]));
-        prefs::set(SIZE, json!([f.width.round(), f.height.round()]));
+        prefs::set(PLACE, json!([f.left, f.top * up]));
+        prefs::set(SIZE, json!([(f.width - 2.0 * RING).round(), (f.height - 2.0 * RING).round()]));
     }
 
     /// A friend nudged you in the chat in front: the window buzzes.
@@ -354,18 +355,23 @@ impl ChatRoot {
 impl Render for ChatRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(rem(cx));
-        div()
-            .relative()
-            .size_full()
-            .bg(c("bg"))
-            .border_1()
-            .border_color(ca("accent", 0.4))
-            .when(cfg!(target_os = "macos"), |d| d.rounded(px(10.0)))
-            .text_color(c("txt"))
-            .text_size(ui::em(1.0))
-            .font_family(mono())
-            .child(self.page.clone())
-            .children(ui::layer::layers(window, cx))
-            .children(ui::ask::layer(window, cx))
+        // --glass-a: the box lets 20% through; on the Mac the system's frost lies under it.
+        let a = 0.8;
+        div().relative().size_full().p(u(RING as f32)).child(
+            div()
+                .relative()
+                .size_full()
+                .bg(linear_gradient(180.0, linear_color_stop(ca("panel", a), 0.0), linear_color_stop(ca("bg", a), 1.0)))
+                .rounded(px(10.0))
+                // The glow, `0 0 26px` of the accent at .32: outside the box only.
+                .shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(26.0), spread_radius: px(0.0), inset: false }])
+                .text_color(c("txt"))
+                .text_size(ui::em(1.0))
+                .font_family(mono())
+                .child(self.page.clone())
+                .child(ui::edge::turning(6.0, 10.0, 1.5))
+                .children(ui::layer::layers(window, cx))
+                .children(ui::ask::layer(window, cx)),
+        )
     }
 }

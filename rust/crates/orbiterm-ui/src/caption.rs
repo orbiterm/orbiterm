@@ -81,8 +81,8 @@ fn button(id: &'static str, area: WindowControlArea, glyph: &'static str, drawn:
         .active(move |s| s.bg(pressed).text_color(if close { white() } else { ink }))
         .child(match look.font {
             Some(font) => div().font_family(font).text_size(px(10.0)).line_height(px(10.0)).child(glyph).into_any_element(),
-            // The drawn one takes the text colour of the button, the white of the red close too.
-            None => svg().data(drawn.as_bytes()).size(px(10.0)).flex_none().into_any_element(),
+            // A picture takes no colour from what it sits in: without its own it isn't drawn.
+            None => svg().data(drawn.as_bytes()).size(px(10.0)).flex_none().text_color(ink).into_any_element(),
         })
         .when(!look.window.is_window_active(), |d| d.opacity(0.55))
 }

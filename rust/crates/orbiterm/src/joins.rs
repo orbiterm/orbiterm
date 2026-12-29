@@ -58,12 +58,10 @@ impl settings::Host for ForSettings {
         Some(savers())
     }
 
-    fn sign_in(&self, account: &str, window: &mut Window, cx: &mut App) {
+    fn sign_in(&self, account: &str, _: &mut Window, cx: &mut App) {
         let dir = ClaudeAccounts::account(Some(account)).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: orbiterm_base::paths::home().to_path_buf(), command: Some(["claude", "auth", "login"].map(str::to_owned).to_vec()), account_dir: dir };
-        window.defer(cx, move |window, cx| window::with_main(window, cx, move |w, window, cx| {
-            w.workspace.update(cx, |w, cx| w.open(launch, false, window, cx));
-        }));
+        cx.defer(|cx| _ = desk::start(launch, cx));
     }
 
     fn chats_running(&self, account: &str, cx: &App) -> usize {
@@ -100,15 +98,15 @@ impl settings::Host for ForSettings {
     }
 
     fn mascot_get(&self, cx: &mut App) {
-        orbiterm_web::mascot::mascot_get(cx);
+        orbiterm_mascot::mascot_get(cx);
     }
 
     fn mascot_cancel(&self, cx: &mut App) {
-        orbiterm_web::mascot::mascot_cancel(cx);
+        orbiterm_mascot::mascot_cancel(cx);
     }
 
     fn mascot_remove(&self, cx: &mut App) {
-        orbiterm_web::mascot::mascot_remove(cx);
+        orbiterm_mascot::mascot_remove(cx);
     }
 
     fn open_url(&self, url: &str, cx: &mut App) {
@@ -134,10 +132,8 @@ impl env::Host for ForEnv {
         }
         let folder = folder.to_owned();
         window::with_main(window, cx, move |w, window, cx| {
-            let name = w.start(&folder, None, &AccountPick::Rule, window, cx);
-            let id = name.and_then(|n| w.workspace.read(cx).by_session(&n, cx));
-            if let Some(id) = id {
-                w.workspace.update(cx, |w, cx| w.show_env(id, window, cx));
+            if let Some(name) = w.start(&folder, None, &AccountPick::Rule, window, cx) {
+                desk::with(&name, window, cx, |w, id, window, cx| w.show_env(id, window, cx));
             }
         });
     }
@@ -168,6 +164,7 @@ pub fn chat_with(friend: &str, _: &mut Window, cx: &mut App) {
 pub fn step_aside(aside: bool, cx: &mut App) {
     chat_window::step_aside(aside, cx);
     notes::window::step_aside(aside, cx);
+    crate::ride::step_aside(aside, cx);
 }
 
 /// Unread messages and friend requests.
@@ -199,7 +196,7 @@ pub fn init(cx: &mut App) {
         Changed::Theme | Changed::InterfaceFont => look::apply(),
         Changed::Shortcuts | Changed::Language => keys::bind(cx),
         Changed::Pref("mcpMode") => mcp::refresh(cx),
-        Changed::Pref("powerSaveAuto") => orbiterm_web::map::power_changed(cx),
+        Changed::Pref("powerSaveAuto") => orbiterm_map::map::power_changed(cx),
         Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
         Changed::Pref("cleanupSuggest" | "cleanupSwapGB" | "cleanupIdleHours") => orbiterm_ui_overlay::watch::look_now(),
         Changed::Pref("claudeAccounts" | "soundOn") | Changed::InterfaceSize => cx.refresh_windows(),
@@ -236,6 +233,7 @@ pub fn init(cx: &mut App) {
                     m.update(cx, |m, cx| m.reveal(id, tier, 1, cx));
                 }
             })),
+            sign_in_card: Some(Rc::new(notes::sign_in_card)),
             note_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
             env_sign_in: Some(Rc::new(|_, window, cx| settings::open_settings(Some("account"), window, cx))),
             guest: Some({
@@ -304,7 +302,7 @@ pub fn online(window: &mut Window, cx: &mut App) {
     me::init(cx);
     sharing::init(cx);
     discord::init(cx);
-    env::init(cx);
+    env::init(!TRIAL, cx);
     env::set_host(Rc::new(ForEnv), cx);
     window::follow_envs(cx);
     let store = roadmap::store(cx);

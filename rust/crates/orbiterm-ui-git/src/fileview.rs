@@ -5,7 +5,7 @@ use crate::codicon::ci;
 use crate::fileedit::Files;
 use crate::highlight::{self, Lang};
 use crate::look::{self, u};
-use crate::parts::{Act as _, al, al_toggle};
+use crate::parts::Act as _;
 use crate::syntax::{self, LineOp, Problem, Shared, Syntax};
 use gpui::prelude::*;
 use gpui::*;
@@ -18,7 +18,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_git::editor::{Banner, Editor, Href, Mode, Next, Place};
 use orbiterm_git::files;
 use orbiterm_ui::code::{self, Command, Lights, MiniState, Palette, PaletteEvent};
-use orbiterm_ui::{c, ca, hair, shape};
+use orbiterm_ui::{c, ca, hair, shape, tip};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -46,6 +46,12 @@ struct Find {
     /// The second row, with what to put in its place.
     replacing: bool,
     case: bool,
+    word: bool,
+    regex: bool,
+    /// Only what lies inside this stretch (Find in Selection).
+    only: Option<Range<usize>>,
+    /// What the query is, or nothing when it isn't a pattern.
+    re: Option<regex::Regex>,
     found: Vec<Range<usize>>,
     /// The one in front.
     at: usize,
@@ -683,7 +689,7 @@ impl FileView {
     }
 
     /// The list under the word being typed (above it when there is no room below).
-    fn suggest_box(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn suggest_box(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.weak_entity();
         let take: code::Take = Rc::new(move |at, window, cx| drop(this.update(cx, |this, cx| this.accept(at, window, cx))));
         let sug = self.sug.as_ref()?;
@@ -696,7 +702,18 @@ impl FileView {
         let room = s.input_bounds().size.height - below;
         let top = if room < px(tall) && at.top() - origin.y > px(tall) { at.top() - origin.y - px(tall) - px(2.0) } else { below };
         let typed = s.text().slice(sug.start..sug.cursor).to_string();
-        Some(code::suggest_box(&sug.words, sug.at, sug.top, &typed, look::code_font(), look::code_size(), take).absolute().left(at.left() - origin.x).top(top))
+        let list = code::suggest_box(&sug.words, sug.at, sug.top, &typed, look::code_font(), look::code_size(), take)
+            // The wheel moves the list's rows, not the text under it.
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let Some(sug) = this.sug.as_mut() else { return };
+                let step = (f32::from(ev.delta.pixel_delta(px(22.0)).y) / 22.0).round() as isize;
+                let last = sug.words.len().saturating_sub(code::SUGGEST_ROWS) as isize;
+                sug.top = (sug.top as isize - step).clamp(0, last) as usize;
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        // At the word, and moved in when it would run past the window's edge.
+        Some(deferred(anchored().position(point(at.left(), origin.y + top)).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(1).into_any_element())
     }
 
     // ---------- the bars ----------
@@ -719,7 +736,7 @@ impl FileView {
                     }
                 }),
             ];
-            self.find = Some(Find { query, with, replacing, case: false, found: vec![], at: 0, _subs: subs });
+            self.find = Some(Find { query, with, replacing, case: false, word: false, regex: false, only: None, re: None, found: vec![], at: 0, _subs: subs });
         }
         let Some(f) = &mut self.find else { return };
         f.replacing |= replacing;
@@ -738,14 +755,17 @@ impl FileView {
     /// Looks for the text from the selection on. `go`: to the first place it is at from there.
     fn search(&mut self, go: bool, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
-        let (query, any_case) = (f.query.read(cx).value().to_string(), !f.case);
-        let from = self.state.update(cx, |s, cx| {
-            s.set_search_query(query, any_case, cx);
-            f.found = s.search_session().matcher.matched_ranges().to_vec();
-            // Its own marks aren't wanted: only what it finds.
-            s.close_search(cx);
-            s.selected_range().start
-        });
+        let query = f.query.read(cx).value().to_string();
+        let text = self.state.read(cx).text().to_string();
+        let pattern = if f.regex { query.clone() } else { regex::escape(&query) };
+        let pattern = if f.word { format!(r"\b(?:{pattern})\b") } else { pattern };
+        f.re = if query.is_empty() { None } else { regex::RegexBuilder::new(&pattern).case_insensitive(!f.case).multi_line(true).build().ok() };
+        let mut found: Vec<Range<usize>> = f.re.as_ref().map(|re| re.find_iter(&text).filter(|m| !m.is_empty()).map(|m| m.range()).collect()).unwrap_or_default();
+        if let Some(only) = &f.only {
+            found.retain(|r| r.start >= only.start && r.end <= only.end);
+        }
+        f.found = found;
+        let from = self.state.read(cx).selected_range().start;
         let next = f.found.partition_point(|r| r.start < from);
         f.at = if next < f.found.len() { next } else { 0 };
         self.show_found(go, cx);
@@ -798,13 +818,16 @@ impl FileView {
             return self.step(false, cx);
         }
         let found = f.found.clone();
+        // A pattern's `$1` and the like; a plain text goes in as it is.
+        let re = f.re.clone().filter(|_| f.regex);
+        let put = move |matched: &str| re.as_ref().map_or_else(|| with.clone(), |re| re.replace(matched, with.as_str()).into_owned());
         self.state.update(cx, |s, cx| {
             if all {
                 // One edit, one step to undo.
                 let (text, mut out, mut at) = (s.text().slice(first..last).to_string(), String::new(), first);
                 for r in &found {
                     out += &text[at - first..r.start - first];
-                    out += &with;
+                    out += &put(&text[r.start - first..r.end - first]);
                     at = r.end;
                 }
                 let top = s.scroll_y_f64();
@@ -813,7 +836,8 @@ impl FileView {
                 s.set_selected_range(first..first, cx);
                 s.set_scroll_y_f64(top, cx);
             } else {
-                s.replace(with, window, cx);
+                let replaced = put(&s.selected_text().to_string());
+                s.replace(replaced, window, cx);
             }
         });
         self.search(!all, cx);
@@ -850,51 +874,156 @@ impl FileView {
         cx.notify();
     }
 
+    /// Monaco's find widget: the field with its three switches, the count, the arrows, find in selection, close; under it,
+    /// when the chevron is open, what to put in the place.
     fn find_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let f = self.find.as_ref()?;
         let none = f.found.is_empty();
-        let empty = f.query.read(cx).value().is_empty();
-        let label = if empty { String::new() } else if none { t("chat.find.noMatch") } else { format!("{}/{}", f.at + 1, f.found.len()) };
-        let field = |input: &Entity<InputState>, bad: bool| {
+        let widget_fg: Hsla = rgb(0xcccccc).into();
+        let label = if none {
+            t("editor.find.none")
+        } else {
+            tp("editor.find.count", &[("n", &(f.at + 1).to_string()), ("total", &f.found.len().to_string())])
+        };
+        let field = |input: &Entity<InputState>, tail: Vec<AnyElement>| {
             div()
                 .flex()
-                .flex_1()
-                .min_w_0()
+                .flex_none()
                 .items_center()
-                .h(u(26.0))
-                .px(u(7.0))
+                .w(u(221.0))
+                .h(u(29.0))
+                .pl(u(5.0))
+                .pr(u(2.0))
                 .rounded(u(4.0))
                 .border_1()
-                .border_color(if bad { ca("red", 0.7) } else { hair() })
-                .bg(look::input_bg())
-                .child(Input::new(input))
+                .border_color(ca("accent", 0.53))
+                .child(div().flex_1().min_w_0().text_size(u(13.0)).child(Input::new(input)))
+                .children(tail)
         };
-        let row = || div().flex().items_center().gap(u(4.0));
-        let first = row()
-            .child(field(&f.query, none && !empty))
-            .child(div().flex_none().min_w(u(54.0)).px(u(4.0)).text_color(if none && !empty { c("red") } else { c("dim") }).child(label))
-            .child(al_toggle("case", "case-sensitive", t("editor.find.case"), f.case).act(cx, |this, _, _, cx| {
+        let toggle = |id: &'static str, name: &str, tip_text: String, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(u(24.0))
+                .mx(u(1.0))
+                .rounded(u(3.0))
+                .border_1()
+                .border_color(if on { ca("accent", 0.6) } else { transparent_black() })
+                .bg(if on { ca("accent", 0.2) } else { transparent_black() })
+                .cursor_pointer()
+                .hover(|s| s.bg(look::tool_hover()))
+                .aria_label(tip_text.clone())
+                .tooltip(tip(tip_text))
+                .child(ci(name, widget_fg))
+        };
+        let button = |id: &'static str, name: &str, tip_text: String, off: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .size(u(24.0))
+                .rounded(u(5.0))
+                .when(off, |d| d.opacity(0.3))
+                .when(!off, |d| d.cursor_pointer().hover(|s| s.bg(look::tool_hover())))
+                .aria_label(tip_text.clone())
+                .tooltip(tip(tip_text))
+                .child(ci(name, widget_fg))
+        };
+        let switches = vec![
+            toggle("case", "case-sensitive", t("editor.find.case"), f.case)
+                .act(cx, |this, _, _, cx| {
+                    if let Some(f) = &mut this.find {
+                        f.case = !f.case;
+                    }
+                    this.search(true, cx);
+                })
+                .into_any_element(),
+            toggle("word", "whole-word", t("editor.find.word"), f.word)
+                .act(cx, |this, _, _, cx| {
+                    if let Some(f) = &mut this.find {
+                        f.word = !f.word;
+                    }
+                    this.search(true, cx);
+                })
+                .into_any_element(),
+            toggle("regex", "regex", t("editor.find.regex"), f.regex)
+                .act(cx, |this, _, _, cx| {
+                    if let Some(f) = &mut this.find {
+                        f.regex = !f.regex;
+                    }
+                    this.search(true, cx);
+                })
+                .into_any_element(),
+        ];
+        let more = div()
+            .id("more")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(u(24.0))
+            .h(u(25.0))
+            .mt(u(1.0))
+            .mr(u(-3.0))
+            .rounded(u(3.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(look::tool_hover()))
+            .aria_label(t("editor.find.replace"))
+            .tooltip(tip(t("editor.find.replace")))
+            .child(ci(if f.replacing { "chevron-down" } else { "chevron-right" }, widget_fg))
+            .act(cx, |this, _, _, cx| {
                 if let Some(f) = &mut this.find {
-                    f.case = !f.case;
+                    f.replacing = !f.replacing;
+                }
+                cx.notify();
+            });
+        let first = div()
+            .flex()
+            .items_center()
+            .child(field(&f.query, switches))
+            .child(div().flex_none().w(u(71.0)).ml(u(3.0)).pl(u(2.0)).text_size(u(12.0)).text_color(widget_fg).child(label))
+            .child(button("prev", "arrow-up", t("chat.find.prev"), none).act(cx, |this, _, _, cx| this.step(true, cx)))
+            .child(button("next", "arrow-down", t("chat.find.next"), none).act(cx, |this, _, _, cx| this.step(false, cx)))
+            .child(div().ml(u(3.0)).child(toggle("sel", "selection", t("editor.find.selection"), f.only.is_some()).act(cx, |this, _, _, cx| {
+                let sel = this.state.read(cx).selected_range();
+                if let Some(f) = &mut this.find {
+                    f.only = if f.only.is_some() || sel.is_empty() { None } else { Some(sel) };
                 }
                 this.search(true, cx);
-            }))
-            .child(al("prev", "arrow-up", t("chat.find.prev")).act(cx, |this, _, _, cx| this.step(true, cx)))
-            .child(al("next", "arrow-down", t("chat.find.next")).act(cx, |this, _, _, cx| this.step(false, cx)))
-            .child(al("shut", "close", t("chat.find.close")).act(cx, |this, _, window, cx| this.shut_bars(window, cx)));
+            })))
+            .child(div().ml(u(2.0)).child(button("shut", "close", t("chat.find.close"), false).act(cx, |this, _, window, cx| this.shut_bars(window, cx))));
         let second = f.replacing.then(|| {
-            row()
-                .child(field(&f.with, false))
-                .child(al("one", "replace", t("editor.find.replace")).act(cx, |this, _, window, cx| this.replace(false, window, cx)))
-                .child(al("all", "replace-all", t("editor.find.replaceAll")).act(cx, |this, _, window, cx| this.replace(true, window, cx)))
+            div()
+                .flex()
+                .items_center()
+                .mt(u(2.0))
+                .child(field(&f.with, vec![]))
+                .child(div().ml(u(3.0)).child(button("one", "replace", t("editor.find.replace"), none).act(cx, |this, _, window, cx| this.replace(false, window, cx))))
+                .child(button("all", "replace-all", t("editor.find.replaceAll"), none).act(cx, |this, _, window, cx| this.replace(true, window, cx)))
         });
-        let more = al("more", if f.replacing { "chevron-down" } else { "chevron-right" }, t("editor.find.replace")).act(cx, |this, _, _, cx| {
-            if let Some(f) = &mut this.find {
-                f.replacing = !f.replacing;
-            }
-            cx.notify();
-        });
-        Some(self.bar(u(430.0)).right(u(26.0)).items_start().gap(u(2.0)).child(more).child(div().flex().flex_col().flex_1().min_w_0().gap(u(4.0)).child(first).children(second)))
+        let right = self.mini_w + 28.0;
+        Some(
+            self.bar(u(432.0))
+                .right(px(right))
+                .items_start()
+                .pt(u(3.0))
+                .pb(u(2.0))
+                .pl(u(5.0))
+                .pr(u(3.0))
+                .rounded_b(u(4.0))
+                .border_0()
+                .shadow(vec![])
+                .bg(look::code_bg())
+                .text_color(widget_fg)
+                .child(div().absolute().left_0().top_0().bottom_0().w(u(2.5)).bg(ca("accent", 0.45)))
+                .child(more)
+                .child(div().flex().flex_col().child(first).children(second)),
+        )
     }
 
     fn bar(&self, width: Rems) -> Div {
@@ -1055,7 +1184,7 @@ impl FileView {
             .child(EditorView::new(&self.state))
             .children(mini)
             .children(self.sticky(cx))
-            .children(self.suggest_box(cx).map(deferred))
+            .children(self.suggest_box(cx))
             .children(self.palette.as_ref().map(|(p, _)| deferred(p.clone())))
             .children(self.popover(cx).map(deferred))
             .on_mouse_move(cx.listener(|this, _, _, cx| {
@@ -1170,6 +1299,16 @@ impl FileView {
         div()
             .id("fe-preview")
             .track_focus(&self.preview_focus)
+            // Select-all takes the page's empty tail too: what is copied ends where the text does.
+            .capture_action(cx.listener(|this, _: &gpui_base::input::Copy, _, cx| {
+                let Some(p) = this.preview.as_ref() else { return };
+                let text = p.state.read(cx).selected_text();
+                let kept = text.trim_end_matches(|c: char| c.is_whitespace());
+                if kept.len() != text.len() && !kept.is_empty() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(kept.to_owned()));
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .flex()
             .justify_center()

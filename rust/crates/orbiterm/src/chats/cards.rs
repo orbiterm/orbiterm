@@ -1,0 +1,298 @@
+//! The live cards of the chats panel: one for each running session.
+
+use super::*;
+
+impl ChatsView {
+    // ---------- the live cards ----------
+
+    pub(super) fn card(&self, s: &SessionView, clash: Option<&Vec<String>>, cx: &Context<Self>) -> Stateful<Div> {
+        let hub = self.hub.read(cx);
+        let folded = self.collapsed.contains(&s.id);
+        let stripe = match s.status.as_str() {
+            "busy" => c("accent"),
+            "idle" => c("cyan"),
+            "waiting" => c("warn"),
+            _ => c("dim2"),
+        };
+        let waiting = s.status == "waiting";
+        let front = hub.list.active.as_ref().is_some_and(|a| *a == s.id || s.conv_id.as_ref().is_some_and(|c| c.as_ref() == Some(a)));
+        let status = t(&format!("app.status.{}", s.status));
+        let pill = if s.status == "ended" { status } else { format!("{status} {}", fmt::clock(Hub::since(s))) };
+        // Its terminal is open in a tab, not only running behind.
+        let shown = s.tab.as_deref().and_then(|name| hub.shell(name)).is_some_and(|t| t.shown);
+        let kind = [
+            (!s.kind.is_empty() && s.kind != "interactive").then(|| s.kind.clone()),
+            match s.host.as_deref() {
+                _ if shown => Some(t("app.card.window")),
+                Some("app") => Some(t("app.card.inApp")),
+                Some("term") => Some(tp("app.card.ext", &[("tty", &s.tty.as_deref().map_or_else(|| t("chats.term.label"), |t| t.replace("/dev/", "")))])),
+                _ => None,
+            },
+        ];
+        let kind = kind.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let light = |id: &'static str, color: u32, tip: String| {
+            div().id(id).size(cpx(11.0)).rounded_full().bg(rgb(color)).cursor_pointer().tooltip(ui::tip(tip))
+        };
+        let (close, fold, open) = (s.id.clone(), s.id.clone(), s.id.clone());
+        let row = hub.list.rows.iter().find(|r| r.id == s.id || r.sid.as_ref() == Some(&s.id)).cloned();
+        // An ended chat has a row below too: the field is there.
+        let below = |id: &str| self.saved_shown && self.list.favorites.iter().chain(self.list.folders.iter().flat_map(|f| &f.items)).any(|r| r.row.id == id);
+        let rename = row.as_ref().filter(|r| !below(&r.id)).and_then(|r| self.rename_field(&r.id, cx));
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(cpx(6.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .gap(cpx(6.0))
+                    .mr(cpx(2.0))
+                    .child(light("end", 0xff5f57, t(if s.status == "ended" { "app.card.removeTitle" } else { "app.card.endTitle" })).on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ChatsEvent::EndSession(close.clone()));
+                    })))
+                    .child(light("fold", 0xfebc2e, t(if folded { "app.card.expand" } else { "app.card.collapse" })).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_card(&fold, cx);
+                    }))),
+            )
+            .child(one_line(s.name.clone()).min_w(em(3.6)).text_color(c("hi")).font_weight(FontWeight::BOLD))
+            .when(row.as_ref().is_some_and(|r| r.fav), |d| d.child(div().id("fav").flex_none().ml(em(0.35)).tooltip(ui::tip(t("chats.card.fav.title"))).child(icon(icons::STAR_FILL, 0.85, c("amber")))))
+            .when(!kind.is_empty(), |d| {
+                d.child(one_line(kind).ml(cpx(2.0)).px(cpx(4.0)).border_1().border_color(ca("violet", 0.45)).text_color(c("violet")).text_size(em(0.8)))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .px(cpx(5.0))
+                    .border_1()
+                    .text_size(em(0.84))
+                    .map(|d| if waiting { d.border_color(c("warn")).bg(c("warn")).text_color(c("ink")) } else { d.border_color(stripe).text_color(if s.status == "ended" { c("dim") } else { stripe }) })
+                    .child(ui::shape::spaced(&pill, 0.05, em(0.84))),
+            );
+        div()
+            .id(SharedString::from(format!("card-{}", s.id)))
+            .relative()
+            .flex_none()
+            .pl(cpx(10.0))
+            .pr(cpx(8.0))
+            .py(cpx(7.0))
+            .border_1()
+            .border_color(if waiting { c("warn") } else if front { ca("accent", 0.6) } else { ui::shape::frame() })
+            .bg(c("panel"))
+            .when(shown, |d| {
+                let ring = BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.55)).spread_radius(cpx(1.0)).inset();
+                d.shadow(vec![ring, BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.25)).blur_radius(cpx(16.0))])
+            })
+            .when(s.status == "ended", |d| d.opacity(0.55))
+            .cursor_pointer()
+            // `.card:hover`: the border lights and the card moves 2 px to the right.
+            .hover(|d| d.border_color(c("accent-soft")).left(cpx(2.0)))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::Open { id: open.clone(), fork: false })))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                if let Some(row) = row.clone() {
+                    this.row_menu(row, true, ev.position, window, cx);
+                }
+            }))
+            // `.card.st-waiting`: `alarm 1s`, the frame's glow breathes.
+            .when(waiting, |d| {
+                d.child(ui::motion::looping(Duration::from_secs(1), |k| {
+                    let peak = 1.0 - (2.0 * k - 1.0).abs();
+                    div().absolute().inset_0().shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(peak)).spread_radius(cpx(1.0)), BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(0.45 * peak)).blur_radius(cpx(20.0))]).into_any_element()
+                }))
+            })
+            .child(div().absolute().left_0().top_0().bottom_0().w(px(if ui::shape::current().soft_lines { 2.0 } else { 3.0 })).bg(stripe).shadow(vec![BoxShadow::new(px(0.0), px(0.0), stripe).blur_radius(cpx(10.0))]))
+            .child(head)
+            .children(rename.map(|d| d.mt(cpx(4.0))))
+            .when(!folded, |d| d.children(self.card_body(s, clash, hub, self.changes_chip(s, cx))))
+            .children(self.ring(&Stop::Card(s.id.clone())))
+    }
+
+    /// The changes this chat's repo has, as Source Control counts them: the files it wrote (else all of them), their lines; a press
+    /// opens that repo there (git.js `gchip`).
+    pub(super) fn changes_chip(&self, s: &SessionView, cx: &Context<Self>) -> Option<AnyElement> {
+        let scm = self.scm.read(cx);
+        let repo = scm.repos.iter().find(|r| r.sessions.iter().any(|x| x.id == s.id))?;
+        if repo.files.is_empty() {
+            return None;
+        }
+        let mine: Vec<_> = repo.files.iter().filter(|f| f.editors.iter().any(|e| *e == s.id)).collect();
+        let list: Vec<_> = if mine.is_empty() { repo.files.iter().collect() } else { mine };
+        let (add, del) = list.iter().fold((0, 0), |(a, d), f| (a + f.add.unwrap_or(0), d + f.del.unwrap_or(0)));
+        let count = list.iter().map(|f| f.path.as_str()).collect::<HashSet<_>>().len();
+        let root = repo.root.clone();
+        Some(
+            div()
+                .id(SharedString::from(format!("changes-{}", s.id)))
+                .flex()
+                .items_center()
+                .gap(cpx(6.0))
+                .mt(cpx(4.0))
+                .px(cpx(7.0))
+                .py(cpx(2.0))
+                .border_1()
+                .border_color(ca("accent", 0.25))
+                .rounded(cpx(5.0))
+                .text_color(c("dim"))
+                .text_size(em(0.86))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover(|d| d.border_color(c("accent")).text_color(c("txt")))
+                .tooltip(ui::tip(tp("git.chip.open", &[("name", &repo.name)])))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    git::open_repo(&root, window, cx);
+                })
+                .child(icon(icons::SOURCE_CONTROL, 0.9, c("accent")))
+                .child(repo.name.clone())
+                .child(div().text_color(c("txt")).child(tp("git.chip.files", &[("count", &count.to_string())])))
+                .child(div().text_color(c("green")).child(format!("+{add}")))
+                .child(div().text_color(c("red")).child(format!("\u{2212}{del}")))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn card_body(&self, s: &SessionView, clash: Option<&Vec<String>>, hub: &Hub, chip: Option<AnyElement>) -> Vec<AnyElement> {
+        let small = |text: String| one_line(text).text_color(c("dim")).text_size(em(0.88));
+        let title = [&s.title, &s.last_prompt].into_iter().find(|x| !x.is_empty()).cloned().unwrap_or_else(|| "—".into());
+        let branch = if s.branch.is_empty() { s.wt.as_ref().and_then(|w| w["branch"].as_str()).unwrap_or_default() } else { &s.branch };
+        let path = if branch.is_empty() { s.cwd.clone() } else { format!("{}  ⎇ {branch}", s.cwd) };
+        let full = if s.ctx_max > 0.0 { (s.ctx as f64 / s.ctx_max).min(1.0) } else { 0.0 };
+        let context = c(if full < 0.5 { "accent" } else if full < 0.8 { "amber" } else { "red" });
+        let ctx = if s.ctx_max > 0.0 { format!("{} / {}", fmt::tokens(s.ctx as f64), fmt::tokens(s.ctx_max)) } else { fmt::tokens(s.ctx as f64) };
+        let number = |key: &str, n: String, color: Hsla| {
+            div().flex().flex_none().child(format!("{} ", t(key))).child(div().text_color(color).font_weight(FontWeight::SEMIBOLD).child(n))
+        };
+        let model = [s.model.as_str(), s.effort.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        let memory = s.mem_tree.unwrap_or(0);
+        let mut body = vec![
+            one_line(title).id("title").mt(cpx(4.0)).text_color(c("title")).when(!s.last_prompt.is_empty(), |d| d.tooltip(ui::tip(s.last_prompt.clone()))).into_any_element(),
+            small(path).into_any_element(),
+        ];
+        body.extend(chip);
+        body.extend([
+            self.action_line(s).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(cpx(6.0))
+                .mt(cpx(5.0))
+                .text_color(c("dim"))
+                .text_size(em(0.88))
+                .child(t("app.card.ctx"))
+                .child(div().flex_1().h(cpx(5.0)).bg(white().opacity(0.07)).child(div().h_full().w(relative(full as f32)).bg(context)))
+                .child(ctx)
+                .into_any_element(),
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(cpx(10.0))
+                .gap_y(cpx(1.0))
+                .mt(cpx(4.0))
+                .text_color(c("dim"))
+                .text_size(em(0.88))
+                .child(model)
+                .child(number("app.card.tools", s.tools.to_string(), c("txt")))
+                .child(number("app.card.web", s.web.to_string(), c("txt")))
+                .child(number("app.card.err", s.errors.to_string(), c(if s.errors > 0 { "red" } else { "txt" })))
+                .when(memory >= 2 << 30, |d| {
+                    let list: Vec<String> = s.mem_top.iter().flatten().map(|(name, bytes)| format!("{name} {}", fmt::bytes(*bytes))).collect();
+                    let tip = if list.is_empty() { t("app.mem.title") } else { tp("app.mem.title.top", &[("list", &list.join(" · "))]) };
+                    d.child(number("app.card.mem", fmt::bytes(memory), c("amber")).id("mem").tooltip(ui::tip(tip)))
+                })
+                .when(s.tool.is_empty() || s.tool == "Claude Code", |d| {
+                    d.child(div().ml_auto().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(fmt::usd(s.cost)))
+                })
+                .into_any_element(),
+            bars(&s.spark, hub.hue(&s.id)).h(cpx(20.0)).mt(cpx(5.0)).into_any_element(),
+        ]);
+        if !s.agents.is_empty() {
+            let text = tp("app.card.agents", &[("running", &s.agents_running.to_string()), ("count", &s.agents.len().to_string())]);
+            body.push(small(text).text_color(c("violet")).into_any_element());
+        }
+        if !s.flags.is_empty() || clash.is_some() {
+            let same = clash.map(|files| {
+                let tip = tp("app.card.sameFile.tip", &[("list", &files.join(" · "))]);
+                div().id("same-file").px(cpx(5.0)).bg(c("red")).text_color(white()).font_weight(FontWeight::BOLD).text_size(em(0.82)).tooltip(ui::tip(tip)).child(t("app.card.sameFile"))
+            });
+            let flag = |f: &String| div().px(cpx(5.0)).bg(c("amber")).text_color(c("ink")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(match f.as_str() {
+                "loop?" => t("app.flag.loop"),
+                "slow tool" => t("app.flag.slow"),
+                "ctx 80%+" => t("app.flag.ctx"),
+                other => other.to_owned(),
+            });
+            body.push(div().flex().flex_wrap().gap(cpx(4.0)).mt(cpx(4.0)).children(s.flags.iter().map(flag)).children(same).into_any_element());
+        }
+        body
+    }
+
+    /// What it does now, in one line.
+    pub(super) fn action_line(&self, s: &SessionView) -> Div {
+        let dim = c("dim");
+        let pending = s.pending.first().or_else(|| s.agents.iter().find_map(|a| a.pending.first()));
+        let mt = cpx(4.0);
+        match s.status.as_str() {
+            "waiting" => {
+                let what = s.waiting_for.as_deref().filter(|w| !w.is_empty()).map_or_else(|| t("app.act.waiting"), waiting_text);
+                ui::runs(vec![(format!("⚠ {what}"), c("red"))]).mt(mt)
+            }
+            _ if pending.is_some() => {
+                let p = pending.expect("checked");
+                ui::runs(vec![(format!("▸ {}", p.n), category(&p.c)), (p.l.clone(), c("txt")), (fmt::duration(now_ms() - p.t), dim)]).mt(mt)
+            }
+            "busy" => {
+                let mut parts = vec![(t("app.act.thinking"), c("accent"))];
+                if let Some(last) = s.last.as_ref() {
+                    parts.push((tp("app.act.last", &[("n", &last.n), ("what", &fmt::clip(&last.l, 36))]), dim));
+                }
+                ui::runs(parts).mt(mt)
+            }
+            "idle" => {
+                let mut parts = vec![(t("app.act.finished"), c("amber"))];
+                if s.turn_ms > 0.0 {
+                    parts.push((tp("app.act.lastTurn", &[("dur", &fmt::duration(s.turn_ms))]), dim));
+                }
+                ui::runs(parts).mt(mt)
+            }
+            _ => ui::runs(vec![(tp("app.act.ended", &[("ago", &fmt::ago(s.last_ts))]), dim)]).mt(mt),
+        }
+    }
+
+}
+/// A worktree's "+12 −3" in its two colours; other words as they are.
+pub(super) fn changes(text: &str) -> Div {
+    let two = text.split_once(' ').and_then(|(a, r)| Some((a.strip_prefix('+')?, r.strip_prefix(['−', '-'])?)));
+    match two.filter(|(a, r)| [a, r].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
+        Some((a, r)) => div().flex().gap(em(0.4)).child(div().text_color(c("green")).child(format!("+{a}"))).child(div().text_color(c("red")).child(format!("−{r}"))),
+        None => one_line(text.to_owned()),
+    }
+}
+
+/// A kind of tool call's colour.
+pub fn category(cat: &str) -> Hsla {
+    c(match cat {
+        "web" => "sky",
+        "browser" => "blue",
+        "read" => "green",
+        "search" => "lime",
+        "edit" => "amber",
+        "bash" => "orange",
+        "agent" => "violet",
+        "mcp" => "magenta",
+        _ => "lavender",
+    })
+}
+
+/// A row of bars, one for each value, the tallest as high as the room.
+pub fn bars(values: &[i64], color: Hsla) -> Div {
+    // `sparkBars`: a 120 x 20 drawing, each bar 1.1 units short of its place and 0.4 in; an empty one is a faint 0.7.
+    let max = values.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let share = |units: f32| relative(units / (120.0 / values.len().max(1) as f32));
+    div().flex().w_full().children(values.iter().map(|v| {
+        let (h, fill) = if *v > 0 { ((*v as f32 / max * 19.0).max(1.5), color) } else { (0.7, white().opacity(0.09)) };
+        let cell = 120.0 / values.len().max(1) as f32;
+        div().relative().flex_1().h_full().child(div().absolute().bottom_0().left(share(0.4)).w(share(cell - 1.1)).h(cpx(h)).bg(fill))
+    }))
+}

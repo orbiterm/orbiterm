@@ -30,6 +30,8 @@ pub struct Hooks {
     /// A shared note accepted: show it. The sign-in a guest needs first (`why` = "open").
     pub open_note: GoWith,
     pub note_sign_in: GoWith,
+    /// The sign-in card itself, to draw in the invite: it calls the function given when this computer has an account.
+    pub sign_in_card: Option<Rc<dyn Fn(Rc<dyn Fn(&mut App)>, &mut App) -> AnyView>>,
     /// A shared env's invite: the app answers the API and shows where the files go. (id, open)
     pub env_invite: Option<Rc<dyn Fn(&str, bool, &mut Window, &mut App)>>,
     pub env_sign_in: GoWith,

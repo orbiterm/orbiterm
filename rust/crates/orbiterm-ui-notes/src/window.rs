@@ -116,11 +116,11 @@ fn open(id: &str, focus: bool, cx: &mut App) {
         show: shown,
         focus: shown && focus,
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: orbiterm_ui::display::at(&bounds, cx),
         titlebar: Some(TitlebarOptions { title: Some(title(if state::streamer(cx) { "" } else { &brief.name }).into()), appears_transparent: true, traffic_light_position: None }),
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
         window_min_size: Some(size(px(280.0), px(160.0))),
         window_background: WindowBackgroundAppearance::Transparent,
-        app_id: Some("com.atalay.orbiterm-rust".into()),
         ..Default::default()
     };
     // The panel behind it lets the note go first: one editor writes it at a time.

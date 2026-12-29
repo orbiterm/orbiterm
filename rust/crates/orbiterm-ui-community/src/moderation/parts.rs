@@ -199,38 +199,41 @@ pub fn choice<T: Clone + PartialEq + 'static>(
         })
         .flex()
         .flex_none()
-        .p(px(2.0))
-        .rounded(rem(0.5))
+        .p(rem(0.1875))
+        .rounded_full()
         .bg(cream(0.06))
         .border_1()
         .border_color(line())
         .role(Role::RadioGroup)
         .aria_label(label)
-        .children(all.into_iter().enumerate().map(|(i, (value, text))| {
-            let on = &value == now;
+        .children(all.iter().enumerate().map(|(i, (value, text))| {
+            let on = value == now;
             let (v, pick) = (value.clone(), pick.clone());
+            // Every button is as wide as the widest label (a grid of equal columns in main).
+            let sizer = div().h_0().overflow_hidden().flex().flex_col().children(all.iter().map(|(_, t)| div().invisible().child(t.clone())));
             div()
                 .id((id, i))
-                .flex()
-                .items_center()
-                .justify_center()
+                .relative()
                 .min_w(rem(4.5))
-                .h(rem(1.55))
-                .px(rem(0.7))
-                .rounded(rem(0.4))
+                .h(rem(1.875))
+                .px(rem(0.875))
+                .rounded_full()
                 .cursor_pointer()
                 .whitespace_nowrap()
                 .font_family(read_font())
                 .text_size(fs(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
                 .aria_label(text.clone())
                 .map(|d| {
                     if on {
-                        d.bg(if heavy { redc(0.36) } else { orange().opacity(0.4) }).border_1().border_color(if heavy { redc(0.6) } else { orange().opacity(0.55) }).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD)
+                        let (hi, lo, edge) = if heavy { (redc(0.46), redc(0.26), redc(0.6)) } else { (orange().opacity(0.5), orange().opacity(0.3), orange().opacity(0.55)) };
+                        d.bg(linear_gradient(180.0, linear_color_stop(hi, 0.0), linear_color_stop(lo, 1.0))).border_1().border_color(edge).text_color(cream(1.0))
                     } else {
                         d.border_1().border_color(gpui::transparent_black()).text_color(txt2()).hover(|s| s.text_color(cream(1.0)))
                     }
                 })
-                .child(text)
+                .child(sizer)
+                .child(div().absolute().inset_0().flex().items_center().justify_center().child(text.clone()))
                 .on_click(move |_, window, cx| pick(&v, window, cx))
         }))
 }

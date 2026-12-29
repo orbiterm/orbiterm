@@ -89,7 +89,7 @@ pub fn streamer_changed(on: bool, cx: &mut App) {
 /// The system's dialog for a folder. Nothing happens when it is put off.
 pub(crate) fn choose_folder(cx: &mut App, then: impl FnOnce(&str) + 'static) {
     let prompt = t("env.invite.folder.choose").replace('…', "");
-    let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(prompt.into()) });
+    let paths = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(prompt.into()), title: None, message: None });
     cx.spawn(async move |_| {
         if let Ok(Ok(Some(chosen))) = paths.await
             && let Some(p) = chosen.first()
@@ -332,7 +332,7 @@ impl HubPage {
                     .pt(r(1.25))
                     .px(r(1.25))
                     .pb(r(0.75))
-                    .child(one_line(t("env.hub.title")).flex_1().text_size(r(1.25)).font_weight(FontWeight::BOLD).text_color(c("hi")))
+                    .child(crate::track::tight(t("env.hub.title"), -0.02).flex_1().text_size(r(1.25)).font_weight(FontWeight::BOLD).text_color(c("hi")))
                     .child(div().flex_none().text_size(r(0.75)).text_color(c("txt3")).child(counts.join(" · "))),
             )
             .child(div().id("env-hub-list").role(Role::List).aria_label(t("env.hub.list.aria")).track_scroll(&self.list).flex_1().min_h_0().overflow_y_scroll().px(r(0.625)).pb(r(1.25)).children(col))
@@ -359,7 +359,7 @@ impl HubPage {
                             .items_center()
                             .gap(r(0.4375))
                             .child(title)
-                            .child(div().flex_none().size(r(0.4375)).rounded_full().bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.9), offset: Point::default(), blur_radius: px(4.0), spread_radius: px(0.0), inset: false }])),
+                            .child(div().flex_none().size(r(0.4375)).rounded_full().bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.9), offset: Point::default(), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])),
                     )
                     .child(one_line(line.render()).pt(r(0.1875)).text_size(r(0.6875)).text_color(c("txt2")))
                     .child(small().pt(r(0.4375)).child(row.files.render()).child(point()).child(vars.render()).children(ago.map(|a| div().flex().gap(r(0.5)).child(point()).child(a))))
@@ -377,7 +377,7 @@ impl HubPage {
                 let ground = if row.selected { c("bg").blend(ca("accent", 0.17)) } else { c("bg") };
                 let place = div().flex().items_center().gap(r(0.3125)).min_w_0().pt(r(0.1875)).text_size(r(0.6875)).text_color(c("txt3"));
                 let place = match folder.as_ref() {
-                    Some(f) => place.child(ic(icons::FOLDER, 0.6875, c("txt3"))).child(one_line(f.clone()).font_family(mono()).font_weight(FontWeight::MEDIUM)),
+                    Some(f) => place.child(ic(icons::FOLDER, 0.6875, c("txt3"))).child(one_line(f.clone()).text_ellipsis_middle().font_family(mono()).font_weight(FontWeight::MEDIUM)),
                     None => place.child(ic(icons::UNLINKED, 0.6875, c("txt3"))).child(one_line(not_linked.render()).italic()),
                 };
                 let body = div()
@@ -398,13 +398,14 @@ impl HubPage {
             .pr(r(0.75))
             .pb(r(0.75))
             .pl(r(0.625))
+            .relative()
             .rounded(r(0.875))
-            .border_1()
-            .map(|d| if row.selected { d.bg(kit::chosen()).border_color(kit::ring()) } else { d.border_color(transparent_black()).hover(|s| s.bg(ca("txt", 0.045))) })
+            .map(|d| if row.selected { d.bg(kit::chosen()) } else { d.hover(|s| s.bg(ca("txt", 0.045))) })
             .cursor(shape::pointer())
             .tab_index(0)
-            .focus_visible(|s| s.border_color(c("hi")))
+            .focus_visible(|s| s.shadow(vec![BoxShadow { color: c("hi"), offset: Point::default(), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }]))
             .on_click(cx.listener(move |this, _, _, _| this.model.select(&id)))
+            .when(row.selected, |d| d.child(div().absolute().inset_0().rounded(r(0.875)).border_1().border_color(kit::ring())))
             .child(art)
             .child(body.flex_1().min_w_0())
             .into_any_element()
@@ -441,7 +442,7 @@ impl HubPage {
             .pb(r(2.0))
             .child(div().flex().flex_none().items_center().h(r(3.25)).text_size(r(0.8125)).font_weight(FontWeight::SEMIBOLD).text_color(c("txt2")).child(t("env.hub.title")))
             .child(Orbit { letter: "", width: 15.0, empty: true, ember: true, ..Default::default() }.draw(cx).mt(r(1.5)).mb(r(1.25)))
-            .child(div().text_center().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("env.hub.empty.title")))
+            .child(div().flex().justify_center().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.hub.empty.title"), -0.02)))
             .child(div().max_w(r(26.0)).pt(r(0.5)).text_center().text_size(r(0.875)).line_height(relative(1.6)).text_color(c("txt2")).child(kit::stress(&text, &button)))
             .children(first.map(|b| div().pt(r(1.5)).child(b)))
             .when(!more.is_empty(), |d| {
@@ -557,7 +558,7 @@ fn pill(id: impl Into<ElementId>, s: Status, failed: Option<orbiterm_env::api::M
 fn head(p: &SharePane, model: &Arc<HubModel>, cx: &mut App) -> Div {
     let place = div().flex().items_center().gap(r(0.375)).min_w_0().pt(r(0.5)).text_size(r(0.8125));
     let place = match &p.folder {
-        Some(f) => place.text_color(c("txt2")).child(ic(icons::FOLDER, 0.75, c("txt2"))).child(one_line(f.clone()).font_family(mono()).font_weight(FontWeight::MEDIUM)),
+        Some(f) => place.text_color(c("txt2")).child(ic(icons::FOLDER, 0.75, c("txt2"))).child(one_line(f.clone()).text_ellipsis_middle().font_family(mono()).font_weight(FontWeight::MEDIUM)),
         None => {
             let (model, id) = (model.clone(), p.share.id.clone());
             place
@@ -597,7 +598,7 @@ fn head(p: &SharePane, model: &Arc<HubModel>, cx: &mut App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(one_line(p.title.clone()).text_size(r(1.75)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")))
+                .child(crate::track::tight(p.title.clone(), -0.025).text_size(r(1.75)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")))
                 .child(place)
                 .child(facts),
         )

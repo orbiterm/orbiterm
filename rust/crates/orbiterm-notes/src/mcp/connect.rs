@@ -3,7 +3,9 @@
 
 use super::Config;
 use crate::ai::Tool;
-use serde_json::{json, Map, Value};
+use crate::servers;
+use orbiterm_base::prefs;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The app's path as the launcher file writes it.
@@ -37,19 +39,25 @@ pub fn notes_launcher(c: &Config) -> PathBuf {
     l.with_file_name(format!("{stem}-notes{}", ext()))
 }
 
-fn desktop_config() -> PathBuf {
-    #[cfg(windows)]
-    {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Claude/claude_desktop_config.json")
-    }
-    #[cfg(not(windows))]
-    {
-        orbiterm_base::paths::home().join("Library/Application Support/Claude/claude_desktop_config.json")
-    }
+/// Claude Desktop's settings, where it is installed. On Windows the Store's (also WinGet's and the new setup's) reads its own copy
+/// in its package's folder, and a change to the other has no effect there: each that is there.
+#[cfg(windows)]
+fn desktop_configs() -> Vec<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from).unwrap_or_default();
+    let packages = std::fs::read_dir(env("LOCALAPPDATA").join("Packages")).into_iter().flatten().flatten();
+    let stores = packages.filter(|d| d.file_name().to_string_lossy().starts_with("Claude_")).map(|d| d.path().join(r"LocalCache\Roaming\Claude"));
+    let classic = Some(env("APPDATA").join("Claude")).filter(|d| d.exists());
+    classic.into_iter().chain(stores).map(|d| d.join("claude_desktop_config.json")).collect()
+}
+
+#[cfg(not(windows))]
+fn desktop_configs() -> Vec<PathBuf> {
+    let dir = orbiterm_base::paths::home().join("Library/Application Support/Claude");
+    Some(dir.join("claude_desktop_config.json")).filter(|_| dir.exists()).into_iter().collect()
 }
 
 pub fn desktop_found() -> bool {
-    desktop_config().parent().is_some_and(Path::exists)
+    !desktop_configs().is_empty()
 }
 
 /// The files Claude (and the AIs in Orbiterm) run: they start this app as the stdio bridge, wherever the app is now (rewritten at
@@ -78,60 +86,67 @@ pub fn write_launcher(c: &Config) {
     }
 }
 
-/// Claude Desktop's config as JSON: an empty one when there is none yet (missing, or blank). None when it exists and can't be read,
-/// or isn't JSON of the right kind: then nothing is written over it.
-fn read_desktop() -> Option<Map<String, Value>> {
-    let file = std::fs::canonicalize(desktop_config()).unwrap_or_else(|_| desktop_config());
-    match std::fs::read(&file) {
-        Ok(data) if data.iter().all(|b| matches!(b, b' ' | b'\n' | b'\r' | b'\t')) => Some(Map::new()),
-        Ok(data) => serde_json::from_slice::<Value>(&data).ok()?.as_object().cloned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
-        Err(_) => None,
-    }
-}
-
-/// Written whole onto the file the config really is (a symlink is followed, never replaced by a plain file).
-fn write_desktop(root: Map<String, Value>) -> bool {
-    let file = std::fs::canonicalize(desktop_config()).unwrap_or_else(|_| desktop_config());
-    let Ok(out) = serde_json::to_vec_pretty(&Value::Object(root)) else { return false };
-    crate::store::atomic_write(&file, &out).is_ok()
-}
-
 pub fn desktop_connected(c: &Config) -> bool {
-    let l = launcher(c).to_string_lossy().into_owned();
-    read_desktop().and_then(|r| r.get("mcpServers")?.get(c.server_name())?.get("command")?.as_str().map(|s| s == l)).unwrap_or(false)
+    let now = launcher(c);
+    desktop_configs().iter().any(|f| servers::command(f, &c.server_name()).is_some_and(|s| Path::new(&s) == now))
 }
 
 /// Adds Orbiterm to Claude Desktop's config, next to what's there; a file that isn't JSON is left alone. None when done, else why not
 /// (the texts are the catalog's `system.mcp.*` keys' English; the app translates the keys it gets).
 pub fn connect_desktop(c: &Config) -> Option<&'static str> {
-    if !desktop_found() {
+    let files = desktop_configs();
+    if files.is_empty() {
         return Some("desktop_missing");
     }
-    let Some(mut root) = read_desktop() else { return Some("desktop_unreadable") };
+    if !files.iter().all(|f| servers::readable(f)) {
+        return Some("desktop_unreadable");
+    }
     write_launcher(c);
-    let mut servers = root.get("mcpServers").and_then(Value::as_object).cloned().unwrap_or_default();
-    servers.insert(c.server_name(), json!({ "command": launcher(c).to_string_lossy(), "args": [] }));
-    root.insert("mcpServers".into(), Value::Object(servers));
-    // The first time, the file as it was is kept beside it.
-    let cfg = desktop_config();
-    let mut backup = cfg.clone().into_os_string();
+    if files.iter().all(|f| point_desktop(f, c)) { None } else { Some("desktop_write") }
+}
+
+/// One config with this app's launcher in it. The first time, the file as it was is kept beside it.
+fn point_desktop(file: &Path, c: &Config) -> bool {
+    let mut backup = file.to_path_buf().into_os_string();
     backup.push(".orbiterm-backup");
     let backup = PathBuf::from(backup);
-    if cfg.exists() && !backup.exists() {
-        let _ = std::fs::copy(&cfg, &backup);
+    if file.exists() && !backup.exists() {
+        let _ = std::fs::copy(file, &backup);
     }
-    if write_desktop(root) { None } else { Some("desktop_write") }
+    servers::set(file, &c.server_name(), Some(json!({ "command": launcher(c).to_string_lossy(), "args": [] })))
 }
 
 pub fn disconnect_desktop(c: &Config) {
-    let Some(mut root) = read_desktop() else { return };
-    let Some(mut servers) = root.get("mcpServers").and_then(Value::as_object).cloned() else { return };
-    if servers.remove(&c.server_name()).is_none() {
-        return;
+    for file in desktop_configs() {
+        servers::set(&file, &c.server_name(), None);
     }
-    root.insert("mcpServers".into(), Value::Object(servers));
-    write_desktop(root);
+}
+
+/// What was connected in the app this one takes the place of goes on here: that app's launcher starts a program that is gone.
+/// Slow (it runs Claude Code's own command): off the main thread.
+pub fn take_over(c: &Config) {
+    /// Claude Code's entry was taken out and isn't in again yet: the next start puts it in.
+    const MOVING: &str = "mcpCodeMoving";
+    let (name, now) = (c.server_name(), launcher(c));
+    let old = |command: &String| Path::new(command) != now && Path::new(command).file_name().is_some_and(|f| f.to_string_lossy().starts_with("orbiterm-mcp"));
+    for file in desktop_configs() {
+        if servers::command(&file, &name).as_ref().is_some_and(old) && !point_desktop(&file, c) {
+            tracing::warn!("Claude Desktop still starts the older Orbiterm");
+        }
+    }
+    let was = Tool::Claude.registered(&name);
+    if was.as_ref().map_or_else(|| prefs::get(MOVING).is_some(), old) {
+        prefs::set(MOVING, true);
+        if was.is_some() {
+            Tool::Claude.remove(&name);
+        }
+        Tool::Claude.add(&name, &now.to_string_lossy());
+        // What is there now counts, not the commands' answers: one of a start that was cut short may still have been at it.
+        if Tool::Claude.registered(&name).is_none_or(|c| old(&c)) {
+            return tracing::warn!("Claude Code still starts the older Orbiterm, the next start tries again");
+        }
+    }
+    prefs::remove(MOVING);
 }
 
 pub fn code_connected(c: &Config) -> bool {
@@ -145,6 +160,32 @@ pub fn connect_code(c: &Config, done: impl FnOnce(bool) + Send + 'static) {
     if let Err(e) = std::thread::Builder::new().name("mcp-connect".into()).spawn(move || done(Tool::Claude.add(&name, &launcher))) {
         tracing::warn!("Claude Code can't be asked: {e}");
     }
+}
+
+#[cfg(not(windows))]
+fn pack(work: &Path, file: &Path) -> std::io::Result<std::process::ExitStatus> {
+    std::process::Command::new("/usr/bin/zip").current_dir(work).arg("-qr").arg(file).args(["manifest.json", "server"]).status()
+}
+
+/// Windows' own tar (10 and later) writes a zip only for a name that ends in .zip: the file gets its own name after.
+#[cfg(windows)]
+fn pack(work: &Path, file: &Path) -> std::io::Result<std::process::ExitStatus> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), PathBuf::from);
+    let zip = file.with_extension("zip");
+    let _ = std::fs::remove_file(&zip);
+    let status = std::process::Command::new(root.join("System32").join("tar.exe"))
+        .current_dir(work)
+        .args(["-a", "-c", "-f"])
+        .arg(&zip)
+        .args(["manifest.json", "server"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
+    if status.success() {
+        std::fs::rename(&zip, file)?;
+    }
+    Ok(status)
 }
 
 /// A Claude Desktop extension (.mcpb) with the same server: written to the app's folder. The app opens it so Claude Desktop shows
@@ -172,11 +213,7 @@ pub fn install_extension(c: &Config, version: &str) -> Result<PathBuf, &'static 
     let file = c.dir.join("Orbiterm.mcpb");
     let _ = std::fs::remove_file(&file);
     // The archive is packed by the system's own zip (a .mcpb is a zip file).
-    let status = if cfg!(windows) {
-        std::process::Command::new("tar").current_dir(&work).args(["-a", "-c", "-f"]).arg(&file).args(["manifest.json", "server"]).status()
-    } else {
-        std::process::Command::new("/usr/bin/zip").current_dir(&work).arg("-qr").arg(&file).args(["manifest.json", "server"]).status()
-    };
+    let status = pack(&work, &file);
     let _ = std::fs::remove_dir_all(&work);
     match status {
         Ok(s) if s.success() => Ok(file),

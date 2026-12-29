@@ -922,6 +922,13 @@ impl Platform for MacPlatform {
                 if let Some(prompt) = options.prompt {
                     panel.setPrompt(Some(&NSString::from_str(prompt.as_str())));
                 }
+                // ORBITERM: the panel's title and the line of text under it.
+                if let Some(title) = options.title {
+                    panel.setTitle(Some(&NSString::from_str(title.as_str())));
+                }
+                if let Some(message) = options.message {
+                    panel.setMessage(Some(&NSString::from_str(message.as_str())));
+                }
 
                 panel.beginWithCompletionHandler(&handler);
             })

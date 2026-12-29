@@ -20,14 +20,13 @@ use crate::chat_paths::cursor_home;
 use crate::state::{EngineEvent, Job, MIN, State};
 use crate::support::{claude_dir, now_ms};
 use crate::usage_glue;
-use crate::view::{InitView, NativeEvent, SessionBrief, StateView};
+use crate::view::{NativeEvent, SessionBrief, StateView};
 use crate::{Host, GitSession};
 
 /// What the app and the engine's helper threads tell its thread.
 pub(crate) enum Cmd {
     Start,
     RequestInit,
-    PageOpen(bool),
     SetAppShells(HashMap<i32, String>),
     Dismiss(String, Option<i32>),
     RefreshHistory,
@@ -95,12 +94,6 @@ impl Engine {
     /// Sends the first state again (a page that was loaded after the engine booted).
     pub fn request_init(&self) {
         self.send(Cmd::RequestInit);
-    }
-
-    /// Whether the orbit map's page is open. Only then do the events carry their JSON; opening it sends the first state
-    /// again, with it.
-    pub fn set_page_open(&self, open: bool) {
-        self.send(Cmd::PageOpen(open));
     }
 
     /// Shell pid of every in-app terminal tab, so their sessions can be matched by parent pid.
@@ -261,13 +254,6 @@ impl Runner {
             Cmd::RequestInit => {
                 // Before the index is done there is none; it is sent by itself then.
                 if st.booted {
-                    st.send_init();
-                }
-            }
-            Cmd::PageOpen(open) => {
-                let opened = open && !st.page_open;
-                st.page_open = open;
-                if opened && st.booted {
                     st.send_init();
                 }
             }
@@ -737,21 +723,9 @@ impl State {
 
     pub(crate) fn send_init(&mut self) {
         let (state, briefs) = self.take_snapshot();
-        let log = self.log.clone();
-        let page_log = &log[log.len().saturating_sub(160)..];
-        let json = self.page_json(&InitView { state: &state, log: page_log });
-        let _ = self.out.try_send(EngineEvent::Init { state: state.clone(), log, json });
-        let json = self.page_json(&*state);
-        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone(), json });
+        let _ = self.out.try_send(EngineEvent::Init { state: state.clone(), log: self.log.clone() });
+        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone() });
         self.sent = Some((state, briefs));
-    }
-
-    /// The JSON of what goes out, for the orbit map's page: only while it is open.
-    fn page_json(&self, v: &impl serde::Serialize) -> Option<String> {
-        if !self.page_open {
-            return None;
-        }
-        serde_json::to_string(v).map_err(|e| tracing::warn!("no JSON for the page: {e}")).ok()
     }
 
     fn take_snapshot(&mut self) -> (Arc<StateView>, Vec<SessionBrief>) {
@@ -777,8 +751,7 @@ impl State {
         if self.sent.as_ref().is_some_and(|(s, b)| *s == state && *b == briefs) {
             return;
         }
-        let json = self.page_json(&*state);
-        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone(), json });
+        let _ = self.out.try_send(EngineEvent::State { state: state.clone(), briefs: briefs.clone() });
         self.sent = Some((state, briefs));
     }
 
@@ -805,8 +778,7 @@ impl State {
                 meta: e.m.clone().unwrap_or_default(),
             })
             .collect();
-        let json = self.page_json(&batch);
-        let _ = self.out.try_send(EngineEvent::Events { events: batch, json });
+        let _ = self.out.try_send(EngineEvent::Events { events: batch });
         if !native.is_empty() {
             let _ = self.out.try_send(EngineEvent::NativeEvents(native));
         }

@@ -99,6 +99,36 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+    // Your ORB's prices and limits (the attack's price on a friend's Fire button): once now, as the line's hello asks for them, and
+    // with every heartbeat.
+    let asked = crate::ui::online::ask(cx, orbiterm_cloud::orbs::orb_me);
+    let tell = moments.clone();
+    cx.spawn(async move |cx| {
+        if let Ok(me) = asked.await
+            && let Some(orb) = me.orb
+        {
+            cx.update(|cx| tell.update(cx, |m, cx| {
+                m.world.orb.merge(&orb);
+                cx.notify();
+            }));
+        }
+    })
+    .detach();
+    if let Some(online) = Online::global(cx) {
+        let tell = moments.clone();
+        cx.observe(&online, move |online, cx| {
+            if let Some(orb) = online.read(cx).state.orb.clone() {
+                tell.update(cx, |m, cx| {
+                    let before = m.world.orb.clone();
+                    m.world.orb.merge(&orb);
+                    if m.world.orb != before {
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
     cleanup::on_runaways(
         |found, cx| {
             let list = found.iter().map(|r| Runaway { pid: r.pid.into(), started: r.started, cpu: r.cpu }).collect();
@@ -127,7 +157,7 @@ pub fn init(cx: &mut App) {
     .detach();
     orbiterm_ui_messages::set_hooks(
         orbiterm_ui_messages::Hooks {
-            tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::tongues(fire, place as f32, 3, 0.9).into_any_element())),
+            tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::flame(("friend-fire", place as usize), fire >= 2, 13.0, 7.0).rounded(10.0).into_any_element())),
             badge: Some(Rc::new(|id, tier, side, cx| badge_art::view(id, tier, side, cx).into_any_element())),
             badge_name: Some(Rc::new(|id, cx| badge_art::name(id, "", cx))),
             tier_name: Some(Rc::new(|id, tier, cx| badge_art::tier_name(id, tier, None, cx))),
@@ -139,7 +169,15 @@ pub fn init(cx: &mut App) {
             locking: Some(orbiterm_ui_moments::locking),
             strike: Some(Rc::new(|id, picture, cx| {
                 let hit = orbiterm_ui_moments::strike(id, picture, cx)?;
-                let fire = (hit.burn > 0.0).then(|| div().absolute().left(relative(0.06)).bottom_0().w(relative(0.7)).h_full().child(orbiterm_ui_profile::flame::tongues(1, 3.6, 1, hit.burn)));
+                let fire = (hit.burn > 0.0).then(|| {
+                    // The spot under the card: 70% wide and 66 px tall, tallest in the middle; the reach falls over the second half.
+                    let reach = |ms: f32| {
+                        let x = (ms / 2500.0).min(1.0);
+                        let low = if x < 0.5 { 0.0 } else { (x - 0.5) / 0.5 };
+                        66.0 * 0.66 * (1.0 - 0.55 * low.powf(1.3))
+                    };
+                    div().absolute().left(relative(0.06)).bottom_0().w(relative(0.7)).h(rems(66.0 / 12.5)).child(orbiterm_ui_profile::flame::flame("strike-fire", false, 0.0, 12.0).mound().life(2500.0).reach_over(reach))
+                });
                 Some(orbiterm_ui_messages::Strike { over: div().absolute().inset_0().children(fire).child(hit.over).into_any_element(), shake: hit.shake })
             })),
             scale: Some(look::ui_scale),
@@ -153,12 +191,20 @@ fn my_badges(store: &Entity<badges::Store>, cx: &App) -> Option<MyBadges> {
     Online::global(cx).filter(|o| o.read(cx).state.registered == Some(true))?;
     let store = store.read(cx);
     let mine = store.mine()?;
+    // A guest has no badges to count.
+    if mine["signedIn"].as_bool() != Some(true) {
+        return None;
+    }
     let earned = mine["badges"].as_array().map_or(0, |l| l.iter().filter(|b| b["tier"].as_i64().unwrap_or(0) > 0).count());
     Some(MyBadges { earned: earned as i64, shown: store.displayed(), medal: mine["prestige"]["can"] == true })
 }
 
 /// The app came to the front, or went behind others.
 pub fn set_front(front: bool, cx: &mut App) {
+    // Less motion may have been asked for in the system's settings meanwhile.
+    if front {
+        gpui_base::apply_system_reduce_motion(cx);
+    }
     if let Some(m) = Moments::global(cx) {
         m.update(cx, |m, cx| m.set_focus(front, cx));
     }

@@ -1335,6 +1335,11 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     /// The current [`WindowVisibility`]. Read once when the window is created;
     /// afterwards changes arrive through [`Self::on_visibility_change`].
     fn visibility(&self) -> WindowVisibility;
+    /// ORBITERM: whether nothing of the window can be seen although [`Self::visibility`] says it can. Asked only while
+    /// something in the window moves by itself.
+    fn is_covered(&self) -> bool {
+        false
+    }
     fn is_hovered(&self) -> bool;
     fn background_appearance(&self) -> WindowBackgroundAppearance;
     fn set_title(&mut self, title: &str);
@@ -3061,6 +3066,10 @@ pub struct PathPromptOptions {
     pub multiple: bool,
     /// The prompt to show to a user when selecting a path
     pub prompt: Option<SharedString>,
+    /// ORBITERM: the dialog's title (the Mac's panel title, the Windows dialog's title).
+    pub title: Option<SharedString>,
+    /// ORBITERM: the line under the title (the Mac's panel message; the Windows dialog takes it as its title when it has none).
+    pub message: Option<SharedString>,
 }
 
 /// What kind of prompt styling to show

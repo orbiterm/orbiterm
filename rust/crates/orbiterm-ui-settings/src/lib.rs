@@ -8,6 +8,7 @@
 //! - `redraw(cx)` when something only the app knows moved: Discord came or went, Viktoria's download went on.
 //! - Screens of other crates (account, feedback, restriction) join with `register_pane` and `register_group`.
 
+mod acct_menu;
 mod accounts_pop;
 mod appearance;
 mod archive;
@@ -234,6 +235,16 @@ pub fn init(cx: &mut App) {
 /// Opens Settings in a tab; `pane` picks the category ("shortcuts"), else the one it was left on.
 pub fn open_settings(pane: Option<&str>, window: &mut Window, cx: &mut App) {
     page::open(pane, window, cx);
+}
+
+/// Closes Settings, if it is open.
+pub fn close_settings(window: &mut Window, cx: &mut App) {
+    page::close(window, cx);
+}
+
+/// Whether Settings is open.
+pub fn settings_open(cx: &App) -> bool {
+    page::is_open(cx)
 }
 
 /// Opens the Themes page in a tab (the icons' bar has it).

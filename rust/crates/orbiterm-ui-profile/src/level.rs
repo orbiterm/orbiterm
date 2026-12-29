@@ -122,15 +122,18 @@ impl LevelChip {
             .tooltip(tip(t("cloud.brand.profile")))
             .on_click(|_, window, cx| profile::open("me", window, cx))
             .children(logo)
-            .child(shape::spaced("ORBITERM", 0.2, u(17.0)).text_color(c("hi")).text_size(u(17.0)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD))
+            // `.id-word`: 700 17px mono, `letter-spacing: 0.2em` after every letter, a 14 px accent glow.
+            .child(div().flex().text_color(c("hi")).text_size(u(17.0)).line_height(relative(1.0)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).children("ORBITERM".chars().map(|l| {
+                div().mr(u(17.0 * 0.2)).child(orbiterm_ui::glow::glow(l.to_string(), 14.0, ca("accent", 0.55)))
+            })))
     }
 
     fn badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let (id, tier) = self.look.badge.clone()?;
         let landing = badges::store(cx).read(cx).landing(&id).is_some();
-        let glow = BoxShadow { color: badge_art::glow(&id, tier).opacity(0.3), offset: Point::default(), blur_radius: px(11.0), spread_radius: px(-3.0), inset: false };
+        let glow = BoxShadow { color: badge_art::glow(&id, tier).opacity(0.3), offset: Point::default(), blur_radius: px(22.0), spread_radius: px(-3.0), inset: false };
         let art = badges::mini(&id, tier, 28.0 / 12.5, None, cx).cursor(pointer()).on_click(|_, window, cx| profile::open("me", window, cx));
-        let slot = div().relative().flex_none().size(u(28.0)).child(div().absolute().inset(u(5.0)).rounded_full().shadow(vec![glow])).child(art);
+        let slot = div().relative().flex_none().size(u(28.0)).child(canvas(|_, _, _| (), move |b, _, window, _| window.paint_drop_shadows(b, Corners::all(b.size.height / 2.0), &[glow])).absolute().inset(u(5.0))).child(art);
         // Put on display just now: it drops in.
         Some(slot.with_animation(if landing { "badge-lands" } else { "badge" }, Animation::new(Duration::from_millis(if landing { 550 } else { 1 })).with_easing(ease_out_quint()), move |d, k| if landing { d.top(u(-12.0 * (1.0 - k))).opacity(k) } else { d }))
     }

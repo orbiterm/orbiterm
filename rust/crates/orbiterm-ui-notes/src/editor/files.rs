@@ -100,7 +100,7 @@ impl NoteEditor {
     /// The system's file picker ("/file"); what is chosen goes after the caret's block.
     pub fn pick_files(&mut self, cx: &mut Context<Self>) {
         let after = self.blocks[self.caret.b].id.clone();
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("attach.pick.add").into()), title: None, message: Some(t("attach.pick.message").into()) });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = rx.await else { return };
             let _ = this.update(cx, |this, cx| this.take_files(Given::paths(&paths), after, true, cx));

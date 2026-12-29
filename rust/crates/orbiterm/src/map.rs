@@ -1,4 +1,4 @@
-//! The orbit map's window (`orbiterm-web`) and what only the app can tell it: its terminals, what closed ones left running, the
+//! The orbit map (`orbiterm-map`) and what only the app can tell it: its terminals, what closed ones left running, the
 //! programs that burn a core. Nothing is measured while the map is closed.
 
 use crate::hub::Hub;
@@ -9,7 +9,7 @@ use orbiterm_cloud::platform;
 use orbiterm_engine::runaways::{Item, Left};
 use orbiterm_engine::support::tildify;
 use orbiterm_ui::online::{Online, OnlineEvent};
-use orbiterm_web::map;
+use orbiterm_map::map;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -20,19 +20,31 @@ use std::time::{Duration, Instant};
 thread_local! {
     /// Only one feeds: the map closed and opened again within two seconds would keep the one before.
     static FEED: RefCell<Option<Task<()>>> = const { RefCell::new(None) };
+    static FEEDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct ForMap;
 
 impl map::Host for ForMap {
     fn open_terminal(&self, id: &str, window: &mut Window, cx: &mut App) {
-        if desk::show(id, window, cx) {
-            window.activate_window();
-        }
+        desk::show(id, window, cx);
     }
 
     fn open_danger(&self, pid: Option<i64>, left: bool, cx: &mut App) {
-        crate::window::in_main(cx, move |_, cx| if left { cleanup::open_left(pid.unwrap_or(0) as i32, cx) } else { cleanup::open_runaways(cx) });
+        let pid = pid.unwrap_or(0) as i32;
+        crate::window::in_main(cx, move |_, cx| if left { cleanup::open_left(pid, cx) } else { cleanup::open_runaway(pid, cx) });
+    }
+
+    fn covered(&self, window: &Window, cx: &mut App) -> bool {
+        // The front to back order is only told on the Mac.
+        let (Some(desk), Some(stack)) = (desk::Desk::try_global(cx), cx.window_stack()) else { return false };
+        let chats = desk.read(cx).terminal_windows();
+        let (me, mine, screen) = (window.window_handle(), window.bounds(), window.display(cx).map(|d| d.id()));
+        let area = |b: Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
+        stack.into_iter().take_while(|w| *w != me).filter(|w| chats.iter().any(|c| c.0 == *w)).any(|w| {
+            w.update(cx, |_, w, cx| w.is_visible() && w.display(cx).map(|d| d.id()) == screen && area(w.bounds().intersect(&mine)) >= area(mine) * 0.95)
+                .unwrap_or(false)
+        })
     }
 }
 
@@ -50,20 +62,18 @@ pub fn init(cx: &mut App) {
 }
 
 fn tell_runaways(found: &[Item], cx: &mut App) {
-    if map::is_open(cx)
-        && let Ok(json) = serde_json::to_string(found)
-    {
+    if let Ok(json) = serde_json::to_string(found) {
         map::set_runaways(&json, cx);
     }
 }
 
-pub fn open(window: &mut Window, cx: &mut App) {
-    let fresh = !map::is_open(cx);
-    map::open(window, cx);
-    if fresh && map::is_open(cx) {
-        tell_runaways(&cleanup::found(cx).0, cx);
-        feed(cx);
+/// The map is on the screen (the dashboard's panel draws it): the terminals and the runaways are looked at while it is.
+pub fn watch(cx: &mut App) {
+    if FEEDING.replace(true) {
+        return;
     }
+    tell_runaways(&cleanup::found(cx).0, cx);
+    feed(cx);
 }
 
 /// Every two seconds while the map is open: the terminals without an AI (one with an AI is a session on the orbit) and how long
@@ -71,7 +81,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
 fn feed(cx: &mut App) {
     FEED.set(Some(cx.spawn(async move |cx| {
         let (mut before, mut told) = (Use::new(), String::new());
-        while cx.update(|cx| map::is_open(cx)) {
+        while cx.update(|cx| map::shown(cx)) {
             let (shells, left) = cx.update(|cx| (plain_shells(cx), cleanup::found(cx).1));
             let (now, json, idle) = cx.background_spawn(async move { measure(shells, left, before) }).await;
             before = now;
@@ -84,6 +94,7 @@ fn feed(cx: &mut App) {
             told = json;
             cx.background_executor().timer(Duration::from_secs(2)).await;
         }
+        FEEDING.set(false);
     })));
 }
 

@@ -27,6 +27,7 @@ mod privacy;
 pub mod profile;
 pub mod sharecard;
 pub mod slides;
+mod staging;
 pub mod stats;
 mod story;
 mod wrap;
@@ -38,6 +39,7 @@ use gpui::*;
 pub fn init(cx: &mut App) {
     badge_art::hook();
     privacy::init(cx);
+    staging::init(cx);
 }
 
 /// Opens the profile page of a person (`"me"` for your own) in a tab.

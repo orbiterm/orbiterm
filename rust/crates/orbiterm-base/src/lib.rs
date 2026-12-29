@@ -2,6 +2,8 @@
 //! The languages and themes are the same files the Swift and Electron apps read (mac/Resources/web).
 
 pub mod color;
+#[cfg(windows)]
+pub mod dpapi;
 pub mod i18n;
 pub mod paths;
 pub mod prefs;

@@ -409,10 +409,11 @@ impl NotePanel {
         let items = if away { self.back_item(cx).into_iter().collect() } else { self.strip_items(chip, window, cx) };
         let given = self.brief.as_ref().is_some_and(|b| b.given == name);
         let hint = if given { t("notes.nameHint") } else { name.clone() };
-        let tag = shape::tag(if own { name } else { t("app.panel.notes") }, None).max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
-        let label = div().id("note-name").min_w_0().child(tag).when(own, |d| d.tooltip(orbiterm_ui::tip(hint)));
+        let tag = if own { shape::tag_window(name) } else { shape::tag(t("app.panel.notes"), None) }.max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis();
+        // In the dashboard the strip's word stays whole; the grey line beside it gives way.
+        let label = div().id("note-name").child(tag).map(|d| if own { d.min_w_0().tooltip(orbiterm_ui::tip(hint)) } else { d.flex_none() });
         if own {
-            let high = pt(28.0).to_pixels(window.rem_size()).max(px(if cfg!(windows) { orbiterm_ui::caption::HEIGHT } else { 0.0 }));
+            let high = pt(28.0).max(px(if cfg!(windows) { orbiterm_ui::caption::HEIGHT } else { 0.0 }));
             let bar = div()
                 .id("note-bar")
                 .flex()
@@ -451,6 +452,15 @@ impl NotePanel {
 
     /// A button of the strip: only an icon.
     pub(crate) fn mini(&self, id: &'static str, svg: &'static str, label: String, on: bool) -> Stateful<Div> {
+        self.mini_with(id, label, on, |color| svg_icon(svg, 14.0, color).into_any_element())
+    }
+
+    /// The same with a glyph of the icon font, as the page draws these.
+    pub(crate) fn mini_code(&self, id: &'static str, code: char, label: String, on: bool) -> Stateful<Div> {
+        self.mini_with(id, label, on, move |color| div().font_family("codicon").text_size(pt(14.0)).line_height(relative(1.0)).text_color(color).child(code.to_string()).into_any_element())
+    }
+
+    fn mini_with(&self, id: &'static str, label: String, on: bool, icon: impl FnOnce(Hsla) -> AnyElement) -> Stateful<Div> {
         let side = if self.window_note { 24.0 } else { 19.0 };
         let label = SharedString::from(label);
         div()
@@ -469,7 +479,7 @@ impl NotePanel {
             .hover(move |s| s.bg(ca(if id == "note-delete" { "red" } else { "accent" }, 0.18)))
             // The strip under it drags the window.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(svg_icon(svg, 14.0, c(if on { "accent" } else { "dim" })))
+            .child(icon(c(if on { "accent" } else { "dim" })))
     }
 
     /// Asks, then deletes the note. A shared one of mine is taken from everybody first.
@@ -554,7 +564,7 @@ impl Render for NotePanel {
         );
         let ground = |d: Stateful<Div>| {
             if self.window_note {
-                return d.child(glass()).rounded(px(10.0)).border_1().border_color(ca("accent", 0.5));
+                return d.child(glass()).rounded(px(10.0));
             }
             d.border_1().border_color(if self.focus_handle(cx).contains_focused(window, cx) { ca("accent", 0.6) } else { shape::frame() }).bg(c("panel"))
         };
@@ -572,10 +582,16 @@ impl Render for NotePanel {
             .role(Role::Group)
             .aria_label(t(if self.window_note { "notes.windowTitle" } else { "notes.board.tag" }))
             .child(measure.absolute().size_full())
-            .child(strip)
+            // The strip is a panel header: em of the dashboard's text (the note's own window keeps its own size).
+            .child(if self.window_note { strip.into_any_element() } else { orbiterm_ui::scope::fs(strip).into_any_element() })
             .child(div().relative().flex_1().min_h_0().child(body).children(bar))
             .children(sheet.map(|s| div().absolute().top(pt(34.0)).right(pt(8.0)).child(deferred(s).with_priority(1))))
             .when(!self.window_note, |d| d.children(shape::corner_marks()))
+            // The window's ring is a shadow in the page, not a border that takes room.
+            .when(self.window_note, |d| {
+                d.child(div().absolute().inset_0().rounded(px(10.0)).border_1().border_color(ca("accent", 0.5)))
+                    .child(div().absolute().top_0().left(px(8.0)).right(px(8.0)).h(px(1.0)).bg(white().opacity(0.12)))
+            })
     }
 }
 

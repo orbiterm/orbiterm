@@ -76,17 +76,15 @@ fn ring_push<T: Timed>(booted: bool, v: &mut Vec<T>, n: usize, item: T) {
     }
 }
 
-/// What the engine tells the app: typed values, and for the orbit map's page the same as JSON, only while it is open
-/// (`Engine::set_page_open`), else None.
+/// What the engine tells the app.
 #[derive(Clone, Debug)]
 pub enum EngineEvent {
-    /// The first state and the last events of the log (all it keeps; the JSON has the page's last 160). Sent once the first
-    /// index is done, and again when it is asked for or the page opens.
-    Init { state: std::sync::Arc<StateView>, log: Vec<Event>, json: Option<String> },
+    /// The first state and the last events of the log. Sent once the first index is done, and again when it is asked for.
+    Init { state: std::sync::Arc<StateView>, log: Vec<Event> },
     /// A changed state, and what the native UI needs of each session.
-    State { state: std::sync::Arc<StateView>, briefs: Vec<SessionBrief>, json: Option<String> },
+    State { state: std::sync::Arc<StateView>, briefs: Vec<SessionBrief> },
     /// A batch of live-feed records.
-    Events { events: Vec<Event>, json: Option<String> },
+    Events { events: Vec<Event> },
     /// The same, for the chat windows (the main session's tool calls, results, prompts, replies).
     NativeEvents(Vec<NativeEvent>),
     /// The saved chats for the sidebar.
@@ -113,8 +111,6 @@ pub struct State {
     pub(crate) out: Sender<EngineEvent>,
     pub(crate) projects: String,
     pub(crate) booted: bool,
-    /// The orbit map's page is open: the events carry its JSON.
-    pub(crate) page_open: bool,
     pub(crate) day0: f64,
     pub(crate) sessions: HashMap<String, Session>,
     pub(crate) agents: HashMap<String, SubAgent>,
@@ -175,7 +171,6 @@ impl State {
             out,
             projects,
             booted: false,
-            page_open: false,
             day0: day_start(),
             sessions: HashMap::new(),
             agents: HashMap::new(),

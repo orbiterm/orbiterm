@@ -63,7 +63,7 @@ const GUTTER_DECORATION_GAP: Pixels = px(4.);
 const GUTTER_BOUNDARY_MARK_HEIGHT: Pixels = px(8.);
 const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(6.);
 const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
-const MIN_LINE_NUMBER_DIGITS: usize = 3;
+const MIN_LINE_NUMBER_DIGITS: usize = 5;
 const MAX_LINE_NUMBER_DIGITS: usize = 9;
 const MAX_DISPLAYED_LINE_NUMBER: usize = 999_999_999;
 
@@ -1837,7 +1837,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         style: &TextStyle,
         window: &Window,
     ) -> (Pixels, Pixels) {
-        // Reserve three digits for small documents, then follow the actual
+        // ORBITERM: reserve five digits (Monaco's lineNumbersMinChars) for small documents, then follow the actual
         // line count up to seven digits.
         let line_number_len = if state.mode.line_number() {
             line_number_len(text.lines_len())
@@ -5028,11 +5028,11 @@ mod tests {
 
     #[test]
     fn line_number_column_stays_at_three_digits_then_grows_up_to_nine() {
-        assert_eq!(line_number_len(1), 3);
-        assert_eq!(line_number_len(9), 3);
-        assert_eq!(line_number_len(10), 3);
-        assert_eq!(line_number_len(999), 3);
-        assert_eq!(line_number_len(1_000), 4);
+        assert_eq!(line_number_len(1), 5);
+        assert_eq!(line_number_len(9), 5);
+        assert_eq!(line_number_len(10), 5);
+        assert_eq!(line_number_len(999), 5);
+        assert_eq!(line_number_len(1_000), 5);
         assert_eq!(line_number_len(999_999), 6);
         assert_eq!(line_number_len(9_999_999), 7);
         assert_eq!(line_number_len(10_000_000), 8);

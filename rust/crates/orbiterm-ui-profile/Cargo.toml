@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 orbiterm-base.workspace = true
 orbiterm-cloud.workspace = true
+orbiterm-flame.workspace = true
 orbiterm-ui.workspace = true
 orbiterm-ui-community.workspace = true
 orbiterm-ui-messages.workspace = true

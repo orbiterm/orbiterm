@@ -12,6 +12,7 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_notes::ai::{Mode, mode};
 use orbiterm_notes::document::AiEdit;
 use orbiterm_notes::library::AiRecord;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::shape;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -302,7 +303,7 @@ impl NotePanel {
                 .bottom(pt(10.0))
                 .flex()
                 .justify_center()
-                .child(row.pr(pt(if text_only { 14.0 } else { 4.0 })))
+                .child(row.pr(pt(if text_only { 14.0 } else { 4.0 })).backdrop(18.0, 1.5, pt(16.0)))
                 .into_any_element(),
         )
     }

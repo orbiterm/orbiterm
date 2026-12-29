@@ -19,6 +19,17 @@ pub fn idle_seconds() -> f64 {
     imp::idle_seconds()
 }
 
+/// What this system calls its battery saver.
+pub fn saver() -> &'static str {
+    if cfg!(target_os = "macos") {
+        return "Low Power Mode";
+    }
+    // "Windows 11 Pro (10.0.26100)": it has a new name since that build.
+    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let build = *BUILD.get_or_init(|| os_version().trim_end_matches(')').rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0));
+    if build >= 26100 { "Energy Saver" } else { "Battery Saver" }
+}
+
 #[cfg(target_os = "macos")]
 mod imp {
     use std::ffi::{CString, c_char, c_void};

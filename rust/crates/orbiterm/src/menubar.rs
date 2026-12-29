@@ -3,8 +3,10 @@
 //! from the menus `keys::menus` gives GPUI (the Mac's own bar), opened and walked with the mouse or the arrows, Enter and Esc, the
 //! keys of each item at its right.
 
+use crate::desk::{self, Listed};
+use crate::keys;
 use crate::ui::{c, ca, em, line, mono};
-use crate::{desk, keys};
+use crate::window::come_up;
 use gpui::prelude::*;
 use gpui::*;
 
@@ -18,7 +20,7 @@ pub fn enabled() -> bool {
 enum Row {
     Line,
     /// It runs an action, or brings a window to the front.
-    Item { name: String, keys: String, action: Option<Box<dyn Action>>, window: Option<AnyWindowHandle>, checked: bool, off: bool },
+    Item { name: String, keys: String, action: Option<Box<dyn Action>>, window: Option<Listed>, checked: bool, off: bool },
 }
 
 struct Drop {
@@ -186,18 +188,19 @@ impl MenuBar {
 
     fn run(&mut self, menu: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Row::Item { action, window: to, off: false, .. }) = self.menus.get(menu).and_then(|m| m.rows.get(row)) else { return };
-        let (action, to) = (action.as_ref().map(|a| a.boxed_clone()), *to);
+        let (action, to) = (action.as_ref().map(|a| a.boxed_clone()), to.clone());
         self.hide(window, cx);
         // The keys are back where they were: the action goes to what has them.
         window.defer(cx, move |window, cx| {
             if let Some(action) = action {
                 window.dispatch_action(action, cx);
-            } else if let Some(to) = to {
-                if to == window.window_handle() {
-                    window.activate_window();
-                } else {
-                    let _ = to.update(cx, |_, window, _| window.activate_window());
-                }
+                return;
+            }
+            match to {
+                Some(Listed::Window(to)) if to == window.window_handle() => come_up(window, false, cx),
+                Some(Listed::Window(to)) => _ = to.update(cx, |_, window, cx| come_up(window, false, cx)),
+                Some(Listed::Closed(session)) => _ = desk::show(&session, window, cx),
+                None => {}
             }
         });
     }
@@ -226,7 +229,7 @@ fn read(cx: &mut App) -> Vec<Drop> {
             if m.name.as_ref() == window_menu {
                 rows.push(Row::Line);
                 for (name, window) in &titles {
-                    rows.push(Row::Item { name: name.clone(), keys: String::new(), action: None, window: Some(*window), checked: false, off: false });
+                    rows.push(Row::Item { name: name.clone(), keys: String::new(), action: None, window: Some(window.clone()), checked: false, off: false });
                 }
             }
             Drop { name: m.name.to_string(), rows }

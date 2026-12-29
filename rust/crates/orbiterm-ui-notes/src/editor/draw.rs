@@ -325,7 +325,16 @@ impl NoteEditor {
             let _ = line.paint(origin, px(g.line_h), TextAlign::Left, None, window, cx);
         }
         if let Some(hint) = self.hint_for(i, focused, blank) {
-            self.words(&hint, text_x, text_y, g.font_px, c("dim2"), g.line_h, window, cx);
+            // `.nb-text.is-empty::before` floats with no height: the hint takes the block's width and wraps under itself.
+            let run = TextRun { len: hint.len(), font: font(self.family.clone()), color: c("dim2"), background_color: None, underline: None, strikethrough: None };
+            let room = px((w - g.x - g.right).max(40.0));
+            if let Ok(lines) = window.text_system().shape_text(hint.into(), px(g.font_px), &[run], Some(room), None) {
+                let mut top = text_y;
+                for line in lines {
+                    let _ = line.paint(point(px(text_x), px(top)), px(g.line_h), TextAlign::Left, None, window, cx);
+                    top += g.line_h * (line.wrap_boundaries().len() + 1) as f32;
+                }
+            }
         }
         if let Some(m) = self.marked.as_ref().filter(|_| self.caret.b == i) {
             for (rx, ry, rw) in s.span_rects(&b.text, m.start, m.end) {

@@ -19,7 +19,8 @@ const FLAME_ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 
 /// A small capital label of a part ("TODAY", "THIS WEEK").
 pub fn label(text: impl Into<SharedString>) -> Div {
-    div().text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).child(text.into())
+    let text: SharedString = text.into();
+    orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
 }
 
 /// A part's heading (`.pp-h`, `.ps-ch`): the accent, bold, small, with a quiet note after it.
@@ -28,7 +29,10 @@ pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
         .flex()
         .items_baseline()
         .gap(u(8.0))
-        .child(div().text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).child(text.into()))
+        .child({
+            let text: SharedString = text.into();
+            orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
+        })
         .children(note.map(|n| div().min_w_0().text_color(c("txt3")).text_size(u(12.0)).font_family(sans()).child(n)))
 }
 
@@ -96,7 +100,11 @@ fn week_text(sec: i64) -> String {
 
 /// Parts joined by a dot, each kept whole. Every line's first dot hangs out on the left, where it is cut off.
 pub(crate) fn dots<E: IntoElement>(parts: Vec<E>, wide: f32) -> Div {
-    div().overflow_hidden().child(div().flex().flex_wrap().gap_y(u(4.0)).ml(u(-wide)).children(parts.into_iter().map(|p| div().flex().child(div().w(u(wide)).flex().justify_center().text_color(c("dim")).child("·")).child(div().whitespace_nowrap().child(p)))))
+    dots_apart(parts, wide, 0.0)
+}
+
+pub(crate) fn dots_apart<E: IntoElement>(parts: Vec<E>, wide: f32, rows: f32) -> Div {
+    div().overflow_hidden().child(div().flex().flex_wrap().gap_y(u(rows)).ml(u(-wide)).children(parts.into_iter().map(|p| div().flex().child(div().w(u(wide)).flex().justify_center().text_color(c("dim")).child("·")).child(div().whitespace_nowrap().child(p)))))
 }
 
 /// Where the hours box stands: its width decides which numbers and lines have room.
@@ -120,6 +128,23 @@ fn skeleton(w: f32, h: f32) -> Div {
 }
 
 /// Four boxes side by side, two by two in a narrow box.
+/// A 1 px dashed line (CSS's `border-top: 1px dashed`: dashes 2.5 px long with gaps as long), as wide as its box.
+fn dashes(color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let step = px(2.5);
+            let mut x = px(0.0);
+            while x < b.size.width {
+                let wide = step.min(b.size.width - x);
+                window.paint_quad(fill(Bounds::new(point(b.left() + x, b.top()), size(wide, b.size.height)), color));
+                x += step * 2.0;
+            }
+        },
+    )
+    .size_full()
+}
+
 fn four(cells: [Div; 4], rc: Hsla, wide: f32) -> Div {
     let narrow = wide <= 520.0;
     let edge = rc.opacity(0.2);
@@ -172,7 +197,7 @@ impl Hours<'_> {
         }
         let cell = |name: String, value: String, note: Div| {
             div()
-                .child(label(name).whitespace_nowrap())
+                .child(orbiterm_ui::shape::spaced(&name, 0.16, u(11.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)))
                 .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).whitespace_nowrap().child(value))
                 .child(note.text_size(u(13.0)).line_height(u(18.0)))
         };
@@ -288,9 +313,7 @@ impl Hours<'_> {
                 }
                 let numbered = room || today || sec == top;
                 slot.when(sec >= FIRE && (flames || numbered), |d| d.child(div().id("five").flex_none().h(u(12.0)).aria_label(t("profile.stats.fiveHours")).child(orbiterm_ui::icon(FLAME_ICON, 0.8, c("accent-soft")))))
-                    .when(numbered, |d| {
-                        d.child(div().flex_none().mb(u(2.0)).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().font_weight(if today { FontWeight::BOLD } else { FontWeight::MEDIUM }).text_color(c(if today { "hi" } else { "txt2" })).child(bar_text(sec)))
-                    })
+                    .child(div().flex_none().mb(u(2.0)).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().font_weight(if today { FontWeight::BOLD } else { FontWeight::MEDIUM }).text_color(c(if today { "hi" } else { "txt2" })).when(!numbered, |d| d.opacity(0.0)).child(bar_text(sec)))
                     .child({
                         let (a, b) = if today { (1.0, 0.55) } else { (0.85, 0.35) };
                         div()
@@ -309,7 +332,7 @@ impl Hours<'_> {
                 div()
                     .absolute()
                     .inset_0()
-                    .children(lines.iter().map(|s| rule(high(*s)).border_t_1().border_dashed().border_color(ca("accent", 0.24))))
+                    .children(lines.iter().map(|s| rule(high(*s)).h(px(1.0)).child(dashes(ca("accent", 0.24)))))
                     .child(rule(0.0).h(px(1.0)).bg(rc.opacity(0.35)))
             });
             let letters = div().flex().gap(u(4.0)).mt(u(4.0)).text_size(u(11.0)).line_height(u(14.0)).children((0..7).map(|i| {
@@ -376,7 +399,7 @@ fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
             parts.push(last.tooltip(tip(said)));
         }
     }
-    let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots(parts, 21.0) };
+    let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots_apart(parts, 21.0, 4.0) };
     div().mt(u(10.0)).pt(u(10.0)).border_t_1().border_color(orbiterm_ui::hair()).text_color(c("txt2")).child(body)
 }
 
@@ -445,7 +468,7 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
             .child(div().w(u(44.0)).text_right().text_color(c("hi")).child(pct_text(pct[i])))
             .child(div().min_w(u(56.0)).whitespace_nowrap().text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
     }));
-    let model = common::opt(data, "model").map(|m| div().mt(u(10.0)).text_size(u(12.0)).line_height(u(18.0)).text_color(c("txt3")).child(common::rich(&tp("profile.stats.mostUsedModel", &[("model", &m)]), FontWeight::MEDIUM)));
+    let model = common::opt(data, "model").map(|m| div().mt(u(10.0)).text_size(u(12.0)).line_height(u(16.0)).text_color(c("txt3")).child(model_line(&tp("profile.stats.mostUsedModel", &[("model", &m)]))));
     wrap(div().flex().flex_col().child(stack).child(rows).children(model))
 }
 
@@ -645,4 +668,11 @@ pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
         })
         .collect();
     Some(root.child(head).child(div().flex_1().min_w_0().grid().grid_cols(if stacked { 1 } else { 3 }).gap_x(u(28.0)).gap_y(u(12.0)).children(rows)))
+}
+
+/// "most used model: <b>name</b>": the name in the monospace, a step lighter than the words.
+fn model_line(text: &str) -> Div {
+    let (head, rest) = text.split_once("<b>").unwrap_or((text, ""));
+    let (name, tail) = rest.split_once("</b>").unwrap_or((rest, ""));
+    div().flex().flex_wrap().child(head.to_owned()).child(div().text_color(c("txt2")).font_family(mono()).font_weight(FontWeight::MEDIUM).child(name.to_owned())).child(tail.to_owned())
 }

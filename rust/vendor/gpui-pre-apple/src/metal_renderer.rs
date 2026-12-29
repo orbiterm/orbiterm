@@ -3,7 +3,7 @@ use anyhow::{Context as _, Result};
 use block2::RcBlock;
 use gpui::{
     AtlasTextureId, Bounds, ContentMask, DevicePixels, PaintSurface, PaintedPath, PrimitiveBatch,
-    ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
+    BackdropParams, PaintBackdrop, PaintRing, ScaledPixels, Scene, Size, quad_depth, quad_depth_scale, size,
 };
 #[cfg(any(test, feature = "bench-support", feature = "test-support", feature = "render-to-image"))]
 use image::RgbaImage;
@@ -13,7 +13,8 @@ use objc2_core_graphics::{CGColorSpace, kCGColorSpaceDisplayP3};
 use objc2_core_video::{
     CVMetalTexture, CVMetalTextureCache, CVMetalTextureGetTexture, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
-    CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
+    CVPixelBufferGetWidthOfPlane, kCVPixelFormatType_32BGRA,
+    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVReturnSuccess,
 };
 use objc2_foundation::{NSRange, NSString};
 #[cfg(target_os = "macos")]
@@ -32,7 +33,15 @@ use objc2_metal::{MTLBlitCommandEncoder, MTLCommandBufferStatus, MTLOrigin, MTLR
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use parking_lot::Mutex;
 
-use std::{cell::Cell, mem, mem::MaybeUninit, ops::Range, ptr, slice, sync::Arc};
+use std::{
+    cell::Cell,
+    mem,
+    mem::MaybeUninit,
+    ops::Range,
+    ptr, slice,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[cfg(not(feature = "runtime_shaders"))]
 const SHADERS_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/shaders.metallib"));
@@ -130,10 +139,17 @@ pub struct MetalRenderer {
     quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     opaque_quads_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     underlines_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    rings_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     monochrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     polychrome_sprites_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    // ORBITERM: BGRA premultiplied surfaces (orbiterm-gpu pictures).
+    surfaces_bgra_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    // ORBITERM: backdrop blur. Built on the first scene that has a backdrop.
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
+    backdrop_pipelines: Option<BackdropPipelines>,
+    backdrop_pool: Arc<Mutex<BackdropPool>>,
     depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
@@ -322,6 +338,18 @@ impl MetalRenderer {
             MTLPixelFormat::BGRA8Unorm,
             true,
         )?;
+        // ORBITERM: these colours are premultiplied already.
+        let premultiplied = Some((MTLBlendFactor::One, MTLBlendFactor::OneMinusSourceAlpha));
+        let rings_pipeline_state = build_blended_pipeline(
+            &device,
+            &library,
+            "rings",
+            "ring_vertex",
+            "ring_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            premultiplied,
+            true,
+        )?;
         let monochrome_sprites_pipeline_state = build_pipeline_state(
             &device,
             &library,
@@ -347,6 +375,16 @@ impl MetalRenderer {
             "surface_vertex",
             "surface_fragment",
             MTLPixelFormat::BGRA8Unorm,
+            true,
+        )?;
+        let surfaces_bgra_pipeline_state = build_blended_pipeline(
+            &device,
+            &library,
+            "surfaces_bgra",
+            "surface_vertex",
+            "surface_bgra_fragment",
+            MTLPixelFormat::BGRA8Unorm,
+            premultiplied,
             true,
         )?;
         // Blending is off so that the transparent output replaces what was drawn beneath it.
@@ -397,10 +435,15 @@ impl MetalRenderer {
             quads_pipeline_state,
             opaque_quads_pipeline_state,
             underlines_pipeline_state,
+            rings_pipeline_state,
             monochrome_sprites_pipeline_state,
             polychrome_sprites_pipeline_state,
             surfaces_pipeline_state,
+            surfaces_bgra_pipeline_state,
             native_views_pipeline_state,
+            library,
+            backdrop_pipelines: None,
+            backdrop_pool: Arc::new(Mutex::new(BackdropPool::default())),
             depth_write_state,
             depth_test_state,
             depth_texture: None,
@@ -712,38 +755,53 @@ impl MetalRenderer {
             .commandBuffer()
             .context("creating command buffer")?;
         let alpha = if self.opaque { 1. } else { 0. };
-        let depth_texture = self.depth_texture_matching(texture)?;
+        let clear_color = MTLClearColor {
+            red: 0.,
+            green: 0.,
+            blue: 0.,
+            alpha,
+        };
 
-        let command_encoder = new_command_encoder_for_texture(
+        // ORBITERM: a scene with backdrops is drawn in paint order (no opaque pass: it would put what is painted
+        // later under the copy) into a texture of its own, which a backdrop can read; it is copied out at the end.
+        let backdrops = if scene.backdrops.is_empty() {
+            None
+        } else {
+            match self.prepare_backdrops(scene, texture) {
+                Ok(backdrops) => Some(backdrops),
+                Err(error) => {
+                    log::warn!("backdrop blur unavailable: {error:#}");
+                    None
+                }
+            }
+        };
+        let ordered = backdrops.is_some();
+        let target = backdrops
+            .as_ref()
+            .map(|backdrops| backdrops.scene.0.clone());
+        let target: &ProtocolObject<dyn MTLTexture> = match &target {
+            Some(target) => target,
+            None => texture,
+        };
+        let depth_texture = self.depth_texture_matching(target)?;
+
+        let depth_scale = quad_depth_scale(scene.quads.len());
+        let mut command_encoder = new_command_encoder_for_texture(
             &command_buffer,
-            texture,
+            target,
             &depth_texture,
             viewport_size,
-            MTLClearColor {
-                red: 0.,
-                green: 0.,
-                blue: 0.,
-                alpha,
-            },
+            Some(clear_color),
         )?;
-        let depth_scale = quad_depth_scale(scene.quads.len());
-        // SAFETY: Metal copies both values, which match every vertex shader's
-        // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
-        unsafe {
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&viewport_size).cast(),
-                mem::size_of_val(&viewport_size),
-                GlobalInputIndex::ViewportSize as usize,
-            );
-            command_encoder.setVertexBytes_length_atIndex(
-                ptr::NonNull::from(&depth_scale).cast(),
-                mem::size_of_val(&depth_scale),
-                GlobalInputIndex::DepthScale as usize,
-            );
-        }
+        bind_globals(&command_encoder, viewport_size, depth_scale);
 
-        self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
+        if !ordered {
+            self.draw_opaque_quads(scene.quads.len(), instance_bindings, &command_encoder);
+        }
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
+        let ordered_quads = backdrops
+            .as_ref()
+            .map(|backdrops| backdrops.pipelines.ordered_quads.clone());
 
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
@@ -771,7 +829,12 @@ impl MetalRenderer {
                 }
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_quads(range, instance_bindings, &command_encoder)
+                    self.draw_quads(
+                        range,
+                        instance_bindings,
+                        &command_encoder,
+                        ordered_quads.as_deref(),
+                    )
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -817,11 +880,49 @@ impl MetalRenderer {
                 PrimitiveBatch::NativeViews(range) => {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
+                PrimitiveBatch::Rings(range) => {
+                    self.draw_rings(&scene.rings[range], &command_encoder)
+                }
+                PrimitiveBatch::Backdrops(range) => {
+                    let Some(backdrops) = &backdrops else {
+                        continue;
+                    };
+                    for backdrop in &scene.backdrops[range] {
+                        // The copy needs what the pass has drawn so far, so the pass ends and resumes.
+                        command_encoder.endEncoding();
+                        let draw = backdrops.encode(&command_buffer, backdrop, viewport_size);
+                        command_encoder = new_command_encoder_for_texture(
+                            &command_buffer,
+                            target,
+                            &depth_texture,
+                            viewport_size,
+                            None,
+                        )?;
+                        bind_globals(&command_encoder, viewport_size, depth_scale);
+                        command_encoder.setDepthStencilState(Some(&self.depth_test_state));
+                        if let Some(draw) = draw {
+                            let depth = quad_depth(quad_cursor, depth_scale) as f64;
+                            command_encoder.setViewport(MTLViewport {
+                                originX: 0.0,
+                                originY: 0.0,
+                                width: i32::from(viewport_size.width) as f64,
+                                height: i32::from(viewport_size.height) as f64,
+                                znear: depth,
+                                zfar: depth,
+                            });
+                            backdrops.apply(&command_encoder, &draw);
+                        }
+                    }
+                }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
             }
         }
 
         command_encoder.endEncoding();
+
+        if let Some(backdrops) = &backdrops {
+            backdrops.present(&command_buffer, texture, viewport_size)?;
+        }
 
         Ok(command_buffer)
     }
@@ -1012,12 +1113,13 @@ impl MetalRenderer {
         quads: Range<usize>,
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        pipeline: Option<&ProtocolObject<dyn MTLRenderPipelineState>>,
     ) {
         if quads.is_empty() {
             return;
         }
 
-        command_encoder.setRenderPipelineState(&self.quads_pipeline_state);
+        command_encoder.setRenderPipelineState(pipeline.unwrap_or(&self.quads_pipeline_state));
         // SAFETY: The scene's quad range matches the uploaded shader layouts and slots.
         // Metal retains the buffers, and writer.finish publishes their writes.
         unsafe {
@@ -1038,6 +1140,48 @@ impl MetalRenderer {
                 quads.len(),
                 quads.start,
             );
+        }
+    }
+
+    fn draw_rings(
+        &self,
+        rings: &[PaintRing],
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    ) {
+        if rings.is_empty() {
+            return;
+        }
+        command_encoder.setRenderPipelineState(&self.rings_pipeline_state);
+        for ring in rings {
+            let params = RingParams {
+                bounds: [
+                    ring.bounds.origin.x.0,
+                    ring.bounds.origin.y.0,
+                    ring.bounds.size.width.0,
+                    ring.bounds.size.height.0,
+                ],
+                mask: [
+                    ring.content_mask.bounds.left().0,
+                    ring.content_mask.bounds.top().0,
+                    ring.content_mask.bounds.right().0,
+                    ring.content_mask.bounds.bottom().0,
+                ],
+                shape: [ring.radius, ring.width, ring.turn, ring.stops as f32],
+                colors: ring.colors,
+            };
+            // SAFETY: The parameters match `RingParams` in the shaders; Metal copies them.
+            unsafe {
+                let size = mem::size_of::<RingParams>();
+                command_encoder.setVertexBytes_length_atIndex(ptr::NonNull::from(&params).cast(), size, 10);
+                command_encoder.setFragmentBytes_length_atIndex(ptr::NonNull::from(&params).cast(), size, 10);
+                command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::TriangleStrip,
+                    0,
+                    4,
+                    1,
+                    0,
+                );
+            }
         }
     }
 
@@ -1208,6 +1352,57 @@ impl MetalRenderer {
             );
 
             let pixel_format = CVPixelBufferGetPixelFormatType(image_buffer);
+            // ORBITERM: one BGRA premultiplied texture instead of the two video planes.
+            if pixel_format == kCVPixelFormatType_32BGRA {
+                let mut texture = ptr::null_mut();
+                // SAFETY: A BGRA buffer has one plane of the buffer's size; the output pointer is writable.
+                let status = unsafe {
+                    CVMetalTextureCache::create_texture_from_image(
+                        None,
+                        &self.core_video_texture_cache,
+                        image_buffer,
+                        None,
+                        MTLPixelFormat::BGRA8Unorm,
+                        CVPixelBufferGetWidth(image_buffer),
+                        CVPixelBufferGetHeight(image_buffer),
+                        0,
+                        ptr::NonNull::from(&mut texture),
+                    )
+                };
+                anyhow::ensure!(
+                    status == kCVReturnSuccess,
+                    "creating CoreVideo Metal texture for a BGRA surface: status {status}"
+                );
+                let texture =
+                    ptr::NonNull::new(texture).context("retrieving CoreVideo Metal texture")?;
+                // SAFETY: The successful create call transfers ownership of this non-null texture.
+                let texture = unsafe { CFRetained::from_raw(texture) };
+                let metal_texture =
+                    CVMetalTextureGetTexture(&texture).context("retrieving BGRA Metal texture")?;
+                // SAFETY: Same slots and layout as the video path; the wrapper is kept until the frame is done.
+                unsafe {
+                    command_encoder.setRenderPipelineState(&self.surfaces_bgra_pipeline_state);
+                    command_encoder.setVertexBytes_length_atIndex(
+                        ptr::NonNull::from(&texture_size).cast(),
+                        mem::size_of_val(&texture_size),
+                        SurfaceInputIndex::TextureSize as usize,
+                    );
+                    command_encoder.setFragmentTexture_atIndex(
+                        Some(&metal_texture),
+                        SurfaceInputIndex::YTexture as usize,
+                    );
+                    command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                        MTLPrimitiveType::TriangleStrip,
+                        0,
+                        4,
+                        1,
+                        first_surface + index,
+                    );
+                }
+                surface_textures.push(texture);
+                command_encoder.setRenderPipelineState(&self.surfaces_pipeline_state);
+                continue;
+            }
             anyhow::ensure!(
                 pixel_format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
                 "unsupported surface pixel format: {pixel_format:#x}"
@@ -1286,7 +1481,7 @@ fn new_command_encoder_for_texture(
     texture: &ProtocolObject<dyn MTLTexture>,
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
-    clear_color: MTLClearColor,
+    clear_color: Option<MTLClearColor>,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass's color attachment array.
@@ -1297,8 +1492,13 @@ fn new_command_encoder_for_texture(
     };
     color_attachment.setTexture(Some(texture));
     color_attachment.setStoreAction(MTLStoreAction::Store);
-    color_attachment.setLoadAction(MTLLoadAction::Clear);
-    color_attachment.setClearColor(clear_color);
+    match clear_color {
+        Some(clear_color) => {
+            color_attachment.setLoadAction(MTLLoadAction::Clear);
+            color_attachment.setClearColor(clear_color);
+        }
+        None => color_attachment.setLoadAction(MTLLoadAction::Load),
+    }
 
     let depth_attachment = render_pass_descriptor.depthAttachment();
     depth_attachment.setTexture(Some(depth_texture));
@@ -1400,6 +1600,407 @@ fn build_depth_stencil_state(
     device
         .newDepthStencilStateWithDescriptor(&descriptor)
         .context("creating depth stencil state")
+}
+
+// ORBITERM: backdrop blur.
+
+/// A scene with backdrops frees its textures this long after the last one.
+const BACKDROP_IDLE: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+struct BackdropTexture(Retained<ProtocolObject<dyn MTLTexture>>);
+
+// SAFETY: Metal textures may be used and released from any thread.
+unsafe impl Send for BackdropTexture {}
+
+#[derive(Default)]
+struct BackdropPool {
+    scene: Option<BackdropTexture>,
+    a: Option<BackdropTexture>,
+    b: Option<BackdropTexture>,
+    used: Option<Instant>,
+    watching: bool,
+}
+
+#[derive(Clone)]
+struct BackdropPipelines {
+    ordered_quads: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    first: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    down: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    blur: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    present: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    erase: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    add: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct RingParams {
+    bounds: [f32; 4],
+    mask: [f32; 4],
+    shape: [f32; 4],
+    colors: [[f32; 4]; 4],
+}
+
+struct BackdropDraw {
+    params: BackdropParams,
+    texture: Retained<ProtocolObject<dyn MTLTexture>>,
+}
+
+/// What a frame with backdrops works with.
+struct Backdrops {
+    scene: BackdropTexture,
+    a: BackdropTexture,
+    b: BackdropTexture,
+    pipelines: BackdropPipelines,
+}
+
+fn bind_globals(
+    command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    viewport_size: Size<DevicePixels>,
+    depth_scale: f32,
+) {
+    // SAFETY: Metal copies both values, which match every vertex shader's
+    // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
+    unsafe {
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&viewport_size).cast(),
+            mem::size_of_val(&viewport_size),
+            GlobalInputIndex::ViewportSize as usize,
+        );
+        command_encoder.setVertexBytes_length_atIndex(
+            ptr::NonNull::from(&depth_scale).cast(),
+            mem::size_of_val(&depth_scale),
+            GlobalInputIndex::DepthScale as usize,
+        );
+    }
+}
+
+fn new_backdrop_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    width: usize,
+    height: usize,
+    format: MTLPixelFormat,
+) -> Result<BackdropTexture> {
+    let descriptor = MTLTextureDescriptor::new();
+    // SAFETY: The dimensions are positive and this descriptor creates a 2D texture.
+    unsafe {
+        descriptor.setWidth(width);
+        descriptor.setHeight(height);
+    }
+    descriptor.setPixelFormat(format);
+    descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+    descriptor.setStorageMode(MTLStorageMode::Private);
+    device
+        .newTextureWithDescriptor(&descriptor)
+        .map(BackdropTexture)
+        .context("allocating backdrop texture")
+}
+
+/// A pipeline that blends with these source and destination factors, for colour and alpha alike.
+fn build_blended_pipeline(
+    device: &ProtocolObject<dyn MTLDevice>,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    label: &str,
+    vertex_fn_name: &str,
+    fragment_fn_name: &str,
+    format: MTLPixelFormat,
+    blend: Option<(MTLBlendFactor, MTLBlendFactor)>,
+    with_depth: bool,
+) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>> {
+    let vertex_fn = library
+        .newFunctionWithName(&NSString::from_str(vertex_fn_name))
+        .with_context(|| format!("locating vertex function {vertex_fn_name}"))?;
+    let fragment_fn = library
+        .newFunctionWithName(&NSString::from_str(fragment_fn_name))
+        .with_context(|| format!("locating fragment function {fragment_fn_name}"))?;
+    let descriptor = MTLRenderPipelineDescriptor::new();
+    descriptor.setLabel(Some(&NSString::from_str(label)));
+    descriptor.setVertexFunction(Some(vertex_fn.as_ref()));
+    descriptor.setFragmentFunction(Some(fragment_fn.as_ref()));
+    // SAFETY: Index zero is within the pipeline's color attachment array.
+    let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+    color_attachment.setPixelFormat(format);
+    if let Some((source, destination)) = blend {
+        color_attachment.setBlendingEnabled(true);
+        color_attachment.setRgbBlendOperation(MTLBlendOperation::Add);
+        color_attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
+        color_attachment.setSourceRGBBlendFactor(source);
+        color_attachment.setSourceAlphaBlendFactor(source);
+        color_attachment.setDestinationRGBBlendFactor(destination);
+        color_attachment.setDestinationAlphaBlendFactor(destination);
+    } else {
+        color_attachment.setBlendingEnabled(false);
+    }
+    if with_depth {
+        descriptor.setDepthAttachmentPixelFormat(MTLPixelFormat::Depth32Float);
+    }
+    device
+        .newRenderPipelineStateWithDescriptor_error(&descriptor)
+        .with_context(|| format!("creating {label} render pipeline"))
+}
+
+impl BackdropPipelines {
+    fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        library: &ProtocolObject<dyn MTLLibrary>,
+    ) -> Result<Self> {
+        let half = MTLPixelFormat::RGBA16Float;
+        let screen = MTLPixelFormat::BGRA8Unorm;
+        let pass = "backdrop_pass_vertex";
+        Ok(Self {
+            ordered_quads: build_pipeline_state(
+                device,
+                library,
+                "ordered_quads",
+                "quad_vertex_ordered",
+                "quad_fragment",
+                screen,
+                true,
+            )?,
+            first: build_blended_pipeline(device, library, "backdrop_first", pass, "backdrop_first_fragment", half, None, false)?,
+            down: build_blended_pipeline(device, library, "backdrop_down", pass, "backdrop_down_fragment", half, None, false)?,
+            blur: build_blended_pipeline(device, library, "backdrop_blur", pass, "backdrop_blur_fragment", half, None, false)?,
+            present: build_blended_pipeline(device, library, "backdrop_present", pass, "backdrop_present_fragment", screen, None, false)?,
+            erase: build_blended_pipeline(
+                device,
+                library,
+                "backdrop_erase",
+                "backdrop_apply_vertex",
+                "backdrop_erase_fragment",
+                screen,
+                Some((MTLBlendFactor::Zero, MTLBlendFactor::OneMinusSourceAlpha)),
+                true,
+            )?,
+            add: build_blended_pipeline(
+                device,
+                library,
+                "backdrop_add",
+                "backdrop_apply_vertex",
+                "backdrop_add_fragment",
+                screen,
+                Some((MTLBlendFactor::One, MTLBlendFactor::One)),
+                true,
+            )?,
+        })
+    }
+}
+
+impl MetalRenderer {
+    /// Finds what the scene's backdrops need: pipelines, the texture the scene is drawn into, two to blur in.
+    fn prepare_backdrops(
+        &mut self,
+        scene: &Scene,
+        target: &ProtocolObject<dyn MTLTexture>,
+    ) -> Result<Backdrops> {
+        if self.backdrop_pipelines.is_none() {
+            self.backdrop_pipelines = Some(BackdropPipelines::new(&self.device, &self.library)?);
+        }
+        let pipelines = self.backdrop_pipelines.clone().context("backdrop pipelines")?;
+        let (width, height) = (target.width(), target.height());
+        let mut need = (1usize, 1usize);
+        for backdrop in &scene.backdrops {
+            if let Some(plan) = backdrop.plan(width as f32, height as f32) {
+                need = (need.0.max(plan.first.0 as usize), need.1.max(plan.first.1 as usize));
+            }
+        }
+        let need = (need.0.next_multiple_of(128), need.1.next_multiple_of(128));
+
+        let mut pool = self.backdrop_pool.lock();
+        if pool
+            .scene
+            .as_ref()
+            .is_none_or(|texture| texture.0.width() != width || texture.0.height() != height)
+        {
+            pool.scene = Some(new_backdrop_texture(&self.device, width, height, MTLPixelFormat::BGRA8Unorm)?);
+        }
+        let too_small = |texture: &Option<BackdropTexture>| {
+            texture
+                .as_ref()
+                .is_none_or(|texture| texture.0.width() < need.0 || texture.0.height() < need.1)
+        };
+        if too_small(&pool.a) || too_small(&pool.b) {
+            let size = |texture: &Option<BackdropTexture>| {
+                texture
+                    .as_ref()
+                    .map_or((0, 0), |texture| (texture.0.width(), texture.0.height()))
+            };
+            let (a, b) = (size(&pool.a), size(&pool.b));
+            let (w, h) = (need.0.max(a.0).max(b.0), need.1.max(a.1).max(b.1));
+            pool.a = Some(new_backdrop_texture(&self.device, w, h, MTLPixelFormat::RGBA16Float)?);
+            pool.b = Some(new_backdrop_texture(&self.device, w, h, MTLPixelFormat::RGBA16Float)?);
+        }
+        pool.used = Some(Instant::now());
+        let backdrops = Backdrops {
+            scene: pool.scene.clone().context("backdrop scene texture")?,
+            a: pool.a.clone().context("backdrop texture")?,
+            b: pool.b.clone().context("backdrop texture")?,
+            pipelines,
+        };
+        if !pool.watching {
+            pool.watching = true;
+            drop(pool);
+            let shared = self.backdrop_pool.clone();
+            let spawned = std::thread::Builder::new()
+                .name("backdrop-pool".into())
+                .spawn(move || {
+                    loop {
+                        std::thread::sleep(BACKDROP_IDLE);
+                        let mut pool = shared.lock();
+                        if pool
+                            .used
+                            .is_none_or(|used| used.elapsed() >= BACKDROP_IDLE)
+                        {
+                            *pool = BackdropPool::default();
+                            return;
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                self.backdrop_pool.lock().watching = false;
+            }
+        }
+        Ok(backdrops)
+    }
+}
+
+impl Backdrops {
+    fn pass(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        pipeline: &ProtocolObject<dyn MTLRenderPipelineState>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        size: (usize, usize),
+        source: &ProtocolObject<dyn MTLTexture>,
+        params: &BackdropParams,
+    ) -> Option<()> {
+        let descriptor = MTLRenderPassDescriptor::new();
+        // SAFETY: Index zero is within the render pass's color attachment array.
+        let color_attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+        color_attachment.setTexture(Some(target));
+        color_attachment.setLoadAction(MTLLoadAction::DontCare);
+        color_attachment.setStoreAction(MTLStoreAction::Store);
+        let encoder = command_buffer.renderCommandEncoderWithDescriptor(&descriptor)?;
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: size.0 as f64,
+            height: size.1 as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+        encoder.setRenderPipelineState(pipeline);
+        // SAFETY: The parameters match `BackdropParams` in the shader; Metal copies them.
+        unsafe {
+            encoder.setFragmentBytes_length_atIndex(
+                ptr::NonNull::from(params).cast(),
+                mem::size_of::<BackdropParams>(),
+                10,
+            );
+            encoder.setFragmentTexture_atIndex(Some(source), 0);
+            encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                MTLPrimitiveType::TriangleStrip,
+                0,
+                4,
+                1,
+                0,
+            );
+        }
+        encoder.endEncoding();
+        Some(())
+    }
+
+    /// Copies and blurs the region under a backdrop, outside any render pass.
+    fn encode(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        backdrop: &PaintBackdrop,
+        viewport_size: Size<DevicePixels>,
+    ) -> Option<BackdropDraw> {
+        let plan = backdrop.plan(
+            i32::from(viewport_size.width) as f32,
+            i32::from(viewport_size.height) as f32,
+        )?;
+        let mut params = plan.params;
+        let pipelines = &self.pipelines;
+        let (mut width, mut height) = (plan.first.0 as usize, plan.first.1 as usize);
+        let mut current = &self.a.0;
+        let mut other = &self.b.0;
+        self.pass(command_buffer, &pipelines.first, current, (width, height), &self.scene.0, &params)?;
+        for _ in 1..plan.levels {
+            params.src[0] = width as f32;
+            params.src[1] = height as f32;
+            let (next_width, next_height) = (width.div_ceil(2), height.div_ceil(2));
+            self.pass(command_buffer, &pipelines.down, other, (next_width, next_height), current, &params)?;
+            (width, height) = (next_width, next_height);
+            std::mem::swap(&mut current, &mut other);
+        }
+        params.src = [width as f32, height as f32, current.width() as f32, current.height() as f32];
+        if params.view[3] > 0.0 {
+            for direction in [[1.0, 0.0], [0.0, 1.0]] {
+                params.blur[0] = direction[0];
+                params.blur[1] = direction[1];
+                self.pass(command_buffer, &pipelines.blur, other, (width, height), current, &params)?;
+                std::mem::swap(&mut current, &mut other);
+            }
+        }
+        Some(BackdropDraw {
+            params,
+            texture: current.clone(),
+        })
+    }
+
+    /// Draws the blurred copy back inside a render pass: what is under it goes, the copy comes.
+    fn apply(
+        &self,
+        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        draw: &BackdropDraw,
+    ) {
+        let size = mem::size_of::<BackdropParams>();
+        for (pipeline, texture) in [
+            (&self.pipelines.erase, None),
+            (&self.pipelines.add, Some(&draw.texture)),
+        ] {
+            command_encoder.setRenderPipelineState(pipeline);
+            // SAFETY: The parameters match `BackdropParams` in the shaders; Metal copies them.
+            unsafe {
+                command_encoder.setVertexBytes_length_atIndex(ptr::NonNull::from(&draw.params).cast(), size, 10);
+                command_encoder.setFragmentBytes_length_atIndex(ptr::NonNull::from(&draw.params).cast(), size, 10);
+                if let Some(texture) = texture {
+                    command_encoder.setFragmentTexture_atIndex(Some(texture), 0);
+                }
+                command_encoder.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
+                    MTLPrimitiveType::TriangleStrip,
+                    0,
+                    4,
+                    1,
+                    0,
+                );
+            }
+        }
+    }
+
+    /// Copies the finished frame to the texture that is shown.
+    fn present(
+        &self,
+        command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        viewport_size: Size<DevicePixels>,
+    ) -> Result<()> {
+        let size = (
+            i32::from(viewport_size.width) as usize,
+            i32::from(viewport_size.height) as usize,
+        );
+        self.pass(
+            command_buffer,
+            &self.pipelines.present,
+            target,
+            size,
+            &self.scene.0,
+            &BackdropParams::default(),
+        )
+        .context("copying the frame with backdrops")
+    }
 }
 
 #[derive(Clone)]

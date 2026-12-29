@@ -224,7 +224,7 @@ impl ShareSheet {
 
     /// Without an account the sheet asks for one, before friends are picked.
     fn ask_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let card = cx.new(|_| SignIn::new());
+        let card = cx.new(|_| SignIn::new("notes.si.text.share"));
         let done = cx.subscribe_in(&card, window, |this, _, _: &SignedIn, _, cx| {
             (this.sign_in, this.error) = (None, None);
             this.load_friends(cx);

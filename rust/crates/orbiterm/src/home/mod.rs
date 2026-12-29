@@ -1,12 +1,16 @@
 //! The dashboard, the first tab: what the sessions search, read, write and spend, and which of them waits for you. The orbit
 //! map's place is in the middle; the panels around it are moved, hidden and sized by the user (`layout`).
 
+mod areas;
 pub mod layout;
 pub(crate) mod panels;
+mod ticker;
+pub use ticker::Ticker;
 
 use crate::hub::{Hub, HubEvent};
 use crate::pages::Page;
-use crate::ui::{self, c, ca, em, icon, icons, menu, one_line};
+use crate::ui::{self, c, ca, em, icons, menu, one_line};
+use crate::ui::scope::cpx;
 use crate::workspace::HOME;
 use gpui::prelude::*;
 use gpui::*;
@@ -19,6 +23,7 @@ use orbiterm_ui_notes::NotePanel;
 use orbiterm_ui_profile::wrapped;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Where a panel's counters stood when it was cleared, to count on from there until midnight.
@@ -58,7 +63,7 @@ enum LineDrag {
 struct Ghost(SharedString);
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(220.0)).h(px(90.0)).border_1().border_color(c("accent")).bg(ca("panel", 0.85)).font_family(ui::mono()).child(panels::tag(self.0.clone(), None))
+        div().w(cpx(220.0)).h(cpx(90.0)).border_1().border_color(c("accent")).bg(ca("panel", 0.85)).font_family(ui::mono()).child(panels::tag(self.0.clone(), None))
     }
 }
 
@@ -92,6 +97,8 @@ pub struct Home {
     notes: Option<Entity<NotePanel>>,
     /// The year's story, under the first panel while it waits to be watched.
     story: Entity<wrapped::EntryCard>,
+    /// The right column and the bottom row, each a view that draws itself only when the dashboard changed.
+    areas: Option<[Entity<areas::AreaView>; 2]>,
     _subs: Vec<Subscription>,
 }
 
@@ -192,6 +199,7 @@ impl Home {
             menu: None,
             notes: None,
             story,
+            areas: None,
             _subs: subs,
         }
     }
@@ -297,11 +305,11 @@ impl Home {
         let (at, screen, body) = (ev.event.position, window.viewport_size(), self.body);
         match *ev.drag(cx) {
             LineDrag::Right => {
-                let w = (body.right() - at.x - px(GAP / 2.0)).min(body.size.width - px(320.0)).max(px(200.0));
+                let w = (body.right() - at.x - px(GAP / 2.0)).min(body.size.width - cpx(320.0)).max(cpx(200.0));
                 self.layout.update(cx, |l, cx| l.set_right_width(Some(w), screen, cx));
             }
             LineDrag::Bottom => {
-                let h = (body.bottom() - at.y - px(GAP / 2.0)).min(body.size.height - px(160.0)).max(px(90.0));
+                let h = (body.bottom() - at.y - px(GAP / 2.0)).min(body.size.height - cpx(160.0)).max(cpx(90.0));
                 self.layout.update(cx, |l, cx| l.set_bottom_height(Some(h), screen, cx));
             }
             LineDrag::Between(area, a, b) => {
@@ -340,7 +348,7 @@ impl Home {
     }
 
     /// A panel's frame: its strip is the handle it is moved by.
-    fn frame(&self, id: &'static str, area: Area, tag: String, meta: impl IntoElement, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
+    fn frame(&self, id: &'static str, area: Area, tag: String, alert: Option<&'static str>, meta: impl IntoElement, body: impl IntoElement, cx: &mut Context<Self>) -> AnyElement {
         let name = SharedString::from(tag.clone());
         let hot = self.drop.is_some_and(|(a, before)| a == area && before == Some(id));
         // Its number for a theme of numbered tracks: the map is 00, the chats 01, a note's strip has its writer's words.
@@ -350,7 +358,15 @@ impl Home {
             .id(id)
             .group(id)
             .min_w(px(if area == Area::Bottom { 120.0 } else { 0.0 }))
+            .when_some(alert, |d, k| d.border_color(if k == "red" { ca("red", 0.7) } else { c(k) }))
             .when(hot, |d| d.border_color(c("accent")).border_dashed())
+            .when(alert == Some("warn"), |d| {
+                // #p-call.hot: the frame's glow breathes once a second.
+                d.child(ui::motion::looping(Duration::from_secs(1), |k| {
+                    let peak = 1.0 - (2.0 * k - 1.0).abs();
+                    div().absolute().inset_0().shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(peak)).spread_radius(cpx(1.0)), BoxShadow::new(cpx(0.0), cpx(0.0), c("warn").opacity(0.45 * peak)).blur_radius(cpx(20.0))]).into_any_element()
+                }))
+            })
             .child(
                 div()
                     .id("strip")
@@ -358,8 +374,8 @@ impl Home {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(px(19.0))
-                    .gap(px(8.0))
+                    .h(cpx(19.0))
+                    .gap(cpx(8.0))
                     .overflow_hidden()
                     .border_b_1()
                     .border_color(shape::header_rule())
@@ -367,25 +383,26 @@ impl Home {
                     .cursor_grab()
                     .tooltip(ui::tip(t("layout.move.title")))
                     .on_drag(PanelDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(name.clone())))
-                    // In a narrow panel the note gives way to the name; the spend's range is there to be clicked, its name gives way.
-                    .map(|d| {
-                        let (name, note) = (panels::tag(tag, track), div().flex().ml_auto().pr(px(7.0)).child(meta));
-                        if id == "p-spend" { d.child(name.flex_initial().min_w_0().overflow_hidden()).child(note.flex_none()) } else { d.child(name).child(note.min_w_0().overflow_hidden()) }
-                    })
+                    // In a narrow panel the note (the spend's range too) gives way to the name.
+                    .child(panels::tag(tag, track).when_some(alert, |d, k| d.bg(c(if k == "red" { "red" } else { k }))))
+                    .child(div().flex().flex_1().min_w_0().overflow_hidden().pr(cpx(7.0)).child(div().flex().ml_auto().min_w_0().child(meta)))
+                    // `.pl-btn`: in the strip's row, it keeps its room; there when the pointer is over the panel.
                     .child(
                         div()
                             .id("hide")
-                            .absolute()
-                            .right_0()
-                            .top_0()
-                            .w(px(19.0))
-                            .bg(c("panel"))
+                            .flex_none()
+                            .w(cpx(19.0))
+                            .h(cpx(19.0))
+                            .ml(cpx(-4.0))
+                            .mr(cpx(1.0))
                             .text_center()
+                            .text_size(cpx(13.0))
+                            .line_height(cpx(19.0))
                             .font_weight(FontWeight::BOLD)
                             .text_color(c("dim"))
                             .cursor_pointer()
-                            .invisible()
-                            .group_hover(id, |s| s.visible())
+                            .opacity(0.0)
+                            .group_hover(id, |s| s.opacity(1.0))
                             .hover(|s| s.text_color(c("accent-soft")))
                             .tooltip(ui::tip(t("layout.hide.title")))
                             .child("–")
@@ -393,7 +410,7 @@ impl Home {
                     ),
             )
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.panel_menu(id, ev.position, window, cx)))
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().overflow_hidden().child(body));
         self.placed(id, area, panel, cx)
     }
 
@@ -434,9 +451,10 @@ impl Home {
             .min_h_0()
             .when(hot, |d| d.border_1().border_color(c("accent")).border_dashed())
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.panel_menu(id, ev.position, window, cx)))
-            .child(view)
+            // The note's text is measured in CSS pixels and rem, not in the dashboard's em; its strip goes back to it.
+            .child(ui::scope::base(view))
             // Its name at the left of the strip is the handle it is moved by.
-            .child(div().id("notes-handle").absolute().top_0().left_0().w(em(3.6)).h(px(19.0)).cursor_grab().tooltip(ui::tip(t("layout.move.title"))).on_drag(PanelDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(name.clone()))));
+            .child(div().id("notes-handle").absolute().top_0().left_0().w(em(3.6)).h(cpx(19.0)).cursor_grab().tooltip(ui::tip(t("layout.move.title"))).on_drag(PanelDrag(id), move |_, _, _, cx| cx.new(|_| Ghost(name.clone()))));
         self.placed(id, area, panel, cx)
     }
 
@@ -454,7 +472,7 @@ impl Home {
             .flex()
             .items_center()
             .justify_center()
-            .map(|d| if flat { d.h(px(GAP)).w_full().cursor_row_resize() } else { d.w(px(GAP)).h_full().cursor_col_resize() })
+            .map(|d| if flat { d.h(cpx(GAP)).w_full().cursor_row_resize() } else { d.w(cpx(GAP)).h_full().cursor_col_resize() })
             .tooltip(ui::tip(tip))
             .on_drag(what, |_, _, _, cx| cx.new(|_| Nothing))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -469,12 +487,17 @@ impl Home {
             }))
             .child(
                 div()
-                    .map(|d| if flat { d.h(px(2.0)).w_full() } else { d.w(px(2.0)).h_full() })
+                    .map(|d| if flat { d.h(cpx(2.0)).w_full() } else { d.w(cpx(2.0)).h_full() })
                     .bg(ca("accent", 0.75))
                     .invisible()
                     .group_hover(SharedString::from(name), |s| s.visible()),
             )
             .into_any_element()
+    }
+
+    /// Whether the column or the row has anything to draw: a panel, or the place where one would be dropped.
+    fn has(&self, area: Area, cx: &App) -> bool {
+        !self.layout.read(cx).shown(area).is_empty() || self.drop.is_some()
     }
 
     fn area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -483,7 +506,7 @@ impl Home {
             return None;
         }
         let mut out = div().flex().min_w_0().min_h_0().size_full().when(area == Area::Right, |d| d.flex_col());
-        let mut story = (area == Area::Right && wrapped::EntryCard::shown(cx)).then(|| div().flex_none().pt(px(GAP)).child(self.story.clone()));
+        let mut story = (area == Area::Right && wrapped::EntryCard::shown(cx)).then(|| div().flex_none().pt(cpx(GAP)).child(ui::scope::base(self.story.clone())));
         let under = if shown.contains(&"p-research") { Some("p-research") } else { shown.first().copied() };
         for (i, id) in shown.iter().enumerate() {
             if i > 0 {
@@ -495,41 +518,71 @@ impl Home {
             }
         }
         if self.drop == Some((area, None)) {
-            out = out.child(div().flex_none().map(|d| if area == Area::Right { d.h(px(60.0)).w_full().mt(px(GAP)) } else { d.w(px(60.0)).h_full().ml(px(GAP)) }).border_1().border_dashed().border_color(c("accent")).bg(ca("accent", 0.07)));
+            out = out.child(div().flex_none().map(|d| if area == Area::Right { d.h(cpx(60.0)).w_full().mt(cpx(GAP)) } else { d.w(cpx(60.0)).h_full().ml(cpx(GAP)) }).border_1().border_dashed().border_color(c("accent")).bg(ca("accent", 0.07)));
         }
         Some(out)
     }
 
-    /// The map's place: the map itself is a window of its own, so its pages are only there while somebody looks at it.
-    fn map(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = |id: &'static str, on: bool, label: String, tip: String, change: fn(bool, &mut App)| {
+    /// The map with its name, its switches and its legend.
+    fn map(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = orbiterm_map::map::embedded(window, cx);
+        crate::map::watch(cx);
+        let mode = |id: &'static str, on: bool, label: String, why: Option<String>, lit: &'static str, change: Rc<dyn Fn(bool, &mut App)>| {
+            let click = change.clone();
+            // `.pwr-sw`: 20 x 11 with a 7 px knob that slides 9 px.
+            let rail = div()
+                .relative()
+                .flex_none()
+                .w(cpx(20.0))
+                .h(cpx(11.0))
+                .rounded(cpx(6.0))
+                .border_1()
+                .border_color(if on { c(if lit == "magenta" { "magenta" } else { "green" }) } else { ca("accent", 0.4) })
+                .bg(black().opacity(0.4))
+                .child(
+                    div()
+                        .absolute()
+                        .top(cpx(1.0))
+                        .left(cpx(if on { 10.0 } else { 1.0 }))
+                        .size(cpx(7.0))
+                        .rounded_full()
+                        .bg(if on { c(lit) } else { c("dim") })
+                        .when(on, |d| d.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca(lit, 0.7)).blur_radius(cpx(5.0))])),
+                );
             div()
                 .id(id)
                 .relative()
                 .flex()
                 .items_center()
-                .gap(em(0.45))
-                .px(em(0.6))
+                .gap(cpx(6.0))
                 .cursor_pointer()
-                .text_color(if on { c("accent-soft") } else { shape::meta_color().unwrap_or_else(|| c("dim")) })
-                .hover(|s| s.text_color(c("hi")))
-                .tooltip(ui::tip(tip))
-                .child(label.clone())
-                .child(ui::controls::switch("on", on, label, move |on, _, cx| {
-                    cx.stop_propagation();
-                    change(on, cx);
-                }))
-                .on_click(move |_, _, cx| change(!on, cx))
+                .text_color(if on && id != "power" { c("txt") } else { shape::meta_color().unwrap_or_else(|| c("dim")) })
+                .hover(|s| s.text_color(c("txt")))
+                .aria_label(label.clone())
+                .child(label)
+                .children(why.map(|w| div().text_color(c("amber")).child(w)))
+                .child(rail)
+                .on_click(move |_, _, cx| click(!on, cx))
         };
-        let party = mode("party", party::on(), t("app.map.party.label"), t("app.map.party.title"), |on, cx| {
+        let party = mode("party", party::on(), t("app.map.party.label"), None, "magenta", Rc::new(|on, cx| {
             party::set(on, cx);
             cx.refresh_windows();
-        });
-        let names = mode("streamer", modes::streamer_wanted(), t("app.map.streamer.label"), t("app.map.streamer.title"), |on, cx| {
+        }));
+        let party = party.tooltip(ui::tip(t("app.map.party.title")));
+        let names = mode("streamer", modes::streamer_wanted(), t("app.map.streamer.label"), None, "green", Rc::new(|on, cx| {
             tips::used("streamer", cx);
             modes::set_streamer(on, cx);
             cx.refresh_windows();
+        }));
+        let names = names.tooltip(ui::tip(t("app.map.streamer.title")));
+        // Power save: on by itself it says why; what it changes is shown under it, on the map.
+        let save = view.read(cx).power_save();
+        let why = save.automatic.then(|| {
+            if save.low_power { tp("app.power.auto.saver", &[("saver", &orbiterm_cloud::platform::saver().to_lowercase())]) } else { tp("app.power.auto.battery", &[("n", &save.battery.unwrap_or(0).to_string())]) }
         });
+        let (switched, shown) = (view.clone(), view.clone());
+        let saver = mode("power", save.on, t("app.map.pwr"), why, "green", Rc::new(move |on, cx| switched.update(cx, |v, cx| v.set_power_save(on, cx))));
+        let saver = saver.on_hover(move |over, _, cx| shown.update(cx, |v, cx| v.show_power_save(*over, cx)));
         let count = self.hub.read(cx).state.as_ref().map(|s| {
             let k = &s.totals;
             tp("app.map.meta", &[("live", &k.live.to_string()), ("agents", &k.running_agents.to_string()), ("sessions", &k.sessions_today.to_string())])
@@ -537,59 +590,52 @@ impl Home {
         panels::box_()
             .size_full()
             .child(
+                // The legend lies over the map's bottom left, left of the minimap and its buttons.
+                div().relative().flex_1().min_h_0().child(view).child(
+                    div()
+                        .absolute()
+                        .left(cpx(8.0))
+                        .right(cpx(176.0))
+                        .bottom(cpx(6.0))
+                        .flex()
+                        .gap(cpx(12.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(em(0.86))
+                        .text_color(c("dim"))
+                        .children([(0xf88008u32, "app.legend.working"), (0x00e5ff, "app.legend.turn"), (0xff2e63, "app.legend.needs"), (0x9d6bff, "app.legend.sub")].map(|(hex, key)| {
+                            div().flex_none().flex().items_center().gap(cpx(4.0)).child(div().w(cpx(7.0)).h(cpx(7.0)).bg(gpui::rgb(hex))).child(t(key))
+                        }))
+                        .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c("dim2")).child(t("app.legend.hint"))),
+                ),
+            )
+            .child(
                 div()
                     .absolute()
                     .top_0()
                     .left_0()
                     .right_0()
-                    .h(px(19.0))
+                    .h(cpx(19.0))
                     .flex()
                     .items_center()
-                    .text_size(em(0.86))
                     .children(shape::header_ground())
-                    .child(panels::tag(t("app.panel.map"), Some(0)))
+                    .child(shape::map_tag(t("app.panel.map"), Some(0)).h(cpx(19.0)))
                     .children(count.map(|n| one_line(n).pl(em(0.7)).text_color(shape::meta_color().unwrap_or_else(|| c("dim")))))
-                    .child(div().flex_1())
-                    .child(party)
-                    .child(names.child(tips::anchor("streamer"))),
             )
+            // The switches lie at the map's top right, the streamer's under the other two.
             .child(
-                div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap(em(0.9)).child(icon(icons::HEX_OUTLINE, 3.2, ca("accent", 0.55))).child(
-                    ui::controls::button("open-map", t("app.map.open"), ui::controls::Look::Main).on_click(|_, window, cx| crate::map::open(window, cx)),
-                )
-                .child(div().max_w(em(30.0)).text_center().text_color(c("dim")).text_size(em(0.9)).child(t("app.map.open.hint"))),
+                div()
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .right(cpx(8.0))
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .text_size(em(0.86))
+                    .child(div().flex().gap(cpx(16.0)).child(party.h(cpx(19.0))).child(saver.h(cpx(19.0))))
+                    .child(names.h(cpx(19.0)).child(tips::anchor("streamer"))),
             )
-            .child(
-                div().flex_none().flex().flex_wrap().items_end().justify_center().gap(em(1.2)).p(em(0.8)).text_size(em(0.9)).text_color(c("dim")).children(
-                    [("accent", "app.legend.working"), ("cyan", "app.legend.turn"), ("warn", "app.legend.needs"), ("violet", "app.legend.sub")].map(|(color, key)| {
-                        div().flex().items_center().gap(em(0.4)).child(icon(icons::HEX, 0.7, c(color))).child(t(key))
-                    }),
-                ),
-            )
-    }
-
-    fn ticker(&self, cx: &App) -> impl IntoElement {
-        let hub = self.hub.read(cx);
-        let items = hub.state.as_ref().map(|s| s.ticker.clone()).unwrap_or_default();
-        let (run, err) = (items.iter().filter(|t| t.st == "run").count(), items.iter().filter(|t| t.st == "err").count());
-        let label = |text: String| div().flex_none().text_color(c("dim")).text_size(em(0.86)).child(text);
-        panels::box_()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .h(px(22.0))
-            .px(px(8.0))
-            .gap(px(10.0))
-            .child(label(t("app.ticker.label")))
-            .child(div().flex().flex_1().min_w_0().overflow_hidden().justify_end().gap(px(2.0)).children(items.iter().map(|item| {
-                let color = panels::cat_color(&item.c);
-                div().flex_none().w(px(5.0)).h(px(11.0)).map(|d| match item.st.as_str() {
-                    "run" => d.border_1().border_color(color),
-                    "err" => d.bg(c("red")),
-                    _ => d.bg(color.opacity(0.9)),
-                })
-            })))
-            .child(label(orbiterm_base::tp("app.ticker.meta", &[("run", &run.to_string()), ("err", &err.to_string())])))
     }
 }
 
@@ -600,7 +646,7 @@ fn kept_clearings() -> HashMap<&'static str, Cleared> {
 }
 
 fn at_least(p: Pixels) -> Pixels {
-    p.max(px(0.0))
+    p.max(cpx(0.0))
 }
 
 /// What a panel shows for a real text: the text, or in streamer mode a made-up one.
@@ -625,14 +671,20 @@ impl Render for Home {
             let l = self.layout.read(cx);
             (l.right_width(screen), l.bottom_height(screen))
         };
-        let right = self.area(Area::Right, window, cx);
-        let bottom = self.area(Area::Bottom, window, cx);
-        let map = self.map(cx).into_any_element();
+        let (right, bottom) = (self.has(Area::Right, cx), self.has(Area::Bottom, cx));
+        let [right_view, bottom_view] = self
+            .areas
+            .get_or_insert_with(|| {
+                let (home, me) = (cx.weak_entity(), cx.entity());
+                [Area::Right, Area::Bottom].map(|area| areas::AreaView::new(home.clone(), area, &me, cx))
+            })
+            .clone();
+        let map = self.map(window, cx).into_any_element();
         let this = cx.weak_entity();
         let tip = |key: &str| format!("{} · {}", t(key), t("layout.grid.reset"));
-        let right_line = right.is_some().then(|| self.line(LineDrag::Right, tip("layout.grid.right"), cx));
-        let bottom_line = bottom.is_some().then(|| self.line(LineDrag::Bottom, tip("layout.grid.bottom"), cx));
-        div()
+        let right_line = right.then(|| self.line(LineDrag::Right, tip("layout.grid.right"), cx));
+        let bottom_line = bottom.then(|| self.line(LineDrag::Bottom, tip("layout.grid.bottom"), cx));
+        ui::scope::fs(div()
             .track_focus(&self.focus)
             .key_context("Home")
             // Not while something is written: a field keeps the key for itself.
@@ -647,9 +699,8 @@ impl Render for Home {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(GAP))
-            .p(px(GAP))
-            .text_size(em(0.94))
+            .gap(cpx(GAP))
+            .text_size(em(1.0))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<LineDrag>, window, cx| this.drag_line(ev, window, cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<PanelDrag>, window, cx| this.drag_panel(ev, window, cx)))
             .on_drop(cx.listener(|this, drag: &PanelDrag, _, cx| {
@@ -671,10 +722,10 @@ impl Render for Home {
                             .flex()
                             .child(div().flex_1().min_w_0().h_full().child(map))
                             .children(right_line)
-                            .children(right.map(|r| div().flex_none().w(right_w).h_full().child(r))),
+                            .children(right.then(|| div().flex_none().w(right_w).h_full().child(areas::cached(&right_view)))),
                     )
                     .children(bottom_line)
-                    .children(bottom.map(|b| div().flex_none().h(bottom_h).w_full().child(b)))
+                    .children(bottom.then(|| div().flex_none().h(bottom_h).w_full().child(areas::cached(&bottom_view))))
                     .child(
                         canvas(
                             move |bounds, _, cx| {
@@ -686,7 +737,6 @@ impl Render for Home {
                         .size_full(),
                     ),
             )
-            .child(self.ticker(cx))
-            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
+            .children(self.menu.as_ref().map(|(m, _)| m.clone())))
     }
 }

@@ -55,11 +55,18 @@ pub fn glyph(name: &str) -> char {
         "folder-opened" => 0xeaf7,
         "save" => 0xeb4b,
         "rocket" => 0xeb44,
+        "trophy" => 0xecf9,
+        "symbol-color" => 0xeb5c,
+        "feedback" => 0xeb96,
+        "organization" => 0xea7e,
         "search" => 0xea6d,
         "arrow-right" => 0xea9c,
         "replace" => 0xeb3d,
         "replace-all" => 0xeb3c,
         "case-sensitive" => 0xeab1,
+        "whole-word" => 0xeb7e,
+        "regex" => 0xeb38,
+        "selection" => 0xeb85,
         // "circle-filled"
         _ => 0xea71,
     };

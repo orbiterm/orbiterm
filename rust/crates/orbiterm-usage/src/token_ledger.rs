@@ -201,18 +201,22 @@ const EFFORTS: [&str; 7] = ["minimal", "low", "medium", "high", "xhigh", "max", 
 impl TokenLedger {
     /// The ledger over the tools' own folders, kept in the app's data folder (`tokens.json`, `tokens.seen`). Before it has
     /// one, the installed app's is copied: nothing it counted is read again, and its `source` comes along, by which the API
-    /// knows both copies' numbers as one computer's and counts them once.
+    /// knows both copies' numbers as one computer's and counts them once. While that can't be done nothing is counted: a book of
+    /// its own would tell the API everything a second time.
     pub fn new() -> Arc<Self> {
-        if let Some(from) = installed_data() {
-            take_over(&from.join("tokens.json"), &paths::data().join("tokens.json"));
-        }
-        Self::with_folders(
+        let copied = installed_data().map_or(Ok(()), |from| take_over(&from.join("tokens.json"), &paths::data().join("tokens.json")));
+        let ledger = Self::with_folders(
             paths::claude().join("projects"),
             paths::codex().to_path_buf(),
             paths::agy().to_path_buf(),
             cursor_hooks::dir(),
             paths::data().join("tokens.json"),
-        )
+        );
+        if let Err(e) = copied {
+            tracing::error!("tokens: the installed app's can't be copied, nothing is counted until the next start: {e}");
+            ledger.started.store(true, Ordering::SeqCst);
+        }
+        ledger
     }
 
     /// `store`: the book's file; the counted replies' hashes are beside it (`.seen`).
@@ -223,7 +227,7 @@ impl TokenLedger {
         }
         let mut seen = HashSet::new();
         let mut book = None;
-        if let Some(saved) = read_book(&store).map(|(_, b)| b) {
+        if let Some(saved) = read_book(&store) {
             if let Ok(data) = std::fs::read(&seen_file) {
                 seen.reserve(data.len() / 8);
                 for c in data.chunks_exact(8) {
@@ -590,31 +594,40 @@ impl TokenLedger {
     }
 }
 
-fn read_book(file: &Path) -> Option<(Vec<u8>, Book)> {
-    let bytes = std::fs::read(file).ok()?;
-    let book = serde_json::from_slice::<Book>(&bytes).ok().filter(|b| b.version == 1)?;
-    Some((bytes, book))
+fn read_book(file: &Path) -> Option<Book> {
+    book_in(&std::fs::read(file).ok()?)
+}
+
+fn book_in(bytes: &[u8]) -> Option<Book> {
+    serde_json::from_slice::<Book>(bytes).ok().filter(|b| b.version == 1)
 }
 
 /// Copies the installed app's book and hashes (`from`, only read) to `to`, where this copy has none yet. That app writes the
 /// hashes first, then the book, so they are read the other way round: a hash whose reply the book doesn't have yet is a few
-/// left out, never counted twice. Both are read again when it saved in between.
-fn take_over(from: &Path, to: &Path) {
+/// left out, never counted twice. Both are read again when it saved in between. One that isn't a book is none, as in that app.
+fn take_over(from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() {
-        return;
+        return Ok(());
     }
+    let there = |r: std::io::Result<Vec<u8>>| match r {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        r => r,
+    };
     for _ in 0..5 {
-        let Some((book, _)) = read_book(from) else { return };
-        let Ok(seen) = std::fs::read(from.with_extension("seen")) else { return };
-        if std::fs::read(from).ok().as_ref() != Some(&book) {
+        let book = there(std::fs::read(from))?;
+        if book_in(&book).is_none() {
+            return Ok(());
+        }
+        let seen = there(std::fs::read(from.with_extension("seen")))?;
+        if std::fs::read(from)? != book {
             continue;
         }
-        let copied = paths::write_private(&to.with_extension("seen"), &seen).and_then(|()| paths::write_private(to, &book));
-        return match copied {
-            Ok(()) => tracing::info!("tokens: going on from the installed app's, {} replies counted", seen.len() / 8),
-            Err(e) => tracing::warn!("tokens: cannot copy the installed app's: {e}"),
-        };
+        paths::write_private(&to.with_extension("seen"), &seen)?;
+        paths::write_private(to, &book)?;
+        tracing::info!("tokens: going on from the installed app's, {} replies counted", seen.len() / 8);
+        return Ok(());
     }
+    Err(std::io::ErrorKind::ResourceBusy.into())
 }
 
 impl State {

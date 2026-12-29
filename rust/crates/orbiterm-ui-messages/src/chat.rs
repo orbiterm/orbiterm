@@ -4,12 +4,12 @@
 use crate::body::{self, Part, Press, Read, Shown, Spot};
 use crate::data::{self, Friend, WhoXp};
 use crate::emoji::{self, Closed, Emoji, Picked, Picker};
-use crate::parts::{self, NUDGE, admin_mark, count_chip, dot, jolt, pic, presence_color, rank_color};
+use crate::parts::{self, CODE, COPY, EMOJI, NUDGE, REPLY, SEND, admin_mark, count_chip, dot, jolt, pic, presence_color, rank_color};
 use crate::store::{Change, Draft, Entry, Messages, MessagesEvent, Msg, Nudge, Place, Sent};
 use crate::{hooks, native, rem, sans, text, u};
 use gpui::prelude::*;
 use gpui::*;
-use gpui_base::input::{Copy, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
+use gpui_base::input::{Copy, InputEditorStyle, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Paste, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::messages::Quote;
 use orbiterm_cloud::{orbs, xp};
@@ -679,6 +679,7 @@ impl ChatPage {
 
     fn show_menu(&mut self, menu: Entity<Menu>, cx: &mut Context<Self>) {
         self.hide_card(cx);
+        menu.update(cx, |m, _| m.chat_look(sans()));
         let sub = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.menu = None;
             cx.notify();
@@ -813,7 +814,7 @@ impl ChatPage {
                     .when(!front, |d| d.invisible().group_hover(group, |s| s.visible()))
                     .aria_label(t("messages.tab.close"))
                     .tooltip(ui::tip(t("messages.tab.closeTitle")))
-                    .child(ui::icon(icons::CLOSE, 0.72, c("dim")))
+                    .child(ui::icon(icons::CLOSE, 1.0, c("dim")))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_tab(&close, cx);
@@ -852,10 +853,14 @@ impl ChatPage {
                 .h(u(36.0))
                 .rounded_t(u(3.0))
                 .cursor(pointer())
-                .hover(|s| s.bg(ca("glass-top", 0.45)))
+                .hover(|s| s.bg(ca("glass-top", 0.45)).text_color(c("hi")))
                 .aria_label(t("messages.chat.moreTitle"))
                 .tooltip(ui::tip(t("messages.chat.moreTitle")))
-                .child(ui::icon(icons::CHEVRON_DOWN, 0.8, c(if news { "accent" } else { "dim" })))
+                .font_family(sans())
+                .text_size(u(14.0))
+                .line_height(u(14.0))
+                .text_color(c(if news { "accent" } else { "dim" }))
+                .child("\u{25be}")
                 .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                     let items = hidden
                         .iter()
@@ -920,10 +925,14 @@ impl ChatPage {
                     .mr(u(6.0))
                     .rounded(u(4.0))
                     .cursor(pointer())
-                    .hover(|s| s.bg(ca("red", 0.3)))
+                    .hover(|s| s.bg(ca("red", 0.3)).text_color(c("hi")))
                     .aria_label(t("messages.chat.closeWindow"))
                     .tooltip(ui::tip(t("messages.chat.closeAllTitle")))
-                    .child(ui::icon(icons::CLOSE, 0.9, c("dim")))
+                    .font_family(sans())
+                    .text_size(u(18.0))
+                    .line_height(u(18.0))
+                    .text_color(c("dim"))
+                    .child("\u{d7}")
                     .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |m, cx| m.close_all(cx)))),
             )
             // Windows: the window's own buttons at the top right (it can't be minimised, it is the chat's).
@@ -998,19 +1007,28 @@ impl ChatPage {
         let still = native::reduce_motion();
         let slide = sliding.filter(|_| !still).map_or(1.0, |t| ease_out(t.as_secs_f32() / SLIDE.as_secs_f32()));
         let mut col = div().flex().flex_col().w_full().pl(u(14.0)).pr(u(6.0));
+        // The page's margins between neighbours merge into the larger one; each row here is its own box, so the part of a
+        // margin the line above already gave is taken off.
+        let mut above = if conv.entries[..ix - 1].last().is_some_and(|e| e.msg().is_none()) { 4.0 } else { 0.0 };
+        let mut merge = |mt: f32, mb: f32| {
+            let gap = mt.max(above) - above;
+            above = mb;
+            gap
+        };
         if meta.day {
-            col = col.child(day_rule(entry.at()));
+            col = col.child(day_rule(entry.at(), merge(12.0, 6.0)));
         } else if meta.gap {
-            col = col.child(div().h(px(1.0)).mt(u(12.0)).mb(u(4.0)).ml(u(33.0)).border_t_1().border_dashed().border_color(ca("dim2", 0.95)));
+            col = col.child(div().h(u(1.0)).mt(u(merge(12.0, 4.0))).mb(u(4.0)).ml(u(33.0)).child(dashes()));
         }
         if meta.new_marker {
-            col = col.child(new_marker());
+            col = col.child(new_marker(merge(10.0, 2.0)));
         }
         let line = match &entry {
             Entry::Attack { mine, at, .. } | Entry::Nudge { mine, at, .. } => {
                 let rocket = matches!(entry, Entry::Attack { .. });
                 let shake = sliding.filter(|_| rocket || !mine).and_then(|t| jolt(t.checked_sub(Duration::from_millis(120))?)).filter(|_| !still).unwrap_or_default();
-                col = col.child(system_row(rocket, *mine, *at, &name, after_line, shake));
+                let fresh_top = meta.day || meta.gap || meta.new_marker;
+                col = col.child(system_row(rocket, *mine, *at, &name, merge(if after_line && !fresh_top { 6.0 } else { 14.0 }, 4.0), shake));
                 match hooks(cx).fire_back.filter(|_| last_rocket).and_then(|f| f(&id, cx)) {
                     Some(b) => div().flex().flex_wrap().items_center().mt(u(2.0)).mb(u(10.0)).ml(u(33.0)).child(b),
                     None => div(),
@@ -1019,7 +1037,7 @@ impl ChatPage {
             Entry::Msg(m) => {
                 if meta.head {
                     let top = !(meta.day || meta.gap || meta.new_marker);
-                    col = col.child(self.head_row(&id, m, top, cx));
+                    col = col.child(self.head_row(&id, m, merge(if top { 16.0 } else { 2.0 }, 0.0), cx));
                 }
                 self.message_row(m, &name, window, cx)
             }
@@ -1027,7 +1045,7 @@ impl ChatPage {
         col.child(line.relative().top(u(4.0 * (1.0 - slide))).opacity(slide)).into_any_element()
     }
 
-    fn head_row(&self, id: &str, m: &Msg, apart: bool, cx: &mut Context<Self>) -> Div {
+    fn head_row(&self, id: &str, m: &Msg, top: f32, cx: &mut Context<Self>) -> Div {
         let who = self.store.read(cx).who(if m.mine { "me" } else { id }, cx);
         let faint = if m.mine { 0.72 } else { 1.0 };
         let picture = div().id(SharedString::from(format!("p-{}", m.uuid))).relative().flex_none().size(u(23.0)).mr(u(10.0)).opacity(faint).child(pic(&who, 23.0, cx));
@@ -1047,7 +1065,7 @@ impl ChatPage {
             .flex()
             .items_center()
             .min_w_0()
-            .mt(u(if apart { 16.0 } else { 2.0 }))
+            .mt(u(top))
             .pt(u(4.0))
             .child(self.about(picture, &who.id, false, click, cx))
             .child(self.about(name, &who.id, false, click, cx))
@@ -1211,13 +1229,13 @@ impl ChatPage {
         let mut all = Vec::new();
         if m.can_reply() {
             let m = m.clone();
-            all.push(tool("reply", icons::REPLY, "messages.tool.reply").on_click(cx.listener(move |this, _, window, cx| this.start_reply(&m, window, cx))));
+            all.push(tool("reply", REPLY, "messages.tool.reply").on_click(cx.listener(move |this, _, window, cx| this.start_reply(&m, window, cx))));
         }
         if !m.sealed && !m.body.is_empty() {
             let body = m.body.clone();
-            all.push(tool("copy", icons::COPY, "messages.tool.copy").on_click(move |_, _, cx| copy_text(&body, cx)));
+            all.push(tool("copy", COPY, "messages.tool.copy").on_click(move |_, _, cx| copy_text(&body, cx)));
             if let Some(code) = body::code_of(&m.body) {
-                all.push(tool("code", icons::CODE_BRACKETS, "messages.tool.copyCode").on_click(move |_, _, cx| copy_code(&code, cx)));
+                all.push(tool("code", CODE, "messages.tool.copyCode").on_click(move |_, _, cx| copy_code(&code, cx)));
             }
         }
         (!all.is_empty()).then(|| {
@@ -1333,6 +1351,17 @@ impl ChatPage {
             });
             self.holder = Some((holder, gone));
         }
+        // A clear field in the box's own colour (`background: transparent`, caret and placeholder as the page's).
+        self.input.update(cx, |i, _| {
+            i.set_editor_style(InputEditorStyle {
+                foreground: c("hi"),
+                muted_foreground: c("faint"),
+                background: gpui::black().opacity(0.004),
+                border: gpui::black().opacity(0.004),
+                caret: c("accent"),
+                ..InputEditorStyle::default()
+            })
+        });
         let can_send = !gone && !self.input.read(cx).value().trim().is_empty();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
         let nudge = state.map(|s| self.nudge_button(id, &name, s, cx));
@@ -1471,7 +1500,7 @@ impl ChatPage {
             .rounded(u(3.0))
             .aria_label(t("messages.chat.send"))
             .tooltip(ui::tip(t("messages.chat.sendTitle")))
-            .child(ui::icon(icons::SEND, 20.0 / ui::TEXT, c(if can_send { "ink" } else { "dim" })))
+            .child(ui::icon(SEND, 20.0 / ui::TEXT, c(if can_send { "ink" } else { "dim" })))
             .map(|d| {
                 if !can_send {
                     return d.bg(ca("dim2", 0.45));
@@ -1490,9 +1519,11 @@ impl ChatPage {
             .min_w_0()
             .items_end()
             .rounded(u(3.0))
-            .border_1()
-            .border_color(if focused { ca("accent", 0.55) } else { ca("deep", 0.9) })
+            .relative()
             .bg(ca("deep", 0.8))
+            .shadow(vec![BoxShadow { color: c("deep"), offset: point(px(0.0), px(0.0)), blur_radius: px(4.0), spread_radius: px(0.0), inset: true }])
+            // The focus ring lies outside the box (`0 0 0 1px`), so it is a frame of its own, not a shadow under the fill.
+            .when(focused, |d| d.child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).bottom(px(-1.0)).rounded(u(4.0)).border_1().border_color(ca("accent", 0.55))))
             .child(
                 div()
                     .flex_1()
@@ -1515,7 +1546,7 @@ impl ChatPage {
             .p(u(2.0))
             .rounded(u(3.0))
             .bg(ca("deep", 0.55))
-            .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), picking).cursor(pointer()).child(ui::icon(icons::SMILEY, 22.0 / ui::TEXT, c(if picking { "accent-soft" } else { "txt3" }))).on_click(cx.listener(|this, _, window, cx| {
+            .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), picking).cursor(pointer()).child(ui::icon(EMOJI, 22.0 / ui::TEXT, c(if picking { "accent-soft" } else { "txt3" }))).on_click(cx.listener(|this, _, window, cx| {
                 if !this.close_picker(true, window, cx) {
                     this.open_picker(window, cx);
                 }
@@ -1523,7 +1554,7 @@ impl ChatPage {
             .child(
                 well_tool("code", t("messages.chat.code"), t("messages.chat.codeTitle"), self.code)
                     .cursor(pointer())
-                    .child(ui::icon(icons::CODE_BRACKETS, 22.0 / ui::TEXT, c(if self.code { "accent-soft" } else { "txt3" })))
+                    .child(ui::icon(CODE, 22.0 / ui::TEXT, c(if self.code { "accent-soft" } else { "txt3" })))
                     .on_click(cx.listener(|this, _, window, cx| this.switch_mode(!this.code, window, cx))),
             )
             .children(nudge);
@@ -1533,8 +1564,7 @@ impl ChatPage {
             .flex()
             .flex_col()
             .flex_none()
-            .border_t_1()
-            .border_color(ca("accent", 0.08))
+            .shadow(vec![BoxShadow { color: ca("accent", 0.08), offset: point(px(0.0), px(-1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }])
             .bg(ca("panel", 0.92))
             .children(reply)
             .children(code_bar)
@@ -1667,8 +1697,27 @@ fn ease_out(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
 }
 
+/// A 1 px dashed line the width of its box: dashes of 3 px, 2 px apart, as the page's border draws them.
+fn dashes() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |b, _, window, _| {
+            let rem = window.rem_size();
+            let (dash, gap) = (u(3.0).to_pixels(rem), u(2.0).to_pixels(rem));
+            let color = ca("dim2", 0.95);
+            let mut x = px(0.0);
+            while x < b.size.width {
+                let w = dash.min(b.size.width - x);
+                window.paint_quad(fill(Bounds::new(b.origin + point(x, px(0.0)), size(w, b.size.height)), color));
+                x += dash + gap;
+            }
+        },
+    )
+    .size_full()
+}
+
 fn said(text: String) -> Div {
-    div().px(u(20.0)).py(u(40.0)).text_size(u(13.0)).text_center().text_color(c("dim")).child(text)
+    div().px(u(20.0)).py(u(40.0)).text_size(u(13.0)).line_height(u(18.2)).text_center().text_color(c("dim")).child(text)
 }
 
 /// One of the three buttons beside the box.
@@ -1717,19 +1766,19 @@ fn ring(share: f32) -> impl IntoElement {
     .size(u(28.0))
 }
 
-fn day_rule(at: i64) -> Div {
+fn day_rule(at: i64, top: f32) -> Div {
     let line = || div().h(px(1.0)).bg(ca("dim2", 0.85));
-    div().flex().items_center().h(u(18.0)).mt(u(12.0)).mb(u(6.0)).gap(u(8.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("dim")).child(line().flex_none().w(relative(0.2))).child(data::day_line(at)).child(line().flex_1())
+    div().flex().items_center().h(u(18.0)).mt(u(top)).mb(u(6.0)).gap(u(8.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("dim")).child(line().flex_none().w(relative(0.2))).child(data::day_line(at)).child(line().flex_1())
 }
 
-fn new_marker() -> Div {
+fn new_marker(top: f32) -> Div {
     let line = || div().h(px(1.0)).bg(ca("accent", 0.5));
     let text = orbiterm_ui::shape::upper(&t("messages.newMessages"));
-    div().flex().items_center().gap(u(8.0)).mt(u(10.0)).mb(u(2.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(text).child(line().flex_1())
+    div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06, u(10.0))).child(line().flex_1())
 }
 
 /// A rocket's line or a nudge's: a round mark, who did it, the time.
-fn system_row(rocket: bool, mine: bool, at: i64, name: &str, again: bool, shake: (f32, f32)) -> Div {
+fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32, shake: (f32, f32)) -> Div {
     let key = format!("messages.sys.{}{}", if rocket { "atk" } else { "ndg" }, if mine { ".mine" } else { "" });
     let (hot, amber): (Hsla, Hsla) = (rgb(0xff6a1a).into(), rgb(0xffb020).into());
     let (ground, edge, ink) = match (rocket, mine) {
@@ -1742,7 +1791,7 @@ fn system_row(rocket: bool, mine: bool, at: i64, name: &str, again: bool, shake:
         .items_center()
         .gap(u(10.0))
         .min_w_0()
-        .mt(u(if again { 6.0 } else { 14.0 }))
+        .mt(u(top))
         .mb(u(4.0))
         .py(u(2.0))
         .pr(u(6.0))
@@ -1762,16 +1811,16 @@ fn system_row(rocket: bool, mine: bool, at: i64, name: &str, again: bool, shake:
                 .bg(ground)
                 .map(|d| if rocket { d.text_size(u(12.0)).line_height(relative(1.0)).child("🚀") } else { d.child(svg().data(NUDGE.as_bytes()).size(u(15.0)).text_color(ink)) }),
         )
-        .child(div().min_w_0().text_size(u(13.0)).line_height(u(18.0)).text_color(c(if mine { "txt3" } else { "txt2" })).child(parts::rich(&t(&key), &[("name", name)])))
+        .child(div().min_w_0().text_size(u(13.0)).line_height(u(18.0)).text_color(c(if mine { "txt3" } else { "txt2" })).child(parts::rich_as(&t(&key), &[("name", name)], c(if mine { "txt2" } else { "hi" }), FontWeight::SEMIBOLD)))
         .child(div().id(SharedString::from(format!("s-{at}"))).flex_none().self_end().text_size(u(10.0)).line_height(u(15.0)).text_color(c("dim")).tooltip(ui::tip(data::full(at))).child(data::clock(at)))
 }
 
 /// The shapes of a conversation that is on its way.
 fn skeleton() -> Div {
-    let grey = || div().rounded(u(3.0)).bg(ca("dim2", 0.45));
+    let grey = || div().rounded(u(3.0)).bg(ca("accent", 0.11));
     let blocks: [(f32, &[f32]); 3] = [(92.0, &[0.64, 0.38]), (70.0, &[0.52]), (84.0, &[0.72, 0.58, 0.3])];
     div().flex().flex_col().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(|(name, lines)| {
-        div().flex().gap(u(9.0)).child(grey().flex_none().size(u(23.0))).child(div().flex().flex_col().flex_1().gap(u(8.0)).pt(u(6.0)).child(grey().h(u(10.0)).w(u(name))).children(lines.iter().map(|w| grey().h(u(9.0)).w(relative(*w)))))
+        div().flex().w_full().gap(u(9.0)).child(grey().flex_none().size(u(23.0))).child(div().flex().flex_col().flex_1().min_w_0().gap(u(8.0)).pt(u(6.0)).child(grey().h(u(10.0)).w(u(name))).children(lines.iter().map(|w| grey().h(u(9.0)).w(relative(*w)))))
     }))
 }
 

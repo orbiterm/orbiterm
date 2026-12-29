@@ -19,7 +19,7 @@
                                         in ..\windows\vendor\rtk is used, and none means the token saver is off
   -Build <n>                            the build number in the file version's last part (default 0)
 
-  The installer is made with Inno Setup 6 (ISCC.exe, found on PATH, in %LOCALAPPDATA%\Programs\Inno Setup 6 or Program Files):
+  The installer is made with Inno Setup 6.3 or newer (ISCC.exe, found on PATH, in %LOCALAPPDATA%\Programs\Inno Setup 6 or Program Files):
   installing needs no administrator rights (per user, [Setup] PrivilegesRequired=lowest). MSVC build tools, rustup's
   x86_64-pc-windows-msvc target, zig 0.16 (ZIG, for Ghostty's VT) and python3 (for the notices; packaging\LICENSES.md is used when it
   is there) are the other needs.
@@ -68,7 +68,16 @@ if ($Release) {
   $Features = @('--features', 'orbiterm-cloud/staging')
 }
 if (-not $Out) { $Out = Join-Path ($(if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $Root 'target' })) 'bundle' }
+# Whole: .NET takes a relative path from the process' folder, not from this one.
+$Out = [IO.Path]::GetFullPath([IO.Path]::Combine($Root, $Out))
 $Stage = Join-Path $Out 'stage'
+# These would take the place of .cargo\config.toml's, which put the C runtime into the program.
+Remove-Item Env:RUSTFLAGS, Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
+# The shader compiler of the newest Windows SDK: GPUI's build can't choose between two on PATH.
+if (-not $env:GPUI_FXC_PATH) {
+  $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" -ErrorAction SilentlyContinue | Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+  if ($fxc) { $env:GPUI_FXC_PATH = $fxc.FullName }
+}
 
 Write-Host "windows.ps1: building $Name $Version ($Target)"
 cargo build --release -p orbiterm @Features --target $Target
@@ -82,12 +91,14 @@ Copy-Item $Exe (Join-Path $Stage 'orbiterm.exe')
 
 # (WebView2's loader is inside the program: an MSVC build links it in.)
 
-# What the program looks up (crates/orbiterm/src/joins.rs resource(): resources\<name>; orbiterm-web: web\ beside the program).
-# Without Viktoria's files, which the app downloads, and the attack video, as the Electron app leaves them out.
+# What the program looks up (crates/orbiterm/src/joins.rs resource(): resources\<name>; the Orbited page: web\ beside the program, only the files in orbiterm-ui-profile story.rs FILES).
+# Nothing of Viktoria's files or the attack video.
 $web = Join-Path $Repo 'mac\Resources\web'
-robocopy $web (Join-Path $Stage 'web') /E /XD vrm live2d /XF show.webm video.js .DS_Store /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw 'copying the pages failed' }
-# robocopy's /XD would also skip other folders named vrm or live2d; the two it means are under mascot only.
+foreach ($f in 'wrapped.js','wrapped.css','orbited-music.js','themes\fonts\Geist-Variable.woff2','themes\fonts\GeistMono-SemiBold.woff2') {
+  $to = Join-Path (Join-Path $Stage 'web') $f
+  New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
+  Copy-Item (Join-Path $web $f) $to
+}
 Copy-Item (Join-Path $Repo 'mac\Resources\caveman') (Join-Path $Stage 'resources\caveman') -Recurse
 $Rtk = Join-Path $Repo 'windows\vendor\rtk'
 if ($FetchRtk) { node (Join-Path $Repo 'windows\scripts\fetch-rtk.js'); if ($LASTEXITCODE -ne 0) { throw 'fetch-rtk failed' } }
@@ -114,7 +125,7 @@ $iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
   $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
-if (-not $iscc) { throw 'Inno Setup 6 (ISCC.exe) is needed for the installer: https://jrsoftware.org/isdl.php (or -NoInstaller)' }
+if (-not $iscc) { throw 'Inno Setup 6.3 or newer (ISCC.exe) is needed for the installer: https://jrsoftware.org/isdl.php (or -NoInstaller)' }
 $ico = Join-Path $PSScriptRoot 'orbiterm.ico'
 $setup = $(if ($Release) { "Orbiterm-Setup-$Version" } else { "Orbiterm-Rust-Setup-$Version" })
 # (Inno: {{ is a brace. The [Code] part is filled in below, as PowerShell would take its $ and quotes for its own.)
@@ -282,9 +293,8 @@ begin
   { Its folder may have been deleted by hand: then only its entry is left. }
   RegDeleteKeyIncludingSubkeys(HKCU, Uninstalls + OldApp);
   RegDeleteKeyIncludingSubkeys(HKCU, 'Software\' + OldApp);
-  { Its session host and the terminals in it: this app can't show them, and brings their chats back itself. }
-  EndPrograms('atalay-terminal-host-*', ExpandConstant('{localappdata}\atalay-terminal-host'));
-  DelTree(ExpandConstant('{localappdata}\atalay-terminal-host'), True, True, True);
+  { Its session host stays, with the terminals in it, as after an update of the Electron app: this app takes them over at its first
+    start and ends it then (crates/orbiterm/src/legacy/windows.rs). }
   { The installers it had downloaded (this one may run from there and stay). }
   DelTree(ExpandConstant('{localappdata}\atalay-terminal-updater'), True, True, True);
 end;
@@ -295,6 +305,12 @@ begin
   begin
     EndPrograms('orbiterm', ExpandConstant('{app}'));
     EndPrograms('orbiterm', ExpandConstant('{localappdata}\%HOST%'));
+    { The Electron app's host, when this one was never started after it. }
+    if OldApp <> '' then
+    begin
+      EndPrograms('atalay-terminal-host-*', ExpandConstant('{localappdata}\atalay-terminal-host'));
+      DelTree(ExpandConstant('{localappdata}\atalay-terminal-host'), True, True, True);
+    end;
   end;
 end;
 '@

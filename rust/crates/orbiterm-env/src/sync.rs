@@ -417,7 +417,7 @@ pub struct EnvSync {
     pub(crate) clock: Clock,
     me: u64,
     installed: Installed,
-    /// Whether the installed app is on this computer beside this one (`set_beside_installed`).
+    /// Whether the installed app may run on this computer beside this one: its folders are then left to it (`replace_installed`).
     beside: AtomicBool,
     /// Held for as long as this process owns the state folder.
     owns: Mutex<Option<std::fs::File>>,
@@ -458,10 +458,13 @@ impl EnvSync {
         (Arc::new(s), rx)
     }
 
-    /// Whether the installed app may run on this computer beside this one (the default): its folders are then left to it. Said
-    /// before `start`; false once this app has taken its place.
-    pub fn set_beside_installed(&self, beside: bool) {
-        self.beside.store(beside, Ordering::Release);
+    /// This app takes the installed one's place (said before `start`): what was decided there goes on here, its folders too.
+    /// Until all of it could be copied they are left alone, and the next start tries again.
+    pub fn replace_installed(&self) {
+        match crate::installed::take_over() {
+            Ok(()) => self.beside.store(false, Ordering::Release),
+            Err(e) => tracing::warn!("the installed app's env sync state can't be copied: {e}"),
+        }
     }
 
     /// The app started (or the line said hello): the list, then a pull and a reconcile for every link. Starts the watch of the

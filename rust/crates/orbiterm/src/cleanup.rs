@@ -227,8 +227,8 @@ impl overlay::Host for ForOverlay {
 
     fn event(&self, event: overlay::Event, cx: &mut App) {
         match event {
-            overlay::Event::BlowUp(pid) => orbiterm_web::map::blow_up(pid, cx),
-            overlay::Event::TerminalGone(id) => orbiterm_web::map::terminal_gone(&id, cx),
+            overlay::Event::BlowUp(pid) => orbiterm_map::map::blow_up(pid, cx),
+            overlay::Event::TerminalGone(id) => orbiterm_map::map::terminal_gone(&id, cx),
         }
     }
 }
@@ -311,10 +311,14 @@ pub fn open_left(pid: i32, cx: &mut App) {
 }
 
 pub fn open_runaways(cx: &mut App) {
-    // The map, when it is open, turns to it too.
-    if let Some(worst) = found(cx).0.first() {
-        orbiterm_web::map::focus_runaway(worst.pid, cx);
+    if let Some(worst) = found(cx).0.first().map(|r| r.pid) {
+        open_runaway(worst, cx);
     }
+}
+
+/// The runaways' card; the map, when it is open, turns to this one.
+pub fn open_runaway(pid: i32, cx: &mut App) {
+    orbiterm_map::map::focus_runaway(pid, cx);
     if let Some(alarm) = alarm(cx) {
         alarm.update(cx, |a, cx| a.open_runaways(cx));
     }

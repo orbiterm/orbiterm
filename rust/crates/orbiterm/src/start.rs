@@ -22,8 +22,8 @@ impl Global for Start {}
 /// The shortcuts the tips name, as they are set now.
 pub fn keys(_: &App) -> Keys {
     let set = Shortcuts::new(Platform::current());
-    let labels = ["shortcutsWheel", "copyReply", "undoClose"].map(|id| (id.to_owned(), set.label(id))).to_vec();
-    Keys { labels, fingers: None }
+    let labels = ["shortcutsWheel", "copyReply", "undoClose"].map(|id| (id.to_owned(), set.label(&set.combo(id)))).to_vec();
+    Keys { labels, fingers: Some(Shortcuts::ring_fingers() as u8) }
 }
 
 /// Once the line to the server is there.

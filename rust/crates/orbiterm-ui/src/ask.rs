@@ -1,6 +1,6 @@
 //! A question over the window: a title, a text and its buttons.
 
-use super::{c, ca, em, mono};
+use super::{backdrop::BackdropExt, c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
 
@@ -48,12 +48,26 @@ pub fn ask(
     cx: &mut App,
     answer: impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static,
 ) {
+    let picked = buttons.iter().position(|b| b.1 != Kind::Plain).unwrap_or(0);
+    ask_picking(title, text, buttons, picked, window, cx, answer)
+}
+
+/// `ask`, with the button Enter takes named (the one a system's own box takes by default).
+pub fn ask_picking(
+    title: impl Into<String>,
+    text: impl Into<String>,
+    buttons: Vec<(String, Kind)>,
+    picked: usize,
+    window: &mut Window,
+    cx: &mut App,
+    answer: impl FnOnce(Option<usize>, &mut Window, &mut App) + 'static,
+) {
     let focus = cx.focus_handle();
     let question = Question {
         window: window.window_handle().window_id(),
         title: title.into(),
         text: text.into(),
-        picked: buttons.iter().position(|b| b.1 != Kind::Plain).unwrap_or(0),
+        picked: picked.min(buttons.len().saturating_sub(1)),
         buttons,
         answer: Box::new(answer),
         before: window.focused(cx),
@@ -156,12 +170,14 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                         .rounded(px(10.0))
                         .border_1()
                         .border_color(ca("accent", 0.55))
-                        .bg(c("panel"))
-                        .shadow_lg()
+                        .bg(ca("surface", 0.8))
+                        .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.25)).blur_radius(px(24.0)), BoxShadow::new(px(0.0), px(20.0), black().opacity(0.6)).blur_radius(px(60.0))])
                         .child(div().mb(px(6.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
                         .when(!q.text.is_empty(), |d| d.child(div().text_color(ca("txt", 0.85)).child(q.text.clone())))
-                        .child(div().mt(px(14.0)).flex().flex_wrap().justify_end().gap(px(8.0)).children(buttons)),
-                ),
+                        .child(div().mt(px(14.0)).flex().flex_wrap().justify_end().gap(px(8.0)).children(buttons))
+                        .backdrop(16.0, 1.4, px(10.0)),
+                )
+                .backdrop(3.0, 1.0, px(0.0)),
         )
         .with_priority(3),
     )

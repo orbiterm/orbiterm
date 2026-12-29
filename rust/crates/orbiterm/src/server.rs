@@ -47,6 +47,10 @@ impl Host for AppHost {
         Some(themes::chosen().spec.id.clone())
     }
 
+    fn mascot(&self) -> Option<i64> {
+        crate::companion::level()
+    }
+
     fn usage_batch(&self, from: Option<&str>) -> Option<UsageBatch> {
         let batch = self.ledger.batch(ROWS, from)?;
         let days = batch.rows.iter().filter_map(|r| serde_json::to_value(r).ok()).collect();

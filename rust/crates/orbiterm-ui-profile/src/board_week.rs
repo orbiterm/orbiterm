@@ -213,7 +213,7 @@ impl Leaderboard {
                         }
                     });
                     let said = format!("{}: {}", label.long, bar.value.map_or_else(|| t("leaderboard.toCome"), |v| (chart.said)(v)));
-                    let flame = (chart.you && chart.weeks.is_empty() && bar.parts.is_empty() && value >= 5.0 * 3600.0).then(|| svg().data(flame::GLYPH.as_bytes()).flex_none().w(u(8.0)).h(u(10.0)).mr(u(2.0)).text_color(hsla(0xff9a1f)));
+                    let flame = (chart.you && chart.weeks.is_empty() && bar.parts.is_empty() && value >= 5.0 * 3600.0).then(|| div().id(("fire", i)).role(Role::Image).aria_label(t("leaderboard.fivePlus")).flex_none().mr(u(2.0)).child(svg().data(flame::GLYPH.as_bytes()).w(u(8.0)).h(u(10.0)).text_color(hsla(0xff9a1f))));
                     let day = div()
                         .id((id, i))
                         .group(group.clone())
@@ -451,7 +451,7 @@ impl Leaderboard {
         let filled = if moment && !cx.reduce_motion() { ease(since(self.goal) / 1.4) } else { 1.0 };
         let fill = |a: Hsla, b: Hsla| linear_gradient(90.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0));
         let bar = meter((seconds / goal).min(1.0) as f32 * filled, if moment { fill(hsla(0xff3d00), hsla(0xffd23f)) } else { fill(c("accent"), c("amber")) });
-        let fire = moment.then(|| div().absolute().left_0().right_0().bottom_0().h(u(40.0)).child(flame::tongues(1, 30.0 / 12.5, 2, 0.9)));
+        let fire = moment.then(|| div().absolute().left_0().right_0().bottom_0().h(u(40.0)).child(flame::flame("goal-fire", false, 30.0, 7.0).life(4200.0)));
         div()
             .id("lb-goal")
             .flex()
@@ -536,7 +536,10 @@ impl Leaderboard {
         let (first, _) = self.bounds();
         let start = self.active_week();
         let live = self.is_live_week();
-        let community = self.board.get("community").filter(|c| c.is_object()).cloned().unwrap_or_default();
+        let mut community = self.board.get("community").filter(|c| c.is_object()).cloned().unwrap_or_default();
+        if crate::staging::goal_now() && cm::n(&community, "goal") > 0.0 {
+            community["seconds"] = cm::n(&community, "seconds").max(cm::n(&community, "goal")).into();
+        }
         let circle = self.board.get("circle").filter(|c| c.is_object() && self.friends()).cloned();
         let days_end = me.and_then(|m| m.days_end.as_deref());
         // How many days of the week have begun.

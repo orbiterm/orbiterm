@@ -153,13 +153,24 @@ impl InboxPage {
                     f(&id, tier, window, cx);
                 }
             }
-            Act::NoteSignIn(id) => {
-                if let Some(f) = h.note_sign_in.clone() {
-                    f(&id, window, cx);
-                }
-            }
-            Act::EnvSignIn(id) => {
-                if let Some(f) = h.env_sign_in.clone() {
+            Act::NoteSignIn(id) | Act::EnvSignIn(id) => {
+                let note = matches!(a, Act::NoteSignIn(_));
+                // The sign-in starts here, in place of the buttons; once it is done the invite is answered (accepted, or opened).
+                if let Some(card) = h.sign_in_card.clone() {
+                    let (this, at) = (cx.weak_entity(), window.window_handle());
+                    let after = id.clone();
+                    let done: std::rc::Rc<dyn Fn(&mut App)> = std::rc::Rc::new(move |cx| {
+                        let (this, after) = (this.clone(), after.clone());
+                        let _ = at.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |p, cx| {
+                                p.signing = None;
+                                p.act(if note { Act::NoteAccept(after) } else { Act::EnvOpen(after) }, window, cx);
+                            });
+                        });
+                    });
+                    self.signing = Some((id, card(done, cx)));
+                    cx.notify();
+                } else if let Some(f) = if note { h.note_sign_in.clone() } else { h.env_sign_in.clone() } {
                     f(&id, window, cx);
                 }
             }
@@ -354,7 +365,7 @@ impl InboxPage {
                     .items_center()
                     .gap(em(0.75))
                     .mt(em(1.5))
-                    .child(tile(3.0, 1.5, rgb(0x3a1d08).into(), rgb(0x140a03).into()).border_1().border_color(ca("accent", 0.45)).child(icon(icons::HEX, 1.6, c("accent"))))
+                    .child(dev_avatar(3.0, 1.875, cx))
                     .child(div().child(div().text_color(c("hi")).text_size(em(1.0)).font_weight(FontWeight::BOLD).child("Atalay")).child(div().text_color(c("txt3")).text_size(em(0.8125)).child(t("inbox.dev.role")))),
             )
             .child(div().mt(em(1.25)).text_color(c("hi")).text_size(em(1.625)).font_weight(FontWeight::BOLD).child(rich::text("nf-dev-title", it.v["title"].as_str().unwrap_or_default())))
@@ -486,7 +497,7 @@ impl InboxPage {
                             .min_w_0()
                             .text_size(em(0.875))
                             .child(div().flex().items_center().gap(em(0.4)).text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.name.clone()).when(w.admin, |d| d.child(admin_mark())))
-                            .when(!said.is_empty(), |d| d.child(div().mt(em(0.2)).text_color(c("txt")).italic().child(format!("\u{201c}{said}\u{201d}"))))
+                            .when(!said.is_empty(), |d| d.child(div().mt(em(0.2)).text_color(c("txt")).child(format!("\u{201c}{said}\u{201d}"))))
                             .child(div().mt(em(0.19)).text_color(c("txt3")).text_size(em(0.75)).child(items::ago_short(n.at))),
                     )
                     .into_any_element()
@@ -656,11 +667,12 @@ impl InboxPage {
             .child(title_line(title))
             .child(div().mt(em(1.0)).text_color(c("txt")).child(text))
             .child(div().mt(em(1.0)).text_color(c("txt")).child(t("inbox.noteInvite.stored")))
-            .child(
+            .children(self.signing.as_ref().filter(|(k, _)| *k == id).map(|(_, card)| div().mt(em(2.0)).child(card.clone())))
+            .children(self.signing.as_ref().is_none_or(|(k, _)| *k != id).then(|| {
                 actions()
                     .child(if guest { self.button("nf-n-in", t("inbox.noteInvite.signIn"), false, Act::NoteSignIn(id.clone()), cx) } else { self.button("nf-n-yes", t("inbox.noteInvite.acceptBtn"), false, Act::NoteAccept(id.clone()), cx) })
-                    .child(self.button("nf-n-no", t("inbox.noteInvite.decline"), false, Act::NoteDecline(id), cx)),
-            )
+                    .child(self.button("nf-n-no", t("inbox.noteInvite.decline"), false, Act::NoteDecline(id), cx))
+            }))
             .into_any_element()
     }
 
@@ -702,12 +714,13 @@ impl InboxPage {
             .when(!files.is_empty(), |d| {
                 d.child(div().flex().flex_wrap().gap(em(0.375)).mt(em(1.0)).children(files.iter().map(|f| div().flex().items_center().h(em(1.625)).px(em(0.5)).rounded(em(0.44)).border_1().border_color(ca("accent", 0.28)).bg(ca("deep", 0.3)).text_color(c("txt2")).text_size(em(0.75)).font_family(orbiterm_ui::mono()).child(f.clone()))))
             })
-            .child(
+            .children(self.signing.as_ref().filter(|(k, _)| *k == id).map(|(_, card)| div().mt(em(1.75)).child(card.clone())))
+            .children(self.signing.as_ref().is_none_or(|(k, _)| *k != id).then(|| {
                 actions()
                     .mt(em(1.75))
                     .child(if guest { self.button("nf-e-in", t("inbox.envInvite.signIn"), true, Act::EnvSignIn(id.clone()), cx) } else { self.button("nf-e-open", t("inbox.envInvite.open"), true, Act::EnvOpen(id.clone()), cx) })
-                    .child(self.button("nf-e-no", t("inbox.envInvite.decline"), false, Act::EnvDecline(id), cx)),
-            )
+                    .child(self.button("nf-e-no", t("inbox.envInvite.decline"), false, Act::EnvDecline(id), cx))
+            }))
             .child(div().flex().items_start().gap(em(0.5)).mt(em(1.5)).text_color(c("txt3")).text_size(em(0.75)).child(icon(icons::PIN, 0.8, c("txt3"))).child(t("inbox.envInvite.stored")))
             .into_any_element()
     }

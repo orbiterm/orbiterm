@@ -59,24 +59,48 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::ffi::c_void;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::NetworkManagement::IpHelper::NotifyNetworkConnectivityHintChange;
-    use windows_sys::Win32::Networking::WinSock::{NL_NETWORK_CONNECTIVITY_HINT, NetworkConnectivityLevelHintLocalAccess, NetworkConnectivityLevelHintNone};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::{HANDLE, NO_ERROR};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetBestInterfaceEx, MIB_IPFORWARD_ROW2, MIB_NOTIFICATION_TYPE, NotifyRouteChange2};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6};
 
-    type Changed = Box<dyn Fn(bool) + Send + Sync>;
-
-    unsafe extern "system" fn told(info: *const c_void, hint: NL_NETWORK_CONNECTIVITY_HINT) {
-        // SAFETY: `info` is the box `watch` leaked.
-        let changed = unsafe { &*(info as *const Changed) };
-        let level = hint.ConnectivityLevel;
-        changed(level != NetworkConnectivityLevelHintNone && level != NetworkConnectivityLevelHintLocalAccess);
+    struct Watch {
+        up: AtomicBool,
+        changed: Box<dyn Fn(bool) + Send + Sync>,
     }
 
-    pub fn watch(changed: Changed) {
-        let info = Box::into_raw(Box::new(changed));
+    /// Whether there is a way out of this computer: a route to an address of the internet, which nothing is sent to.
+    fn up() -> bool {
+        // SAFETY: both addresses are zeroed but for what is set here, and as long as their family says.
+        unsafe {
+            let mut v4: SOCKADDR_IN = std::mem::zeroed();
+            v4.sin_family = AF_INET;
+            v4.sin_addr.S_un.S_addr = u32::from_ne_bytes([1, 1, 1, 1]);
+            let mut v6: SOCKADDR_IN6 = std::mem::zeroed();
+            v6.sin6_family = AF_INET6;
+            v6.sin6_addr.u.Byte[0] = 0x20;
+            let mut card = 0;
+            GetBestInterfaceEx((&raw const v4).cast(), &mut card) == NO_ERROR || GetBestInterfaceEx((&raw const v6).cast(), &mut card) == NO_ERROR
+        }
+    }
+
+    unsafe extern "system" fn told(watch: *const c_void, _: *const MIB_IPFORWARD_ROW2, _: MIB_NOTIFICATION_TYPE) {
+        // SAFETY: `watch` is the box leaked below.
+        let watch = unsafe { &*(watch as *const Watch) };
+        let up = up();
+        // A network that comes or goes changes many routes.
+        if watch.up.swap(up, Ordering::Relaxed) != up {
+            (watch.changed)(up);
+        }
+    }
+
+    /// (NotifyNetworkConnectivityHintChange says it in one call, but an app that imports it doesn't start on a Windows 10
+    /// older than version 2004.)
+    pub fn watch(changed: Box<dyn Fn(bool) + Send + Sync>) {
+        let watch = Box::into_raw(Box::new(Watch { up: AtomicBool::new(up()), changed }));
         let mut handle: HANDLE = std::ptr::null_mut();
         // SAFETY: the box and the registration last as long as the app.
-        unsafe { NotifyNetworkConnectivityHintChange(Some(told), info.cast(), false, &mut handle) };
+        unsafe { NotifyRouteChange2(AF_UNSPEC, Some(told), watch.cast(), false, &mut handle) };
     }
 }
 

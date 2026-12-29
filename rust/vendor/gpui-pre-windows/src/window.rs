@@ -62,6 +62,8 @@ pub struct WindowsWindowState {
     pub last_reported_capslock: Cell<Option<Capslock>>,
     pub hovered: Cell<bool>,
     pub last_visibility: Cell<Option<WindowVisibility>>,
+    /// ORBITERM: what `is_covered` said, and when.
+    covered: Cell<Option<(Instant, bool)>>,
     pub direct_manipulation: DirectManipulationHandler,
 
     pub renderer: RefCell<DirectXRenderer>,
@@ -178,6 +180,7 @@ impl WindowsWindowState {
             last_reported_capslock: Cell::new(last_reported_capslock),
             hovered: Cell::new(hovered),
             last_visibility: Cell::new(None),
+            covered: Cell::new(None),
             renderer: RefCell::new(renderer),
             force_render_pending: Cell::new(false),
             click_state,
@@ -633,6 +636,56 @@ impl Drop for WindowsWindow {
     }
 }
 
+/// ORBITERM: whether nothing of a window can be seen: it is on another virtual desktop, or windows in front of it hide
+/// all of it. A window that may be see-through hides nothing.
+fn is_covered(hwnd: HWND) -> bool {
+    fn attribute<T: Default>(hwnd: HWND, which: DWMWINDOWATTRIBUTE) -> Option<T> {
+        let mut value = T::default();
+        // SAFETY: Windows fills the value it is given the size of.
+        unsafe { DwmGetWindowAttribute(hwnd, which, (&raw mut value).cast(), size_of::<T>() as u32) }
+            .ok()
+            .map(|()| value)
+    }
+    let cloaked = |hwnd| attribute::<u32>(hwnd, DWMWA_CLOAKED).is_some_and(|reason| reason != 0);
+    // SAFETY: the region is a new one, freed when it is dropped.
+    let frame = |hwnd| {
+        attribute::<RECT>(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS)
+            .map(|rect| unsafe { Owned::new(CreateRectRgnIndirect(&rect)) })
+    };
+    if cloaked(hwnd) {
+        return true;
+    }
+    let Some(left) = frame(hwnd) else {
+        return false;
+    };
+    let see_through = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP;
+    let mut front = hwnd;
+    // The order may change on the way, so the walk has an end of its own.
+    for _ in 0..1000 {
+        // SAFETY: plain questions about a window, which may be gone by now, and regions that live here.
+        unsafe {
+            let Ok(next) = GetWindow(front, GW_HWNDPREV) else {
+                return false;
+            };
+            front = next;
+            let style = WINDOW_EX_STYLE(GetWindowLongPtrW(front, GWL_EXSTYLE) as u32);
+            if !IsWindowVisible(front).as_bool()
+                || IsIconic(front).as_bool()
+                || style.0 & see_through.0 != 0
+                || cloaked(front)
+            {
+                continue;
+            }
+            if let Some(over) = frame(front)
+                && CombineRgn(Some(*left), Some(*left), Some(*over), RGN_DIFF) == NULLREGION
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl PlatformWindow for WindowsWindow {
     fn bounds(&self) -> Bounds<Pixels> {
         self.state.bounds()
@@ -895,6 +948,18 @@ impl PlatformWindow for WindowsWindow {
 
     fn visibility(&self) -> WindowVisibility {
         self.0.visibility()
+    }
+
+    // ORBITERM: looked up once a second at most, while something animates.
+    fn is_covered(&self) -> bool {
+        if let Some((asked, covered)) = self.state.covered.get()
+            && asked.elapsed() < Duration::from_secs(1)
+        {
+            return covered;
+        }
+        let covered = is_covered(self.0.hwnd);
+        self.state.covered.set(Some((Instant::now(), covered)));
+        covered
     }
 
     fn is_hovered(&self) -> bool {

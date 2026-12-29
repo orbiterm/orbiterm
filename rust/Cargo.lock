@@ -2292,6 +2292,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.30.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19fc433e8437a212d1b6f1e68c7824af3aed907da60afa994e7f542d18d12aa9"
+dependencies = [
+ "bytemuck",
+]
+
+[[package]]
 name = "glib"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4611,7 +4620,9 @@ dependencies = [
  "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -4798,6 +4809,7 @@ version = "0.40.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "block2 0.6.2",
  "chrono",
  "core-foundation 0.10.1",
  "core-text",
@@ -4812,6 +4824,8 @@ dependencies = [
  "orbiterm-cloud",
  "orbiterm-engine",
  "orbiterm-git",
+ "orbiterm-map",
+ "orbiterm-mascot",
  "orbiterm-model",
  "orbiterm-notes",
  "orbiterm-term",
@@ -4826,7 +4840,6 @@ dependencies = [
  "orbiterm-ui-profile",
  "orbiterm-ui-settings",
  "orbiterm-usage",
- "orbiterm-web",
  "parking_lot",
  "raw-window-handle",
  "serde",
@@ -4842,6 +4855,8 @@ dependencies = [
 name = "orbiterm-base"
 version = "0.40.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
  "dirs 6.0.0",
  "include_dir",
  "libc",
@@ -4924,6 +4939,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbiterm-flame"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "gpui-pre",
+ "image",
+ "orbiterm-gpu",
+ "parking_lot",
+ "smallvec",
+ "tracing",
+ "wgpu",
+]
+
+[[package]]
 name = "orbiterm-git"
 version = "0.40.0"
 dependencies = [
@@ -4942,6 +4972,85 @@ dependencies = [
  "tracing",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "orbiterm-gpu"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "bytemuck",
+ "glam",
+ "gpui-pre",
+ "half",
+ "image",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "parking_lot",
+ "pollster",
+ "serde_json",
+ "smallvec",
+ "tiny-skia",
+ "tracing",
+ "ttf-parser",
+ "wgpu",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "orbiterm-map"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "bytemuck",
+ "gpui-pre",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-engine",
+ "orbiterm-gpu",
+ "orbiterm-ui",
+ "serde_json",
+ "tracing",
+ "wgpu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "orbiterm-mascot"
+version = "0.40.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "block2 0.6.2",
+ "bytemuck",
+ "chrono",
+ "gpui-pre",
+ "image",
+ "miniz_oxide 0.8.9",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "orbiterm-base",
+ "orbiterm-cloud",
+ "orbiterm-engine",
+ "orbiterm-gpu",
+ "orbiterm-ui",
+ "parking_lot",
+ "raw-window-handle",
+ "serde_json",
+ "sha2 0.10.9",
+ "tracing",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -5053,6 +5162,7 @@ dependencies = [
  "orbiterm-base",
  "orbiterm-cloud",
  "orbiterm-env",
+ "orbiterm-flame",
  "orbiterm-notes",
  "orbiterm-ui",
  "parking_lot",
@@ -5098,6 +5208,7 @@ dependencies = [
  "orbiterm-term",
  "orbiterm-ui",
  "parking_lot",
+ "regex",
  "serde_json",
  "tracing",
 ]
@@ -5129,12 +5240,17 @@ dependencies = [
 name = "orbiterm-ui-moments"
 version = "0.40.0"
 dependencies = [
+ "anyhow",
+ "bytemuck",
  "chrono",
+ "glam",
  "gpui-base",
  "gpui-pre",
  "image",
  "orbiterm-base",
  "orbiterm-cloud",
+ "orbiterm-flame",
+ "orbiterm-gpu",
  "orbiterm-notes",
  "orbiterm-ui",
  "orbiterm-ui-messages",
@@ -5142,6 +5258,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "tracing",
+ "wgpu",
 ]
 
 [[package]]
@@ -5204,6 +5321,7 @@ dependencies = [
  "image",
  "orbiterm-base",
  "orbiterm-cloud",
+ "orbiterm-flame",
  "orbiterm-ui",
  "orbiterm-ui-community",
  "orbiterm-ui-messages",
@@ -5263,31 +5381,6 @@ dependencies = [
  "ureq",
  "uuid",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "orbiterm-web"
-version = "0.40.0"
-dependencies = [
- "async-channel",
- "base64 0.22.1",
- "block2 0.6.2",
- "gpui-pre",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-core-foundation",
- "objc2-foundation 0.3.2",
- "orbiterm-base",
- "orbiterm-cloud",
- "orbiterm-engine",
- "orbiterm-ui",
- "serde_json",
- "sha2 0.10.9",
- "tracing",
- "url",
- "webview2-com",
- "windows-sys 0.61.2",
- "wry",
 ]
 
 [[package]]

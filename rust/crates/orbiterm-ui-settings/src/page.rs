@@ -5,9 +5,10 @@ use crate::{FRIENDS_BOARD, appearance, chats, claude, general, icons as mine, ke
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t};
+use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_ui::online::Online;
-use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, ca, icon, icons, one_line, shape};
+use orbiterm_ui::pages::Page;
+use orbiterm_ui::{c, ca, icon, icons, layer, one_line, shape};
 use std::collections::HashMap;
 
 const KEY: &str = "settings.pane";
@@ -341,7 +342,6 @@ impl Render for SettingsPage {
             .relative()
             .size_full()
             .flex()
-            .bg(c("bg"))
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(14.0))
@@ -419,12 +419,98 @@ pub fn open_add_account(window: &mut Window, cx: &mut App) {
 }
 
 fn with(window: &mut Window, cx: &mut App, act: impl FnOnce(&mut SettingsPage, &mut Window, &mut Context<SettingsPage>)) {
-    pages::show("settings", window, cx, |window, cx| {
+    let open = cx.try_global::<Open>().and_then(|o| o.0.upgrade());
+    let page = open.unwrap_or_else(|| {
         let page = cx.new(|cx| SettingsPage::new(window, cx));
         cx.set_global(Open(page.downgrade()));
+        let sheet = cx.new(|_| Sheet { page: page.clone() });
+        layer::sheet_bare(sheet, window, cx);
         page
     });
-    if let Some(page) = cx.try_global::<Open>().and_then(|o| o.0.upgrade()) {
-        page.update(cx, |p, cx| act(p, window, cx));
+    page.update(cx, |p, cx| act(p, window, cx));
+}
+
+/// Whether Settings is open.
+pub fn is_open(cx: &App) -> bool {
+    cx.try_global::<Open>().is_some_and(|o| o.0.upgrade().is_some())
+}
+
+/// Closes Settings.
+pub fn close(window: &mut Window, cx: &mut App) {
+    if is_open(cx) {
+        layer::close_sheet(window, cx);
+    }
+}
+
+/// The window Settings is in: a dialog over the app, with its title bar, the page, and a foot saying how to close it.
+struct Sheet {
+    page: Entity<SettingsPage>,
+}
+
+impl Focusable for Sheet {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.page.read(cx).focus.clone()
+    }
+}
+
+impl Render for Sheet {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = kit::sheet_title(t("cloud.settings.title"), true, cx);
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(u(44.0))
+            .px(u(14.0))
+            .border_t_1()
+            .border_color(ca("accent", 0.3))
+            .bg(black().opacity(0.3))
+            .text_size(u(12.0))
+            .text_color(c("dim"))
+            .font_family(orbiterm_ui::mono())
+            .child(t("cloud.settings.escClose"));
+        div()
+            .id("settings-sheet")
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(px(24.0))
+            .bg(black().opacity(0.4))
+            .on_click(|_, window, cx| layer::close_sheet(window, cx))
+            .on_key_down(|ev, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    layer::close_sheet(window, cx);
+                }
+            })
+            .child(
+                kit::glass(div())
+                    .id("settings-box")
+                    .font_family(orbiterm_ui::mono())
+                    .text_size(u(12.0))
+                    .line_height(relative(1.4))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .w(u(860.0))
+                    .max_w_full()
+                    .h(u(760.0))
+                    .max_h_full()
+                    .overflow_hidden()
+                    .rounded(px(12.0))
+                    .shadow(vec![
+                        BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(30.0)), blur_radius: px(90.0), spread_radius: px(0.0), inset: false },
+                        BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
+                    ])
+                    .text_color(c("txt"))
+                    .child(title)
+                    .child(div().flex_1().min_h_0().child(self.page.clone()))
+                    .child(foot)
+                    .child(orbiterm_ui::edge::turning(5.0, 12.0, 2.0))
+                    .backdrop(DIALOG.0, DIALOG.1, px(12.0)),
+            )
+            .backdrop(4.0, 1.0, px(0.0))
     }
 }

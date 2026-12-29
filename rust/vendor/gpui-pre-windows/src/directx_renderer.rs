@@ -53,6 +53,12 @@ pub(crate) struct DirectXRenderer {
     /// In that case we want to discard the first frame that we draw as we got reset in the middle of a frame
     /// meaning we lost all the allocated gpu textures and scene resources.
     skip_draws: bool,
+
+    // ORBITERM: shared textures opened on this device, by `SharedSurface::key`, and the draw each was last in.
+    surface_views: std::collections::HashMap<u64, (ID3D11Texture2D, ID3D11ShaderResourceView, u64)>,
+    draws: u64,
+    // ORBITERM: backdrop blur and turning edges. Made by the first scene that has one.
+    backdrop: Option<BackdropState>,
 }
 
 /// Direct3D objects
@@ -93,6 +99,8 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    // ORBITERM: the same shader with premultiplied blending, for shared pictures (orbiterm-gpu).
+    surface_sprites: PipelineState<PolychromeSprite>,
 }
 
 struct DirectXGlobalElements {
@@ -197,6 +205,9 @@ impl DirectXRenderer {
             width: 1,
             height: 1,
             skip_draws: false,
+            surface_views: std::collections::HashMap::new(),
+            draws: 0,
+            backdrop: None,
         })
     }
 
@@ -204,7 +215,7 @@ impl DirectXRenderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, ordered: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -221,15 +232,23 @@ impl DirectXRenderer {
                 subpixel_enhanced_contrast: self.font_info.subpixel_enhanced_contrast,
                 is_bgr: self.font_info.is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                ordered: ordered as u32,
+                _pad: 0,
             }],
         )?;
+        // ORBITERM: a scene with backdrops is drawn into a texture of its own, copied to the swap chain at the end.
+        let target_view = if ordered {
+            self.backdrop
+                .as_ref()
+                .and_then(|backdrop| backdrop.scene.as_ref())
+                .map(|target| Some(target.rtv.clone()))
+                .context("missing backdrop scene texture")?
+        } else {
+            resources.render_target_view.clone()
+        };
         unsafe {
             device_context.ClearRenderTargetView(
-                resources
-                    .render_target_view
-                    .as_ref()
-                    .context("missing render target view")?,
+                target_view.as_ref().context("missing render target view")?,
                 clear_color,
             );
             device_context.ClearDepthStencilView(
@@ -242,7 +261,7 @@ impl DirectXRenderer {
                 0,
             );
             device_context.OMSetRenderTargets(
-                Some(slice::from_ref(&resources.render_target_view)),
+                Some(slice::from_ref(&target_view)),
                 resources.depth_stencil_view.as_ref(),
             );
             device_context.RSSetViewports(Some(slice::from_ref(&resources.viewport)));
@@ -294,6 +313,9 @@ impl DirectXRenderer {
             }
 
             self.resources.take();
+            // ORBITERM: opened shared pictures belong to the old device.
+            self.surface_views.clear();
+            self.backdrop = None;
             if let Some(devices) = &self.devices {
                 devices.device_context.OMSetRenderTargets(None, None);
                 devices.device_context.ClearState();
@@ -375,12 +397,19 @@ impl DirectXRenderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
+        // ORBITERM: with backdrops the scene is drawn in paint order, without the opaque pass.
+        let ordered = !scene.backdrops.is_empty()
+            && self
+                .prepare_backdrops(scene)
+                .inspect_err(|error| log::warn!("backdrop blur unavailable: {error:#}"))
+                .is_ok();
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            ordered,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -390,7 +419,7 @@ impl DirectXRenderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        if !ordered && !scene.quads.is_empty() {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -440,9 +469,16 @@ impl DirectXRenderer {
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
                 }
-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
+                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range.clone()], range.start),
                 // Native views are only composited on macOS.
                 PrimitiveBatch::NativeViews(_) => Ok(()),
+                // ORBITERM: blurred copies of what is under them.
+                PrimitiveBatch::Backdrops(range) if ordered => self.draw_backdrops(
+                    &scene.backdrops[range.clone()],
+                    quad_depth(quad_cursor, depth_scale),
+                ),
+                PrimitiveBatch::Backdrops(_) => Ok(()),
+                PrimitiveBatch::Rings(range) => self.draw_rings(&scene.rings[range]),
             }
             .with_context(|| {
                 format!(
@@ -458,6 +494,9 @@ impl DirectXRenderer {
                     scene.surfaces.len(),
                 )
             })?;
+        }
+        if ordered {
+            self.finish_backdrops()?;
         }
         self.discard_depth_buffer();
         Ok(())
@@ -701,6 +740,45 @@ impl DirectXRenderer {
             )?;
         }
 
+        // ORBITERM: shared pictures are drawn as polychrome sprites covering the whole texture.
+        let surface_instances: Vec<PolychromeSprite> = scene
+            .surfaces
+            .iter()
+            .map(|surface| PolychromeSprite {
+                order: surface.order,
+                pad: 0,
+                grayscale: false.into(),
+                opacity: 1.0,
+                bounds: surface.bounds,
+                content_mask: surface.content_mask.clone(),
+                corner_radii: Default::default(),
+                tile: AtlasTile {
+                    texture_id: AtlasTextureId { index: 0, kind: AtlasTextureKind::Polychrome },
+                    tile_id: TileId(0),
+                    padding: 0,
+                    bounds: Bounds {
+                        origin: point(DevicePixels(0), DevicePixels(0)),
+                        size: size(
+                            DevicePixels(surface.shared.width as i32),
+                            DevicePixels(surface.shared.height as i32),
+                        ),
+                    },
+                },
+            })
+            .collect();
+        if !surface_instances.is_empty() {
+            self.pipelines.surface_sprites.update_buffer(
+                &devices.device,
+                &devices.device_context,
+                &surface_instances,
+            )?;
+        }
+        // ORBITERM: forget the textures no picture shows any more. One picture goes round a few of them, so one that is
+        // not in this draw may be in the next.
+        self.draws += 1;
+        let draws = self.draws;
+        self.surface_views.retain(|_, (_, _, last)| draws - *last < 60);
+
         Ok(())
     }
 
@@ -847,9 +925,51 @@ impl DirectXRenderer {
         )
     }
 
-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
+    // ORBITERM: pictures of orbiterm-gpu, a texture another D3D12 device drew and shared by NT handle.
+    fn draw_surfaces(&mut self, surfaces: &[PaintSurface], start: usize) -> Result<()> {
         if surfaces.is_empty() {
             return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        for (i, surface) in surfaces.iter().enumerate() {
+            let shared = &surface.shared;
+            if !self.surface_views.contains_key(&shared.key) {
+                // A picture that cannot be opened (the other side's device is gone, or it sits on another graphics
+                // card) is skipped, not an error: the owner makes new frames after it noticed.
+                let opened = (|| -> Result<_> {
+                    let device1: ID3D11Device1 = devices.device.cast()?;
+                    let texture: ID3D11Texture2D = unsafe {
+                        device1.OpenSharedResource1(windows::Win32::Foundation::HANDLE(shared.handle as *mut _))
+                    }?;
+                    let mut view = None;
+                    unsafe { devices.device.CreateShaderResourceView(&texture, None, Some(&mut view)) }?;
+                    let view = view.context("no shader resource view for a shared surface")?;
+                    Ok((texture, view, 0))
+                })();
+                match opened {
+                    Ok(v) => {
+                        self.surface_views.insert(shared.key, v);
+                    }
+                    Err(e) => {
+                        static ONCE: std::sync::Once = std::sync::Once::new();
+                        ONCE.call_once(|| log::warn!("cannot open a shared picture: {e:#}"));
+                        continue;
+                    }
+                }
+            }
+            let Some((_, view, last)) = self.surface_views.get_mut(&shared.key) else { continue };
+            *last = self.draws;
+            self.pipelines.surface_sprites.draw_range_with_texture(
+                &devices.device_context,
+                &[Some(view.clone())],
+                self.globals
+                    .batch_params_buffer
+                    .as_ref()
+                    .context("batch params buffer missing")?,
+                slice::from_ref(&self.globals.sampler),
+                (start + i) as u32,
+                1,
+            )?;
         }
         Ok(())
     }
@@ -901,6 +1021,361 @@ impl DirectXRenderer {
 
     pub(crate) fn mark_drawable(&mut self) {
         self.skip_draws = false;
+    }
+}
+
+// ORBITERM: backdrop blur.
+
+/// The blur's textures are freed this long after the last scene with a backdrop.
+const BACKDROP_IDLE: std::time::Duration = std::time::Duration::from_secs(10);
+
+struct BackdropTarget {
+    texture: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+    width: u32,
+    height: u32,
+}
+
+struct BackdropState {
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+    constants: ID3D11Buffer,
+    sampler: Option<ID3D11SamplerState>,
+    opaque_blend: ID3D11BlendState,
+    erase_blend: ID3D11BlendState,
+    add_blend: ID3D11BlendState,
+    ring_blend: ID3D11BlendState,
+    depth_test: ID3D11DepthStencilState,
+    /// The scene, drawn in paint order.
+    scene: Option<BackdropTarget>,
+    /// Two to blur in, as big as the biggest first copy.
+    a: Option<BackdropTarget>,
+    b: Option<BackdropTarget>,
+    used: std::time::Instant,
+}
+
+/// `cbuffer BackdropParams` in shaders.hlsl.
+#[derive(Clone, Copy, Default)]
+#[repr(C)]
+struct BackdropConstants {
+    params: BackdropParams,
+    ring: [[f32; 4]; 4],
+}
+
+fn create_backdrop_target(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> Result<BackdropTarget> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut texture = None;
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture))? };
+    let texture = texture.context("creating a backdrop texture")?;
+    let mut rtv = None;
+    unsafe { device.CreateRenderTargetView(&texture, None, Some(&mut rtv))? };
+    let mut srv = None;
+    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut srv))? };
+    Ok(BackdropTarget {
+        texture,
+        rtv: rtv.context("creating a backdrop render target view")?,
+        srv: srv.context("creating a backdrop shader resource view")?,
+        width,
+        height,
+    })
+}
+
+impl BackdropState {
+    fn new(device: &ID3D11Device, sampler: Option<ID3D11SamplerState>) -> Result<Self> {
+        let vertex = {
+            let raw_shader = RawShaderBytes::new(ShaderModule::Backdrop, ShaderTarget::Vertex)?;
+            create_vertex_shader(device, raw_shader.as_bytes())?
+        };
+        let fragment = {
+            let raw_shader = RawShaderBytes::new(ShaderModule::Backdrop, ShaderTarget::Fragment)?;
+            create_fragment_shader(device, raw_shader.as_bytes())?
+        };
+        Ok(Self {
+            vertex,
+            fragment,
+            constants: create_constant_buffer::<BackdropConstants>(device)?
+                .context("creating the backdrop parameters buffer")?,
+            sampler,
+            opaque_blend: create_opaque_blend_state(device)?,
+            erase_blend: create_blend(device, D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA)?,
+            add_blend: create_blend(device, D3D11_BLEND_ONE, D3D11_BLEND_ONE)?,
+            ring_blend: create_blend(device, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
+            depth_test: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?,
+            scene: None,
+            a: None,
+            b: None,
+            used: std::time::Instant::now(),
+        })
+    }
+
+    /// Draws four corners into what is bound, reading `source`.
+    fn draw(
+        &self,
+        context: &ID3D11DeviceContext,
+        constants: &BackdropConstants,
+        source: Option<&ID3D11ShaderResourceView>,
+        blend: &ID3D11BlendState,
+    ) -> Result<()> {
+        update_buffer(context, &self.constants, slice::from_ref(constants))?;
+        let buffer = Some(self.constants.clone());
+        unsafe {
+            context.PSSetShaderResources(4, Some(&[source.cloned()]));
+            context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            context.VSSetShader(&self.vertex, None);
+            context.PSSetShader(&self.fragment, None);
+            context.OMSetBlendState(blend, None, 0xFFFFFFFF);
+            context.OMSetDepthStencilState(&self.depth_test, 0);
+            context.VSSetConstantBuffers(2, Some(slice::from_ref(&buffer)));
+            context.PSSetConstantBuffers(2, Some(slice::from_ref(&buffer)));
+            context.PSSetSamplers(0, Some(slice::from_ref(&self.sampler)));
+            context.Draw(4, 0);
+            // A texture that is still bound here can't be drawn into next.
+            context.PSSetShaderResources(4, Some(&[None]));
+        }
+        Ok(())
+    }
+
+    /// Fills `size` pixels of `target` from `source` (modes 0 to 2 of the shader).
+    fn pass(
+        &self,
+        context: &ID3D11DeviceContext,
+        target: &BackdropTarget,
+        size: (u32, u32),
+        source: &BackdropTarget,
+        constants: &mut BackdropConstants,
+        mode: f32,
+    ) -> Result<()> {
+        constants.params.misc[2] = mode;
+        let viewport = D3D11_VIEWPORT {
+            Width: size.0 as f32,
+            Height: size.1 as f32,
+            MaxDepth: 1.0,
+            ..Default::default()
+        };
+        // Without a depth buffer the depth test always passes.
+        unsafe {
+            context.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), None);
+            context.RSSetViewports(Some(slice::from_ref(&viewport)));
+        }
+        self.draw(context, constants, Some(&source.srv), &self.opaque_blend)
+    }
+}
+
+impl DirectXRenderer {
+    /// Frees the blur's textures when no scene has had a backdrop for a while.
+    pub(crate) fn free_idle_backdrop(&mut self) {
+        if let Some(backdrop) = &mut self.backdrop
+            && backdrop.scene.is_some()
+            && backdrop.used.elapsed() >= BACKDROP_IDLE
+        {
+            (backdrop.scene, backdrop.a, backdrop.b) = (None, None, None);
+            // Direct3D frees at the next flush, and a window that stands still has none.
+            if let Some(devices) = &self.devices {
+                unsafe { devices.device_context.Flush() };
+            }
+        }
+    }
+
+    fn make_backdrop_state(&mut self) -> Result<()> {
+        if self.backdrop.is_none() {
+            let devices = self.devices.as_ref().context("devices missing")?;
+            self.backdrop = Some(BackdropState::new(&devices.device, self.globals.sampler.clone())?);
+        }
+        Ok(())
+    }
+
+    /// Makes what the scene's backdrops need: shaders and states, the texture the scene is drawn into, two to blur in.
+    fn prepare_backdrops(&mut self, scene: &Scene) -> Result<()> {
+        self.make_backdrop_state()?;
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let (width, height) = (resources.viewport.Width, resources.viewport.Height);
+        let mut need = (1u32, 1u32);
+        for backdrop in &scene.backdrops {
+            if let Some(plan) = backdrop.plan(width, height) {
+                need = (need.0.max(plan.first.0), need.1.max(plan.first.1));
+            }
+        }
+        let need = (need.0.next_multiple_of(128), need.1.next_multiple_of(128));
+        let state = self.backdrop.as_mut().context("backdrop state")?;
+        state.used = std::time::Instant::now();
+        let (w, h) = (width as u32, height as u32);
+        if state
+            .scene
+            .as_ref()
+            .is_none_or(|target| target.width != w || target.height != h)
+        {
+            state.scene = Some(create_backdrop_target(
+                &devices.device,
+                w,
+                h,
+                RENDER_TARGET_FORMAT,
+            )?);
+        }
+        let too_small = |target: &Option<BackdropTarget>| {
+            target
+                .as_ref()
+                .is_none_or(|target| target.width < need.0 || target.height < need.1)
+        };
+        if too_small(&state.a) || too_small(&state.b) {
+            let (aw, ah) = state.a.as_ref().map_or((0, 0), |t| (t.width, t.height));
+            let (bw, bh) = state.b.as_ref().map_or((0, 0), |t| (t.width, t.height));
+            let (tw, th) = (need.0.max(aw).max(bw), need.1.max(ah).max(bh));
+            state.a = Some(create_backdrop_target(
+                &devices.device,
+                tw,
+                th,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            )?);
+            state.b = Some(create_backdrop_target(
+                &devices.device,
+                tw,
+                th,
+                DXGI_FORMAT_R16G16B16A16_FLOAT,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Copies and blurs the region under each backdrop, then draws it back: what is under it goes, the copy comes.
+    fn draw_backdrops(&self, backdrops: &[PaintBackdrop], depth: f32) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let state = self.backdrop.as_ref().context("backdrop state")?;
+        let (scene, a, b) = (
+            state.scene.as_ref().context("backdrop scene")?,
+            state.a.as_ref().context("backdrop texture")?,
+            state.b.as_ref().context("backdrop texture")?,
+        );
+        let context = &devices.device_context;
+        let viewport = resources.viewport;
+        for backdrop in backdrops {
+            let Some(plan) = backdrop.plan(viewport.Width, viewport.Height) else {
+                continue;
+            };
+            let mut constants = BackdropConstants {
+                params: plan.params,
+                ..Default::default()
+            };
+            let (mut width, mut height) = plan.first;
+            let (mut current, mut other) = (a, b);
+            state.pass(context, current, (width, height), scene, &mut constants, 0.0)?;
+            for _ in 1..plan.levels {
+                constants.params.src = [width as f32, height as f32, 0.0, 0.0];
+                (width, height) = (width.div_ceil(2), height.div_ceil(2));
+                state.pass(context, other, (width, height), current, &mut constants, 1.0)?;
+                std::mem::swap(&mut current, &mut other);
+            }
+            constants.params.src =
+                [width as f32, height as f32, current.width as f32, current.height as f32];
+            if constants.params.view[3] > 0.0 {
+                for (x, y) in [(1.0, 0.0), (0.0, 1.0)] {
+                    constants.params.blur[0] = x;
+                    constants.params.blur[1] = y;
+                    state.pass(context, other, (width, height), current, &mut constants, 2.0)?;
+                    std::mem::swap(&mut current, &mut other);
+                }
+            }
+
+            // Back into the scene: erase, then add.
+            unsafe {
+                context.OMSetRenderTargets(
+                    Some(&[Some(scene.rtv.clone())]),
+                    resources.depth_stencil_view.as_ref(),
+                );
+            }
+            self.set_viewport_depth_range(depth, depth)?;
+            constants.params.misc[1] = 1.0;
+            for (mode, blend) in [(3.0, &state.erase_blend), (4.0, &state.add_blend)] {
+                constants.params.misc[2] = mode;
+                state.draw(context, &constants, Some(&current.srv), blend)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Edges painted with a conic gradient, one draw each, into what the frame is drawn into.
+    fn draw_rings(&mut self, rings: &[PaintRing]) -> Result<()> {
+        if let Err(error) = self.make_backdrop_state() {
+            // A window without its edge is better than no window.
+            static ONCE: std::sync::Once = std::sync::Once::new();
+            ONCE.call_once(|| log::warn!("turning edges unavailable: {error:#}"));
+            return Ok(());
+        }
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let state = self.backdrop.as_ref().context("backdrop state")?;
+        for ring in rings {
+            let (mask, bounds) = (&ring.content_mask.bounds, &ring.bounds);
+            let rect = [
+                bounds.left().0.max(mask.left().0),
+                bounds.top().0.max(mask.top().0),
+                bounds.right().0.min(mask.right().0),
+                bounds.bottom().0.min(mask.bottom().0),
+            ];
+            if rect[2] <= rect[0] || rect[3] <= rect[1] {
+                continue;
+            }
+            let constants = BackdropConstants {
+                params: BackdropParams {
+                    rect,
+                    bounds: [
+                        bounds.left().0,
+                        bounds.top().0,
+                        bounds.size.width.0,
+                        bounds.size.height.0,
+                    ],
+                    radii: [ring.radius, ring.width, ring.turn, ring.stops as f32],
+                    view: [resources.viewport.Width, resources.viewport.Height, 1.0, 0.0],
+                    misc: [1.0, 1.0, 5.0, 1.0],
+                    ..Default::default()
+                },
+                ring: ring.colors,
+            };
+            state.draw(&devices.device_context, &constants, None, &state.ring_blend)?;
+        }
+        Ok(())
+    }
+
+    /// Copies the finished frame to the swap chain.
+    fn finish_backdrops(&self) -> Result<()> {
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let resources = self.resources.as_ref().context("resources missing")?;
+        let scene = self
+            .backdrop
+            .as_ref()
+            .and_then(|backdrop| backdrop.scene.as_ref())
+            .context("backdrop scene")?;
+        let render_target = resources
+            .render_target
+            .as_ref()
+            .context("render target missing")?;
+        unsafe {
+            devices
+                .device_context
+                .CopyResource(render_target, &scene.texture);
+        }
+        Ok(())
     }
 }
 
@@ -1018,6 +1493,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let surface_sprites = PipelineState::new(
+            device,
+            "surface_sprite_pipeline",
+            ShaderModule::PolychromeSprite,
+            16,
+            create_blend(device, D3D11_BLEND_ONE, D3D11_BLEND_INV_SRC_ALPHA)?,
+        )?;
         let plain_quad_vertex = {
             let raw_shader = RawShaderBytes::new(ShaderModule::PlainQuad, ShaderTarget::Vertex)?;
             create_vertex_shader(device, raw_shader.as_bytes())?
@@ -1041,6 +1523,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            surface_sprites,
         })
     }
 }
@@ -1108,7 +1591,9 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    // ORBITERM: 1 when the frame is drawn in paint order (the quad shaders then keep opaque rectangles).
+    ordered: u32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1555,6 +2040,26 @@ fn create_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     }
 }
 
+/// ORBITERM: blends with these source and destination factors, for colour and alpha alike.
+fn create_blend(
+    device: &ID3D11Device,
+    source: D3D11_BLEND,
+    destination: D3D11_BLEND,
+) -> Result<ID3D11BlendState> {
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0].BlendEnable = true.into();
+    desc.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+    desc.RenderTarget[0].SrcBlend = source;
+    desc.RenderTarget[0].SrcBlendAlpha = source;
+    desc.RenderTarget[0].DestBlend = destination;
+    desc.RenderTarget[0].DestBlendAlpha = destination;
+    desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+    let mut state = None;
+    unsafe { device.CreateBlendState(&desc, Some(&mut state))? };
+    state.context("creating a blend state")
+}
+
 #[inline]
 fn create_opaque_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
@@ -1838,6 +2343,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Backdrop,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1914,6 +2420,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::Backdrop => match target {
+                    ShaderTarget::Vertex => BACKDROP_VERTEX_BYTES,
+                    ShaderTarget::Fragment => BACKDROP_FRAGMENT_BYTES,
                 },
             };
             Self { inner: bytes }
@@ -1996,6 +2506,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::SubpixelSprite => "subpixel_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::Backdrop => "backdrop",
             }
         }
     }

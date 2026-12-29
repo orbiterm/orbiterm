@@ -11,7 +11,6 @@ use gpui::*;
 use gpui_base::input::Textarea;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::{c, ca, icon};
-use std::time::Duration;
 
 fn takes(n: i64) -> String {
     if (1..=3).contains(&n) { t(&format!("build.takes.{n}")) } else { String::new() }
@@ -579,7 +578,7 @@ impl Roadmap {
             .text_center()
             .relative()
             .overflow_hidden()
-            // The flames at the card's foot (fire.js `burn`, 80 px tall, 2 s): they catch in 0.6 s and die down over the last 1.4 s.
+            // The flames at the card's foot (fire.js `burn`, 80 px tall, 2 s).
             // Nothing burns where less motion is asked for.
             .when(!cx.reduce_motion(), |d| {
                 d.child(
@@ -589,13 +588,7 @@ impl Roadmap {
                         .right_0()
                         .bottom_0()
                         .h(relative(0.55))
-                        .child(crate::flame::tongues(1, 80.0 / 12.5, 3, 1.0))
-                        .with_animation(("reward-fire", it.id as usize), Animation::new(Duration::from_millis(2000)), |d, k| {
-                            let ms = k * 2000.0;
-                            // Burnt out: not drawn at all, or the window would go on moving what nobody sees.
-                            let d = if k >= 1.0 { d.invisible() } else { d };
-                            d.opacity((ms / 600.0).min(1.0) * ((2000.0 - ms) / 1400.0).clamp(0.0, 1.0))
-                        }),
+                        .child(orbiterm_flame::flame(("reward-fire", it.id as usize), false, 80.0, 10.0).life(2000.0))
                 )
             })
             .aria_label(t(if pr { "build.reward.aria" } else { "build.reward.shippedAria" }))

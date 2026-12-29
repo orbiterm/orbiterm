@@ -98,7 +98,7 @@ impl Leaderboard {
 
     /// Their flame, on this week's XP board only.
     fn fire(&self, u_: &Row) -> i64 {
-        if self.is_live_week() && !self.tokens && !u_.id.is_empty() { u_.fire } else { 0 }
+        if self.is_live_week() && !self.tokens && !u_.id.is_empty() { crate::staging::tier(u_.fire, u_.pos - 1) } else { 0 }
     }
 
     /// The exact number under a shortened one.
@@ -237,8 +237,8 @@ impl Leaderboard {
             .border_1()
             .border_color(transparent_black())
             .overflow_hidden()
-            // (short of the corners, which don't cut what is inside)
-            .when(fire > 0, |d| d.child(div().absolute().left(r(0.375)).right(r(0.375)).top_0().bottom_0().child(flame::tongues(fire, 1.2, u_.pos as u32, 0.9))))
+            // the row's corners (0.875rem) cut the flame, as its overflow does in css
+            .when(fire > 0, |d| d.child(div().absolute().left_0().right_0().bottom_0().h(r(1.625)).child(flame::flame(("row-fire", u_.pos as usize), fire >= 2, 13.0, 7.0).opacity(0.9).rounded(14.0))))
             .child(place)
             .child(self.avatar(&u_, 40.0, 8.0, cx))
             .child(div().relative().flex_1().min_w_0().child(names).child(line_of(under, marks).mt(px(1.0)).text_color(c("txt3")).line_height(u(18.2))))
@@ -360,7 +360,7 @@ impl Leaderboard {
             .border_b_0()
             .border_color(metal.opacity(0.3))
             .bg(linear_gradient(180.0, linear_color_stop(c("panel").blend(metal.opacity(0.3)), 0.0), linear_color_stop(c("panel").blend(metal.opacity(0.05)), 1.0)))
-            .when(fire > 0, |d| d.child(flame::tongues(fire, [40.0, 30.0, 22.0][place - 1] / if fire >= 2 { 1.45 } else { 1.0 } / 12.5, place as u32, 0.8)))
+            .when(fire > 0, |d| d.child({ let reach = ([40.0f32, 30.0, 22.0][place - 1] / if fire >= 2 { 1.45 } else { 1.0 }).round(); flame::flame(("podium-fire", place), fire >= 2, reach, if reach > 15.0 { 8.0 } else { 7.0 }).opacity(0.85).fade_top(0.45) }))
             .child(div().relative().text_color(if fire > 0 { white() } else { metal }).font_family(mono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u([26.0, 20.0, 17.0][place - 1])).line_height(relative(1.0)).child(place.to_string()));
         let id = u_.id.clone();
         div()
@@ -390,10 +390,14 @@ impl Leaderboard {
     }
 
     /// The first three on a lit stage.
-    fn stage(&mut self, cx: &mut Context<Self>) -> Div {
-        let light = div().absolute().left(relative(0.2)).right(relative(0.2)).bottom_0().h(relative(0.3)).rounded_full().shadow(vec![BoxShadow { color: hsla(GOLD).opacity(0.16), offset: Point::default(), blur_radius: px(70.0), spread_radius: px(10.0), inset: false }]);
+    fn stage(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let glow = BoxShadow { color: hsla(GOLD).opacity(0.16), offset: Point::default(), blur_radius: px(140.0), spread_radius: px(10.0), inset: false };
+        let light = canvas(|_, _, _| (), move |b, _, window, _| window.paint_drop_shadows(b, Corners::all(b.size.height / 2.0), &[glow])).absolute().left(relative(0.2)).right(relative(0.2)).bottom_0().h(relative(0.3));
         let edge = |from: f32, to: f32| div().flex_1().h(px(1.0)).bg(linear_gradient(90.0, linear_color_stop(ca("accent-soft", from), 0.0), linear_color_stop(ca("accent-soft", to), 1.0)));
         div()
+            .id("lb-stage")
+            .role(Role::Group)
+            .aria_label(t("leaderboard.firstThree"))
             .relative()
             .max_w(r(44.0))
             .mx_auto()

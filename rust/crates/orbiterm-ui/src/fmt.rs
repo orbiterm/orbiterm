@@ -130,6 +130,11 @@ pub fn day(d: NaiveDate) -> String {
     if i18n::lang() == "tr" { format!("{} {}", d.day(), month(d)) } else { format!("{} {}", month(d), d.day()) }
 }
 
+/// "Nov 5" whatever the year (a short month and the day, as `Intl` gives them).
+pub fn day_at(ms: f64) -> String {
+    day(local(ms).date_naive())
+}
+
 /// "Nov 5, 2026", "5 Kas 2026".
 pub fn day_year(d: NaiveDate) -> String {
     format!("{}{} {}", day(d), if i18n::lang() == "tr" { "" } else { "," }, d.year())

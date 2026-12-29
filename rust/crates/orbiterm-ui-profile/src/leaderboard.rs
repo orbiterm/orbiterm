@@ -7,6 +7,7 @@
 //! before it is fetched quietly so stepping back is instant. Nothing runs while the page isn't in front.
 
 use crate::common::{self as cm, r, u};
+use crate::staging;
 use chrono::{Datelike, NaiveDate};
 use gpui::prelude::*;
 use gpui::*;
@@ -15,6 +16,7 @@ use orbiterm_cloud::client::ApiError;
 use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::leaderboard::{self as lb, BoardQuery};
 use orbiterm_cloud::xp;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::controls::{Picked, Select};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::pages::{self, Page};
@@ -43,6 +45,13 @@ struct Kept {
     page: Option<WeakEntity<Leaderboard>>,
 }
 impl Global for Kept {}
+
+/// The test strips were shown or hidden.
+pub(crate) fn redraw(cx: &mut App) {
+    if let Some(page) = cx.default_global::<Kept>().page.as_ref().and_then(WeakEntity::upgrade) {
+        page.update(cx, |_, cx| cx.notify());
+    }
+}
 
 /// Something of yours changed that the boards show (your name on them, what friends see of your tokens): they are asked again.
 pub(crate) fn forget(cx: &mut App) {
@@ -495,6 +504,7 @@ impl Leaderboard {
     }
 
     fn take(&mut self, data: Value, at: Instant, cx: &mut Context<Self>) {
+        staging::goal_set(false);
         self.board = data;
         self.loaded_at = Some(at);
         // Everyone on the board as it came: the top 100, the ones around you further down, and you, by place.
@@ -622,18 +632,28 @@ impl Leaderboard {
         layer::toast(tp(key, &[("count", &(prev - me.pos).abs().to_string()), ("pos", &pos), ("where", &where_)]), cx);
     }
 
+    /// The staging strip's PLAY: the goal's moment now, as if the goal were reached.
+    pub(crate) fn play_goal(cx: &mut App) {
+        if let Some(page) = cx.default_global::<Kept>().page.as_ref().and_then(WeakEntity::upgrade) {
+            page.update(cx, |p, cx| p.goal_moment(cx));
+        }
+    }
+
     /// Everyone's goal of the week reached: once a week the bar fills with flame, with a short sound.
     fn goal_moment(&mut self, cx: &mut Context<Self>) {
         let c = self.board.get("community").cloned().unwrap_or_default();
         let goal = cm::n(&c, "goal");
-        if self.tokens || self.friends() || !self.is_live_week() || goal <= 0.0 || cm::n(&c, "seconds") < goal {
+        let forced = staging::goal_now();
+        if self.tokens || self.friends() || !self.is_live_week() || goal <= 0.0 || (cm::n(&c, "seconds") < goal && !forced) {
             return;
         }
         let week = cm::opt(&c, "week").unwrap_or_else(local_monday);
-        if prefs::string("lb-goal-moment").as_deref() == Some(&week) {
-            return;
+        if !forced {
+            if prefs::string("lb-goal-moment").as_deref() == Some(&week) {
+                return;
+            }
+            prefs::set("lb-goal-moment", week);
         }
-        prefs::set("lb-goal-moment", week);
         orbiterm_ui::sound::play("accept");
         self.goal = Some(Instant::now());
         cx.spawn(async move |this, cx| {
@@ -1025,7 +1045,7 @@ impl Leaderboard {
                     .when(!sub.is_empty(), |d| d.child(div().text_size(u(12.0)).font_weight(FontWeight::MEDIUM).text_color(c(if is_week { "accent-pale" } else { "txt2" })).child(sub))),
             )
             .child(step("lb-next", 1, NEXT, ends, if ends { "leaderboard.newestWeek" } else { "leaderboard.nextWeek" }, cx));
-        let when = glass(div().flex().flex_none().items_center().gap(r(0.125)).p(r(0.1875))).child(week).child(
+        let when = glass(div().flex().flex_none().items_center().gap(r(0.125)).p(r(0.1875))).id("lb-when").role(Role::Group).aria_label(t("leaderboard.when")).child(week).child(
             part("lb-all", self.by_all)
                 .px(r(0.875))
                 .aria_toggled(if self.by_all { Toggled::True } else { Toggled::False })
@@ -1035,7 +1055,7 @@ impl Leaderboard {
                 .child(t("leaderboard.allTime")),
         );
         let now = (is_week && !at_last).then(|| cm::round_button("lb-now", None, t("leaderboard.backNow"), false).h(r(1.875)).px(r(0.75)).text_size(u(12.0)).on_click(cx.listener(|this, _, _, cx| this.go_week(None, cx))));
-        let mid = div().flex().flex_1().items_center().justify_center().gap(r(0.5)).min_w_0().child(when).children(now);
+        let mid = div().flex().flex_1().items_center().justify_center().gap(r(0.5)).min_w_0().child(when.backdrop(20.0, 1.6, px(999.0))).children(now);
         let bar = div()
             .absolute()
             .top_0()
@@ -1049,9 +1069,9 @@ impl Leaderboard {
             .pb(r(1.5))
             .bg(linear_gradient(180.0, linear_color_stop(ca("panel", 0.94), 0.6), linear_color_stop(ca("panel", 0.0), 1.0)));
         if one {
-            bar.flex_col().child(div().flex().items_center().justify_between().child(what).child(who)).child(div().flex().child(mid))
+            bar.flex_col().child(div().flex().items_center().justify_between().child(what.backdrop(20.0, 1.6, px(999.0))).child(who.backdrop(20.0, 1.6, px(999.0)))).child(div().flex().child(mid))
         } else {
-            bar.items_center().justify_between().child(what).child(mid).child(who)
+            bar.items_center().justify_between().child(what.backdrop(20.0, 1.6, px(999.0))).child(mid).child(who.backdrop(20.0, 1.6, px(999.0)))
         }
     }
 
@@ -1079,7 +1099,7 @@ impl Leaderboard {
             .child(orbiterm_ui::one_line(format!("{} {}{gap}", self.score_text(&me), self.unit())).text_color(c("accent-pale")).font_weight(FontWeight::MEDIUM))
             .child(icon(icons::CHEVRON_UP, 0.9, c("hi")));
         let rise = Animation::new(Duration::from_millis(300)).with_easing(cm::ease);
-        Some(div().absolute().left_0().right_0().bottom(r(0.875)).px(r(1.0)).flex().justify_center().child(pill).with_animation("lb-dock-in", rise, |d, k| d.opacity(k).bottom(r(0.125 + 0.75 * k))))
+        Some(div().absolute().left_0().right_0().bottom(r(0.875)).px(r(1.0)).flex().justify_center().child(pill.backdrop(20.0, 1.6, px(999.0))).with_animation("lb-dock-in", rise, |d, k| d.opacity(k).bottom(r(0.125 + 0.75 * k))))
     }
 
     /// Both panes: the ranking and the week.
@@ -1107,6 +1127,9 @@ impl Leaderboard {
             .size_0()
         };
         let ranking = list(self.list.clone(), cx.processor(move |this, ix: usize, window, cx| this.item(ix, one, tight, window, cx))).size_full();
+        // The list by what it holds: who, and for when.
+        let when = if self.by_all { t("leaderboard.allTimeLower") } else { self.week_name(&self.active_week()).0 };
+        let ranking = div().id("lb-list").role(Role::List).aria_label(format!("{}, {when}", t(if self.friends() { "leaderboard.youAndFriends" } else { "leaderboard.everyoneLabel" }))).size_full().child(ranking);
         let rank = div().relative().flex_1().min_w_0().min_h_0().child(ranking).child(look).children(self.dock(cx));
         let week = self.week_pane(one, if one { self.width } else { week_w }, window, cx);
         let pane = div().id("lb-week-pane").flex_none().overflow_y_scroll().track_scroll(&self.week_scroll).child(week);
@@ -1152,7 +1175,8 @@ impl Render for Leaderboard {
         )
         .absolute()
         .size_full();
-        orbiterm_ui::panel(t("cloud.view.leaderboard"), meta).size_full().track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
+        let strips = staging::strips(cx);
+        orbiterm_ui::panel(t("cloud.view.leaderboard"), meta).size_full().track_focus(&self.focus).on_key_down(cx.listener(Self::key)).children(strips).child(
             div()
                 .relative()
                 .flex_1()

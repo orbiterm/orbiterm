@@ -9,6 +9,7 @@ use crate::{tray, window};
 use gpui::*;
 use orbiterm_base::{prefs, proc, t, tp};
 use orbiterm_engine::{Engine, last_reply};
+use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::session as model;
 use orbiterm_notes::ai;
 use orbiterm_notes::library::Library;
@@ -128,14 +129,8 @@ struct Running {
 impl Global for Running {}
 
 pub fn config() -> Config {
-    let tag = match model::prefix().as_str() {
-        "atl-" => "",
-        "atls-" => "s",
-        "atld-" => "d",
-        _ => "rust",
-    };
     let exe = std::env::current_exe().unwrap_or_default();
-    Config::new(tag, exe, PREFIXES.iter().map(|p| (*p).to_owned()).collect())
+    Config::new(if TRIAL { "rust" } else { "" }, exe, PREFIXES.iter().map(|p| (*p).to_owned()).collect())
 }
 
 /// `--mcp-bridge [notes]`: this process only carries an AI's calls to the app that runs. True when it was one.
@@ -177,7 +172,12 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
     refresh(cx);
     // The installed app has put its own notes server into the AIs' settings: a trial beside it stays out of them.
     if !TRIAL {
-        tell_ais(cx);
+        let taken = cx.background_spawn(async move { connect::take_over(&config) });
+        cx.spawn(async move |cx| {
+            taken.await;
+            cx.update(tell_ais);
+        })
+        .detach();
     }
 }
 
@@ -219,7 +219,9 @@ pub fn refresh(cx: &mut App) {
 /// The notes' server into the AIs' settings, or out of them, as the switch says.
 pub fn tell_ais(cx: &mut App) {
     if let Some(r) = cx.try_global::<Running>() {
-        ai::sync(r.config.notes_name(), Some(connect::notes_launcher(&r.config)), || {});
+        let names = [r.config.server_name(), r.config.notes_name()];
+        // The other Claude accounts have what the default one has.
+        ai::sync(r.config.notes_name(), Some(connect::notes_launcher(&r.config)), move || ClaudeAccounts::sync_mcp(&names.each_ref().map(String::as_str)));
     }
 }
 

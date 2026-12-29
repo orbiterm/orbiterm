@@ -1,7 +1,8 @@
 //! The installed Orbiterm (the Swift or the Electron app) on the same computer, while this copy is tried beside it. Both hold
 //! what they decided about a variable ("Only me", a conflict's answer, "Stop syncing here") in a state file of their own, so two
 //! of them on one env file undo each other: a name kept "Only me" in one would be sent by the other. So a folder the installed
-//! app has linked is its folder: this copy never links or syncs it. Its state files are only read, and only for the folders.
+//! app has linked is its folder: this copy never links or syncs it. Its state files are only read: for the folders, and to go on
+//! from them once this app takes its place.
 
 use crate::files;
 use parking_lot::Mutex;
@@ -80,6 +81,38 @@ impl Installed {
         }
         out
     }
+}
+
+/// Every account's state on every server, and the key behind its hashes, into this app's own folder. The key comes last: a server
+/// that has one here is done.
+pub(crate) fn take_over() -> std::io::Result<()> {
+    let (Some(from), Some(old)) = (Installed::folder(), orbiterm_base::paths::legacy_data()) else { return Ok(()) };
+    let own = orbiterm_base::paths::data();
+    let unread = || std::io::Error::other("a folder can't be read");
+    for host in list(&from).ok_or_else(unread)? {
+        let name = host.file_name().unwrap_or_default();
+        let salt = format!("env-sync-salt-{}", name.to_string_lossy());
+        if own.join("Keys").join(&salt).exists() {
+            continue;
+        }
+        let to = own.join("EnvSync").join(name);
+        orbiterm_base::paths::make_private(&to);
+        for file in list(&host).ok_or_else(unread)? {
+            let name = file.file_name().unwrap_or_default();
+            if file.extension().is_some_and(|e| e == "json") && !name.to_string_lossy().starts_with('.') {
+                orbiterm_base::paths::write_private(&to.join(name), &std::fs::read(&file)?)?;
+            }
+        }
+        match std::fs::read(old.join("Keys").join(&salt)) {
+            Ok(key) => {
+                orbiterm_base::paths::make_private(&own.join("Keys"));
+                orbiterm_base::paths::write_private(&own.join("Keys").join(&salt), &key)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// What is in a folder; empty when there is no such folder (or it is a file), None when it can't be read.

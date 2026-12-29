@@ -29,6 +29,11 @@ pub fn ic(svg: &'static str, x: f32, color: Hsla) -> Svg {
     icon(svg, x * 16.0 / orbiterm_ui::TEXT, color)
 }
 
+/// `x` rem less `n` css pixels: a border of ours that main's SwiftUI shape doesn't have in its layout.
+pub fn less_px(x: f32, n: f32) -> Rems {
+    em((x * 16.0 - n / orbiterm_ui::scope::zoom()) / orbiterm_ui::TEXT)
+}
+
 pub fn sans() -> SharedString {
     shape::family_of("system")
 }
@@ -196,7 +201,7 @@ impl RenderOnce for Btn {
             .justify_center()
             .gap(r(0.4375))
             .h(r(h))
-            .map(|d| if self.round { d.w(r(h)) } else { d.px(r(if ghost { 0.5 } else { pad })) })
+            .map(|d| if self.round { d.w(r(h)) } else { d.px(less_px(if ghost { 0.5 } else { pad }, 1.0)) })
             .rounded_full()
             .border_1()
             .font_family(sans())
@@ -326,7 +331,8 @@ pub fn face_waiting(p: &EnvPerson, size: f32, cx: &mut App) -> Div {
 /// Faces side by side, overlapping, each cut out of `ground`, with "+n" for the rest.
 pub fn faces(people: &[EnvPerson], size: f32, max: usize, ground: Hsla, cx: &mut App) -> Div {
     let rest = people.len().saturating_sub(max);
-    let cut = |i: usize| div().flex_none().when(i > 0, |d| d.ml(r(-0.375))).p(px(2.0)).rounded_full().bg(ground);
+    let last = people.len().min(max) + usize::from(rest > 0);
+    let cut = |i: usize| div().flex_none().when(i > 0, |d| d.ml(r(-0.375))).when(i + 1 < last, |d| d.mr(px(-4.0))).p(px(2.0)).rounded_full().bg(ground);
     div()
         .flex()
         .flex_none()
@@ -402,6 +408,14 @@ pub enum Tile {
     Waiting,
 }
 
+/// What SwiftUI's `.saturation(0.35)` and `.colorMultiply(white 0.8)` make of a colour.
+fn muted(color: Hsla) -> Hsla {
+    let o = color.to_rgb();
+    let luma = 0.213 * o.r + 0.715 * o.g + 0.072 * o.b;
+    let mix = |v: f32| (luma + (v - luma) * 0.35) * 0.8;
+    Hsla::from(Rgba { r: mix(o.r), g: mix(o.g), b: mix(o.b), a: o.a })
+}
+
 /// A project's tile: a squircle with its letter.
 pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
     let (a, b) = match variant {
@@ -421,8 +435,8 @@ pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
         .font_weight(FontWeight::EXTRA_BOLD)
         .map(|d| match mode {
             Tile::Waiting => d.border(px(1.5)).border_dashed().border_color(ca("accent-soft", 0.7)).text_color(c("accent-soft")),
-            Tile::Off => d.bg(blend(a, b)).text_color(c("ink")).opacity(0.5),
-            Tile::Normal => d.bg(blend(a, b)).text_color(c("ink")).shadow(vec![glow(0.26, 10.0, 6.0)]),
+            Tile::Off => d.bg(blend(muted(a), muted(b))).text_color(c("ink")),
+            Tile::Normal => d.bg(blend(a, b)).text_color(c("ink")).shadow(vec![glow(0.26, 20.0, 6.0)]),
         })
         .child(shape::upper(letter))
 }
@@ -444,6 +458,7 @@ pub fn ago(at: f64) -> String {
     ek::ago_text((chrono::Utc::now().timestamp() - at as i64).max(0))
 }
 
+/// `blur` as css's: twice the radius the Swift app writes.
 fn glow(alpha: f32, blur: f32, y: f32) -> BoxShadow {
     BoxShadow { color: ca("accent", alpha), offset: point(px(0.0), px(y)), blur_radius: px(blur), spread_radius: px(0.0), inset: false }
 }
@@ -478,7 +493,7 @@ impl Orbit<'_> {
         } else {
             tile(self.letter, self.variant, planet, Tile::Normal)
         };
-        let body = if self.lit { body.shadow(vec![glow(0.75, 18.0, 0.0)]) } else { body };
+        let body = if self.lit { body.shadow(vec![glow(0.75, 36.0, 0.0)]) } else { body };
         div()
             .relative()
             .flex_none()
@@ -490,7 +505,7 @@ impl Orbit<'_> {
             .child(art(icons::ORBIT_NEAR, ring))
             .when(self.ember, |d| {
                 let dot = w * 5.2 / 176.0;
-                d.child(div().absolute().left(r(w * 10.0 / 176.0 - dot / 2.0)).top(r((h - dot) / 2.0)).size(r(dot)).rounded_full().bg(c("accent-pale")).shadow(vec![glow(0.9, 6.0, 0.0)]))
+                d.child(div().absolute().left(r(w * 10.0 / 176.0 - dot / 2.0)).top(r((h - dot) / 2.0)).size(r(dot)).rounded_full().bg(c("accent-pale")).shadow(vec![glow(0.9, 12.0, 0.0)]))
             })
             .children(self.seats.iter().enumerate().map(|(i, (p, waiting))| {
                 let a = (-90.0 + 360.0 / n * i as f32).to_radians();
@@ -511,7 +526,7 @@ impl Orbit<'_> {
                         .size(r(s))
                         .rounded_full()
                         .bg(c("accent-pale"))
-                        .shadow(vec![glow(0.9, 8.0, 0.0)])
+                        .shadow(vec![glow(0.9, 16.0, 0.0)])
                         .child(ic(icons::CHECK, s * 0.6, c("ink"))),
                 )
             })
@@ -565,7 +580,7 @@ pub fn chip(text: String, svg: Option<&'static str>, dashed: bool) -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c("txt2"))
         .children(svg.map(|s| ic(s, 0.75, c("txt3"))))
-        .child(text)
+        .child(crate::track::tight(text, -0.01))
 }
 
 /// A file's path: its folder dim, its name strong.
@@ -576,8 +591,8 @@ pub fn path(p: &str, size: f32) -> Div {
         .min_w_0()
         .font_family(mono())
         .text_size(r(size))
-        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt3")).font_weight(FontWeight::MEDIUM).child(p[..cut].to_owned()))
-        .child(div().flex_none().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(p[cut..].to_owned()))
+        .child(crate::track::tight(p[..cut].to_owned(), -0.01).text_color(c("txt3")).font_weight(FontWeight::MEDIUM))
+        .child(crate::track::tight(p[cut..].to_owned(), -0.01).flex_none().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
 }
 
 /// A variable's name inside a sentence.
@@ -591,7 +606,7 @@ pub fn var(name: &str) -> Div {
         .text_size(r(0.75))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(c("accent-pale"))
-        .child(name.to_owned())
+        .child(crate::track::tight(name.to_owned(), -0.01))
 }
 
 /// What stands out in a line of the catalog.
@@ -699,7 +714,7 @@ pub fn section(text: String, count: Option<String>, hot: bool, rule: bool) -> Di
         .items_center()
         .gap(r(0.5))
         .text_size(r(0.6875))
-        .when(hot, |d| d.child(div().flex_none().size(r(0.375)).rounded_full().bg(c("accent")).shadow(vec![glow(0.9, 4.0, 0.0)])))
+        .when(hot, |d| d.child(div().flex_none().size(r(0.375)).rounded_full().bg(c("accent")).shadow(vec![glow(0.9, 8.0, 0.0)])))
         .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(if hot { c("accent-soft") } else { c("txt3") }).child(shape::spaced(&shape::upper(&text), 0.1, r(0.6875))))
         .children(count.map(|n| div().flex_none().text_color(c("dim")).child(n)))
         .child(div().flex_1().when(rule, |d| d.h(px(1.0)).bg(hair())))

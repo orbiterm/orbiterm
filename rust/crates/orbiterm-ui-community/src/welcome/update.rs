@@ -156,7 +156,7 @@ impl Focusable for UpdateDialog {
 }
 
 impl Render for UpdateDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let s = current(&self.over, cx);
         let busy = s.updating.is_some();
         let version = s.update.as_ref().map(|u| u.version.clone()).unwrap_or_else(|| self.version.clone());
@@ -165,7 +165,7 @@ impl Render for UpdateDialog {
         let go = pk_button("up-go", if busy { t("cloud.update.updatingDots") } else { t("cloud.update.now") }, true);
         let later = pk_button("up-later", t("cloud.update.later"), false);
         let progress = s.update_progress.filter(|_| busy);
-        let dialog = pk(36.0)
+        let dialog = pk(36.8)
             .id("update-dialog")
             .track_focus(&self.focus)
             .role(Role::Dialog)
@@ -175,7 +175,7 @@ impl Render for UpdateDialog {
                 pk_body()
                     .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(tp("cloud.update.whatsNew", &[("version", &version)])))
                     .child(
-                        div().id("up-notes").max_h(px(300.0)).overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().children(lines.into_iter().enumerate().map(|(i, l)| {
+                        div().id("up-notes").max_h(px(f32::from(window.viewport_size().height) * 0.42)).overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().children(lines.into_iter().enumerate().map(|(i, l)| {
                             div()
                                 .relative()
                                 .mb(px(7.0))

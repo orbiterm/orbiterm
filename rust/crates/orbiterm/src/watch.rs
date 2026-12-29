@@ -2,7 +2,7 @@
 //! a chat waits for them.
 
 use crate::home::panels::waiting_text;
-use crate::native;
+use crate::{desk::Desk, native, window};
 use crate::hub::{Hub, HubEvent};
 use crate::ui::online::Online;
 use crate::ui::sound;
@@ -61,6 +61,21 @@ pub fn init(cx: &mut App) {
     cx.set_global(Global_(watch));
 }
 
+/// How many chats need the user, on the Dock's icon. Windows has it on the dashboard's taskbar button, and on the terminals' own while
+/// the dashboard is closed.
+pub fn number(cx: &mut App) {
+    let n = Hub::global(cx).read(cx).chats.briefs.values().filter(|b| b.live && b.status == "waiting").count();
+    let main = cfg!(target_os = "macos") || window::shown(cx);
+    if let Some(w) = window::main_window(cx) {
+        let _ = w.update(cx, |_, w, _| native::badge(Some(w), if main { n } else { 0 }));
+    }
+    if cfg!(windows) {
+        for (w, _) in Desk::global(cx).read(cx).terminal_windows() {
+            let _ = w.update(cx, |_, w, _| native::badge(Some(w), if main { 0 } else { n }));
+        }
+    }
+}
+
 impl Watch {
     pub fn global(cx: &App) -> Entity<Watch> {
         cx.global::<Global_>().0.clone()
@@ -117,15 +132,10 @@ impl Watch {
         });
         let call = first.filter(|_| !self.here).cloned();
         self.called = briefs.iter().map(|b| (b.id.clone(), b.status.clone())).collect();
-        let waiting = briefs.iter().filter(|b| b.status == "waiting").count();
-        let main = crate::window::main_window(cx);
-        // The taskbar's number is on the dashboard's button.
-        if let Some(main) = main {
-            let _ = main.update(cx, |_, window, _| native::badge(Some(window), waiting));
-        }
+        number(cx);
         let Some(b) = call else { return };
         // The flashing button is the chat's own window's, else the dashboard's.
-        let own = b.tab.as_deref().and_then(|name| crate::desk::window_of(name, cx)).or(main);
+        let own = b.tab.as_deref().and_then(|name| crate::desk::window_of(name, cx)).or(window::main_window(cx));
         if let Some(w) = own {
             let _ = w.update(cx, |_, window, _| native::attend(Some(window)));
         }

@@ -764,7 +764,7 @@ impl Cloud {
     /// under the same one.
     fn take_old_token(&self, used: Option<&str>) -> bool {
         match takeover::old_token(&self.0.client.api_name()) {
-            Some(t) if Some(t.as_str()) != used => {
+            Ok(Some(t)) if Some(t.as_str()) != used => {
                 self.0.client.set_token(Some(&t));
                 true
             }
@@ -830,7 +830,10 @@ impl Cloud {
         if c.beside() {
             return self.beat_beside();
         }
-        let Some(token) = c.token() else { return self.identify() };
+        let known = c.has_token() || takeover::run(c);
+        let Some(token) = c.token() else {
+            return if known { self.identify() } else { self.update(|s| s.link = Link::Unreachable) };
+        };
         match c.request_quiet("POST", "v1/heartbeat", Some(&self.beat_body()), Some(&token)).and_then(|r| decode::<BeatReply>(r.json)) {
             Ok(r) => self.take_beat(&token, r),
             Err(e) => self.refused(&token, e),
@@ -859,7 +862,7 @@ impl Cloud {
         if e.status == 401 && e.code == "unauthorized" {
             // Signed out from another computer, or by the old app: its token then, else start over.
             // One that came from the old app's file is still there.
-            let theirs = takeover::old_token(&self.0.client.api_name()).as_deref() == Some(token);
+            let theirs = takeover::old_token(&self.0.client.api_name()).is_ok_and(|t| t.as_deref() == Some(token));
             self.0.client.drop_token(token, !theirs);
             if self.take_old_token(Some(token)) {
                 return self.kick();
@@ -1011,7 +1014,7 @@ impl Cloud {
 
     /// Whether the user shares token counts (`shareTokens`, on by default).
     pub fn share_tokens() -> bool {
-        prefs::bool("shareTokens", true)
+        prefs::bool("shareTokens", true) && takeover::settings_known()
     }
 
     /// Back on after being off, only the days after today go out from now on: today, the days it was off and any day not

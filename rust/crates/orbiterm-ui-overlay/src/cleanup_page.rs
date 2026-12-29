@@ -2,7 +2,7 @@
 //! holds, ticked and ended on one click after a summary that names every item. The engine (`orbiterm_engine::cleanup`) decides
 //! what is listed and ticked and ends things; this page draws its list, keeps the ticks and sends the click.
 
-use crate::cleanup_view::Summary;
+use crate::cleanup_summary::Summary;
 use crate::host::host;
 use crate::icons;
 use gpui::prelude::*;
@@ -629,7 +629,8 @@ impl CleanupPage {
         let (page, text) = (cx.weak_entity(), self.sheet_text(&cs, &ps, &ws));
         let view = cx.new(|cx| Summary::new(page, text, items, cx));
         self.sheet = true;
-        layer::sheet(view, window, cx);
+        // `.wt-alone`: rgba(0,0,0,.32) and a 3 px blur.
+        layer::sheet_veiled(view, (0.32, 3.0), window, cx);
         cx.notify();
     }
 }

@@ -649,29 +649,8 @@ impl State {
                 return;
             }
             self.agy.log_looked.insert(o.id.clone(), now);
-            let dir = format!("{root}/log");
-            let tag = format!("with pid {}", o.pid);
-            let mut names: Vec<String> = std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("cli-") && n.ends_with(".log")).collect()).unwrap_or_default();
-            names.sort();
-            names.reverse();
-            let mut head = vec![0u8; 4096];
-            let found = names.into_iter().find(|name| {
-                // Windows: one named for a time before the CLI started (cli-20261111_015629.log) is an earlier run's.
-                if cfg!(windows) && log_born(name).is_some_and(|b| b < o.t.first_ts - 120_000.0) {
-                    return false;
-                }
-                let Ok(mut fh) = std::fs::File::open(format!("{dir}/{name}")) else { return false };
-                let n = fh.read(&mut head).unwrap_or(0);
-                // The line that starts its language server names it: the first one, unless something came before it
-                // (`--model` with a model its config doesn't list writes two lines first).
-                String::from_utf8_lossy(&head[..n])
-                    .split('\n')
-                    .take(12)
-                    .map(|l| l.trim_end_matches('\r'))
-                    .any(|l| l.contains("Starting language server process") && (l.ends_with(&tag) || l.contains(&format!("{tag} "))))
-            });
-            let Some(name) = found else { return };
-            self.agy.confirms.insert(o.id.clone(), AgyConfirm { log: format!("{dir}/{name}"), offset: 0, pending: None });
+            let Some(log) = log_of(root, o.pid, o.t.first_ts) else { return };
+            self.agy.confirms.insert(o.id.clone(), AgyConfirm { log, offset: 0, pending: None });
             self.agy.turns.insert(o.id.clone(), AgyTurn::default());
         }
         let Some(mut c) = self.agy.confirms.remove(&o.id) else { return };
@@ -683,8 +662,7 @@ impl State {
             let line = String::from_utf8_lossy(raw);
             let line = line.trim_end_matches('\r');
             let at = glog_time(line).unwrap_or_else(now_ms);
-            if let Some(r) = line.find("Sending user message to conversation ") {
-                let conv: String = line[r + "Sending user message to conversation ".len()..].chars().take_while(|ch| !ch.is_whitespace() && *ch != '(').collect();
+            if let Some(conv) = sent_to(line) {
                 turn = AgyTurn { working: Some(true), since: at, conversation: Some(conv), wake: false };
             } else if line.contains("[Sonar] Resolved active tags") && turn.working != Some(true) {
                 turn = AgyTurn { working: Some(true), since: at, conversation: turn.conversation.clone(), wake: true };
@@ -981,6 +959,38 @@ impl State {
         o.agents = views;
         o.agent_waiting = waiting;
     }
+}
+
+/// The log of the CLI `pid`, started at `since` (ms): the newest one whose first lines name that pid.
+pub(crate) fn log_of(root: &str, pid: i32, since: f64) -> Option<String> {
+    let dir = format!("{root}/log");
+    let tag = format!("with pid {pid}");
+    let mut names: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("cli-") && n.ends_with(".log")).collect();
+    names.sort();
+    names.reverse();
+    let mut head = vec![0u8; 4096];
+    let name = names.into_iter().find(|name| {
+        // Windows: one named for a time before the CLI started (cli-20261111_015629.log) is an earlier run's.
+        if cfg!(windows) && log_born(name).is_some_and(|b| b < since - 120_000.0) {
+            return false;
+        }
+        let Ok(mut fh) = std::fs::File::open(format!("{dir}/{name}")) else { return false };
+        let n = fh.read(&mut head).unwrap_or(0);
+        // The line that starts its language server names it: the first one, unless something came before it (`--model` with a
+        // model its config doesn't list writes two lines first).
+        String::from_utf8_lossy(&head[..n])
+            .split('\n')
+            .take(12)
+            .map(|l| l.trim_end_matches('\r'))
+            .any(|l| l.contains("Starting language server process") && (l.ends_with(&tag) || l.contains(&format!("{tag} "))))
+    })?;
+    Some(format!("{dir}/{name}"))
+}
+
+/// The conversation a line of a CLI's log says a prompt went to.
+pub(crate) fn sent_to(line: &str) -> Option<String> {
+    const SENT: &str = "Sending user message to conversation ";
+    Some(line[line.find(SENT)? + SENT.len()..].chars().take_while(|ch| !ch.is_whitespace() && *ch != '(').collect())
 }
 
 /// When a CLI log was started, from its name (cli-20261111_015629.log), in ms: Windows tells earlier runs' logs by it.

@@ -88,6 +88,11 @@ pub struct Savers {
     lock: parking_lot::Mutex<()>,
 }
 
+/// The installed app's data folder, once this app has its place: what that one set up is this app's to keep current and turn off.
+fn replaced() -> Option<PathBuf> {
+    option_env!("ORBITERM_RELEASE").and_then(|_| support::installed_data())
+}
+
 // MARK: Settings files
 
 fn is_obj(v: &Value) -> bool {
@@ -503,6 +508,7 @@ impl Savers {
             }
             Kind::Caveman => claude.iter().find_map(|h| self.other_caveman(command_of(h))),
         }
+        .filter(|d| replaced().as_ref() != Some(d))
     }
 
     /// The data folder of the Orbiterm whose rtk ~/.local/bin links to, there or not.
@@ -1003,7 +1009,8 @@ impl Savers {
         if !exists(&local) {
             return false;
         }
-        if let Some(mark) = read_text(&self.local_mark()).map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()) {
+        let old = || read_text(&replaced()?.join("bin").join("local-rtk.sha256"));
+        if let Some(mark) = read_text(&self.local_mark()).or_else(old).map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()) {
             return file_hash(&local).map(|h| hex(&h)) == Some(mark);
         }
         exists(&self.our_rtk()) && same_file(&local, &self.our_rtk())
@@ -1042,8 +1049,8 @@ impl Savers {
         #[cfg(unix)]
         {
             let link = self.local_rtk();
-            // One left by an Orbiterm that is gone leads nowhere.
-            if !exists(&link) && self.linked_copy().is_some() {
+            // One left by an Orbiterm that is gone, or to the one this app takes the place of.
+            if self.linked_copy().is_some_and(|d| !exists(&link) || replaced() == Some(d)) {
                 let _ = std::fs::remove_file(&link);
             }
             if std::fs::symlink_metadata(&link).is_err() {

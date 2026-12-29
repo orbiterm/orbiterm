@@ -300,13 +300,6 @@ pub struct StateView {
     pub limits_by_ai: Vec<Value>,
 }
 
-/// The first message: the state and the last events of the log.
-#[derive(Clone, Debug, Serialize)]
-pub struct InitView<'a> {
-    pub state: &'a StateView,
-    pub log: &'a [Event],
-}
-
 /// What the native UI (chat windows, dock badge, sidebar) needs about a session.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionBrief {

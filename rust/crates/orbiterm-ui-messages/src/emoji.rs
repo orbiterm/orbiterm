@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::t;
-use orbiterm_ui::{self as ui, c, ca, icons};
+use orbiterm_ui::{self as ui, c, ca};
 use serde_json::Value;
 use std::sync::LazyLock;
 
@@ -213,7 +213,8 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.search.read(cx).focus_handle(cx).is_focused(window);
         let tabs = self.tabs.iter().enumerate().map(|(i, (ch, name, at))| {
             let at = *at;
             div()
@@ -262,8 +263,40 @@ impl Render for Picker {
                     .px(u(8.0))
                     .pt(u(7.0))
                     .pb(u(4.0))
-                    .child(div().flex_1().min_w_0().child(ui::field(Input::new(&self.search)).h(u(26.0))))
-                    .child(ui::icon_button("emoji-close", icons::CLOSE, t("messages.emoji.closeTitle")).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .h(u(26.0))
+                            .px(u(8.0))
+                            .rounded(u(3.0))
+                            .border_1()
+                            .border_color(if focused { c("accent") } else { ca("accent", 0.35) })
+                            .bg(ca("deep", 0.6))
+                            .text_color(c("hi"))
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.search))),
+                    )
+                    .child(
+                        div()
+                            .id("emoji-close")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(u(20.0))
+                            .rounded(u(4.0))
+                            .text_size(u(14.0))
+                            .line_height(u(14.0))
+                            .text_color(c("dim"))
+                            .map(|d| d.cursor(ui::shape::pointer()))
+                            .hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.2)))
+                            .aria_label(t("messages.emoji.closeTitle"))
+                            .tooltip(ui::tip(t("messages.emoji.closeTitle")))
+                            .child("\u{d7}")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                    ),
             )
             .child(div().flex().flex_none().gap(u(2.0)).px(u(6.0)).pb(u(4.0)).border_b_1().border_color(ca("accent", 0.16)).children(tabs))
             .child(

@@ -917,13 +917,13 @@ impl Inventory {
             .border_color(if shown { q.opacity(0.9) } else { rgb(0x2c3036).into() })
             .bg(linear_gradient(180.0, linear_color_stop(rgb(0x2a2e35), 0.0), linear_color_stop(rgb(0x1b1e23), 1.0)))
             .hover(move |s| s.border_color(q.opacity(0.85)).bg(linear_gradient(180.0, linear_color_stop(rgb(0x343943), 0.0), linear_color_stop(rgb(0x1f2228), 1.0))))
-            .child(div().absolute().inset_0().bg(linear_gradient(180.0, linear_color_stop(q.opacity(0.16), 0.0), linear_color_stop(q.opacity(0.0), 0.7))))
+            .child(common::glow_at(q, 0.22, (0.5, 0.36), 0.81, 0.81, 0.62))
             .when(shown, |d| d.child(div().absolute().inset_0().border_1().border_color(q.opacity(0.5))))
             .child(div().h(p(70.0)).flex().items_center().justify_center().child(art::view(&b.id, b.tier, 68.0 / 12.5, cx)))
             .child(div().w_full().text_color(rgb(BODY)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(13.0)).text_center().line_height(relative(1.23)).child(b.name.clone()))
             .child(div().w_full().text_color(art::bright(q)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).text_center().line_height(relative(1.33)).child(line))
             .when(shown, |d| d.child(div().absolute().top(p(5.0)).right(p(7.0)).text_color(rgb(0xffd23f)).child("★")))
-            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(9.0)).font_weight(FontWeight::EXTRA_BOLD).child(t("badges.rareTag"))))
+            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(9.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12, p(9.0)))))
             .child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q))
             .tooltip(hover(move |cx| {
                 let shown = is_self && store(cx).read(cx).shown().as_deref() == Some(&b3.id);
@@ -1009,7 +1009,7 @@ impl Render for Inventory {
             .items_center()
             .gap(p(12.0))
             .mb(p(14.0))
-            .child(div().flex_none().text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).child(tp("badges.title", &[("n", &n.to_string())])))
+            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16, p(11.0)).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)))
             .child(div().flex_1().min_w_0().text_color(c("txt3")).font_family(common::sans()).text_size(p(13.0)).children(hint))
             .children(head);
         let guest = (is_self && !signed_in).then(|| self.guest(cx));

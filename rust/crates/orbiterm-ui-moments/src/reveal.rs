@@ -162,7 +162,7 @@ impl Sparks {
 }
 
 /// CSS's `cubic-bezier(x1, y1, x2, y2)` at time `t` (0..1).
-fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
+pub(crate) fn bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     let at = |a: f32, b: f32, s: f32| 3.0 * a * s * (1.0 - s).powi(2) + 3.0 * b * s * s * (1.0 - s) + s.powi(3);
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
@@ -212,7 +212,7 @@ fn rays(window: &mut Window, mid: Point<Pixels>, radius: f32, wide: f32, every: 
 
 /// The screen's edges lit, as far in as CSS's inset shadow of this blur.
 fn edges(window: &mut Window, b: Bounds<Pixels>, blur: Pixels, color: Hsla) {
-    window.paint_inset_shadows(b, Corners::default(), &[BoxShadow { inset: true, ..glow(color, blur / 2.0) }]);
+    window.paint_inset_shadows(b, Corners::default(), &[BoxShadow { inset: true, ..glow(color, blur) }]);
 }
 
 pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, grand: bool, sparks: Rc<RefCell<Sparks>>, calm: bool, screen: Size<Pixels>) -> AnyElement {
@@ -248,10 +248,11 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
         div().opacity(k).mt(px(h * (top + 0.016 * (1.0 - k)))).whitespace_nowrap()
     };
     let (s1, s2, s3, s4) = (px((w * 0.016).min(h * 0.024)), px((w * 0.064).min(h * 0.095)), px((w * 0.022).min(h * 0.033)), px((w * 0.011).min(h * 0.018)));
-    let bright = Hsla { l: (main.l * 1.3).min(0.9), ..main };
+    // filter: brightness(1.35), channel by channel.
+    let bright: Hsla = { let c = Rgba::from(main); Rgba { r: (c.r * 1.35).min(1.0), g: (c.g * 1.35).min(1.0), b: (c.b * 1.35).min(1.0), a: c.a }.into() };
     let light_behind = canvas(|_, _, _| {}, move |b, _, window, _| {
         let bar = Bounds::new(point(b.left(), b.top() + b.size.height * 0.25), size(b.size.width, b.size.height * 0.5));
-        window.paint_drop_shadows(bar, Corners::all(bar.size.height / 2.0), &[glow(main.opacity(0.3), s2 * 0.35)]);
+        window.paint_drop_shadows(bar, Corners::all(bar.size.height / 2.0), &[glow(main.opacity(0.3), s2 * 0.7)]);
     });
     let mut words = div()
         .flex()
@@ -277,6 +278,7 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
     // Where the badge stands, for the sparks that are drawn over everything after it.
     let middle = Rc::new(Cell::new(point(px(w / 2.0), px(h * 0.4))));
     let stands = middle.clone();
+    let medal = badge.id.starts_with("service-") || badge.id.starts_with("season-");
     let behind = canvas(|_, _, _| {}, move |b, _, window, _| {
         let (mid, art) = (b.center(), b.size.width.as_f32());
         stands.set(mid);
@@ -287,11 +289,14 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
             rays(window, mid, art * 1.838, wide, every, turn / round, soft.opacity(k * come));
             rays(window, mid, art * 1.556, 1.5, 11.0, 7.0 - turn / 40.0, main.opacity(0.22 * come));
             let pulse = if calm { 0.0 } else { 0.5 - 0.5 * ((after - 300.0).max(0.0) / 2600.0 * TAU).cos() };
-            // The slam's own glow (drop-shadow 0 0 4vh) fading over its first steps.
+            // The slam's own glow (drop-shadow 0 0 4vh, whose blur is twice as wide as a box-shadow's) fading over its first steps.
             if !calm && after < 270.0 {
                 let r = px(art / 2.0 * slam(after).0);
-                window.paint_drop_shadows(Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(soft.opacity(1.0 - after / 270.0), px(h * 0.04))]);
+                window.paint_drop_shadows(Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(soft.opacity(1.0 - after / 270.0), px(h * 0.08))]);
             }
+            // The picture's own halo, `.badge-art`'s drop-shadow 0 0 2.2vh in its colour (a medal's disc sits lower).
+            let (centre, r) = if medal { (point(mid.x, mid.y + px(art * 0.12)), px(art * 0.34)) } else { (mid, px(art * 0.48)) };
+            window.paint_drop_shadows(Bounds::new(point(centre.x - r, centre.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(main.opacity(0.75), px(h * 0.044))]);
             light(window, mid, px(art * 0.85 * (0.95 + 0.11 * pulse)), main.opacity(0.42 + 0.1 * pulse));
             light(window, mid, px(art * 0.5), soft.opacity(0.35));
             for (delay, long, line) in [(0.0, 750.0, 0.005), (120.0, 1000.0, 0.0025)] {
@@ -301,15 +306,10 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
                     let r = px(art / 2.0 * (0.6 + 2.8 * e));
                     let ring = Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0));
                     let (grow, fade) = (0.6 + 2.8 * e, 1.0 - e);
-                    // box-shadow: 0 0 3vh outside it (drawn as rings of less and less light) and inset 0 0 3vh inside it.
-                    const SOFT: usize = 8;
-                    for i in (1..=SOFT).rev() {
-                        let (out, k) = (px(h * 0.03 * grow * i as f32 / SOFT as f32), 1.0 - i as f32 / (SOFT as f32 + 1.0));
-                        let (far, width) = (r + out, px(h * 0.03 * grow / SOFT as f32) + px(1.0));
-                        let outer = Bounds::new(point(mid.x - far, mid.y - far), size(far * 2.0, far * 2.0));
-                        window.paint_quad(quad(outer, far, transparent_black(), width, main.opacity(0.8 * fade * k * k * 0.5), BorderStyle::default()));
-                    }
-                    window.paint_inset_shadows(ring, Corners::all(r), &[BoxShadow { inset: true, ..glow(main.opacity(0.6 * fade), px(h * 0.03 * grow) / 2.0) }]);
+                    // box-shadow: 0 0 3vh, inset 0 0 3vh.
+                    let blur = px(h * 0.03 * grow);
+                    window.paint_box_shadows(ring, Corners::all(r), &[glow(main.opacity(0.8 * fade), blur)]);
+                    window.paint_inset_shadows(ring, Corners::all(r), &[BoxShadow { inset: true, ..glow(main.opacity(0.6 * fade), blur) }]);
                     window.paint_quad(quad(ring, r, transparent_black(), px(h * line * grow), soft.opacity(0.9 * fade), BorderStyle::default()));
                 }
             }
@@ -375,7 +375,7 @@ pub fn view(tk: &Takeover, badge: &Badge, quiet: bool, left: usize, cont: bool, 
         for (x, y, sx, sy) in [(f.left(), f.top(), 1.0, 1.0), (f.right(), f.top(), -1.0, 1.0), (f.left(), f.bottom(), 1.0, -1.0), (f.right(), f.bottom(), -1.0, -1.0)] {
             let bar = |w: Pixels, h: Pixels| Bounds::from_corners(point(x.min(x + w * sx), y.min(y + h * sy)), point(x.max(x + w * sx), y.max(y + h * sy)));
             for part in [bar(long, thick), bar(thick, long)] {
-                window.paint_drop_shadows(part, Corners::default(), &[glow(main.opacity(0.7 * shown), v(0.8))]);
+                window.paint_drop_shadows(part, Corners::default(), &[glow(main.opacity(0.95 * shown), v(2.0))]);
                 window.paint_quad(fill(part, soft.opacity(shown)));
             }
         }

@@ -1376,6 +1376,8 @@ impl WindowsWindowInner {
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
             return Some(0);
         };
+        // ORBITERM: this is called at every refresh of the screen, also when nothing is drawn.
+        self.state.renderer.borrow_mut().free_idle_backdrop();
         let mut request_frame = self.state.callbacks.request_frame.take()?;
 
         self.state.direct_manipulation.update();

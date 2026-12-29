@@ -5,6 +5,7 @@ use crate::common::{self, int, round_button, s, sans, u};
 use crate::mine::{self, Mine, mine};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::{self, pointer};
@@ -164,9 +165,12 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
         .pl(u(14.0))
         .pr(u(if public { 6.0 } else { 14.0 }))
         .rounded_full()
-        .border_1()
-        .border_color(if public { ca("accent", 0.16) } else { ca("amber", 0.45) })
         .bg(ca("glass-top", 0.55))
+        .shadow(vec![
+            BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), orbiterm_ui::scope::cpx(6.0)), blur_radius: orbiterm_ui::scope::cpx(20.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: if public { ca("accent", 0.16) } else { ca("amber", 0.45) }, offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: true },
+            BoxShadow { color: hsla(0.07, 1.0, 0.92, 0.13), offset: point(px(0.0), px(1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true },
+        ])
         .font_weight(FontWeight::MEDIUM)
         .text_size(u(13.0))
         .line_height(u(18.0))
@@ -221,7 +225,7 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
             )
         });
     let flip = if public { round_button("vis-hide", Some(EYE_OFF), t("settings.wp.bar.hideMine"), false) } else { round_button("vis-show", Some(EYE), t("settings.wp.bar.showMine"), true) };
-    Some(div().flex().items_center().min_w_0().gap(u(8.0)).font_family(sans()).child(state).child(flip.on_click(move |_, _, cx| me.update(cx, |m, cx| m.set_public(!public, false, cx)))).into_any_element())
+    Some(div().flex().items_center().min_w_0().gap(u(8.0)).font_family(sans()).child(state.backdrop(20.0, 1.6, px(999.0))).child(flip.on_click(move |_, _, cx| me.update(cx, |m, cx| m.set_public(!public, false, cx)))).into_any_element())
 }
 
 /// The one-time note that your profile is on the web, until it is answered. `narrow`: its buttons go under the text.

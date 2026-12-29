@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
+use orbiterm_ui::backdrop::{BackdropExt, MENU};
 use orbiterm_ui::{c, ca, fmt, hair, icon, mono, shape};
 use serde_json::Value;
 use std::time::Duration;
@@ -21,7 +22,7 @@ pub fn hue_color(hue: &str) -> Hsla {
 }
 
 /// An account's mark: its letter on its colour.
-pub fn badge(a: &Value, size: f32) -> Div {
+pub fn badge(a: &Value, size: f32, font: f32) -> Div {
     div()
         .flex()
         .flex_none()
@@ -33,7 +34,8 @@ pub fn badge(a: &Value, size: f32) -> Div {
         .text_color(c("ink"))
         .font_family(sans())
         .font_weight(FontWeight::EXTRA_BOLD)
-        .text_size(u((size * 0.5).round()))
+        .text_size(u(font))
+        .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }])
         .child(a["initial"].as_str().unwrap_or("?").to_owned())
 }
 
@@ -159,8 +161,8 @@ fn account(a: &Value, usual: bool) -> Div {
                 .flex()
                 .items_center()
                 .gap(u(8.0))
-                .child(badge(a, 22.0))
-                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(text("label").unwrap_or_else(|| "Claude".into())))
+                .child(badge(a, 22.0, 12.0))
+                .child(div().text_color(c("hi")).font_weight(FontWeight(650.0)).child(text("label").unwrap_or_else(|| "Claude".into())))
                 .when(usual, |d| d.child(kit::tag(t("accounts.default")))),
         )
         .children((!sub.is_empty()).then(|| small(sub)))
@@ -247,7 +249,10 @@ impl Render for AccountsPopover {
             .border_1()
             .border_color(ca("accent", 0.45))
             .bg(c("surface").opacity(0.96))
-            .shadow_lg()
+            .shadow(vec![
+                BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(14.0)), blur_radius: px(36.0), spread_radius: px(0.0), inset: false },
+                BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(18.0), spread_radius: px(0.0), inset: false },
+            ])
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))
@@ -272,5 +277,6 @@ impl Render for AccountsPopover {
             )
             .children(blocks)
             .child(div().mt(u(2.0)).pt(u(4.0)).border_t_1().border_color(hair()).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false)))
+            .backdrop(MENU.0, MENU.1, u(12.0))
     }
 }

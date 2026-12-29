@@ -486,10 +486,15 @@ impl NoteEditor {
             return;
         }
         let mut y = 0.0;
+        let mut below = 0.0_f32;
         self.tops.clear();
-        for (h, _) in &self.heights {
+        for (i, (h, _)) in self.heights.iter().enumerate() {
+            // Neighbouring blocks' margins fold into the larger one, as boxes in a page do.
+            let g = geom(&self.blocks[i], self.unit, i == 0);
+            y -= below.min(g.top);
             self.tops.push(y);
             y += h;
+            below = g.bottom;
         }
         self.tops.push(y);
         self.tops_dirty = false;
@@ -676,6 +681,7 @@ impl Render for NoteEditor {
         let slash = self.render_slash(window, cx);
         let link = self.render_link(window, cx);
         let capsule = self.render_capsule(window, cx);
+        let secret_tip = self.secret_tip(window);
         let menu = self.menu.as_ref().map(|m| m.0.clone());
         let hint = self.is_blank().then(|| orbiterm_base::t("notes.ph.blank"));
         div()
@@ -704,6 +710,7 @@ impl Render for NoteEditor {
                 div().id("note-grip").absolute().left(at.x).top(at.y).size(r.size.width).h(r.size.height).tooltip(orbiterm_ui::tip(tip))
             }))
             .children(self.box_tip())
+            .children(secret_tip)
             .children(find)
             .children(slash)
             .children(link)

@@ -447,3 +447,35 @@ pub fn measure(width: &Rc<Cell<f32>>) -> impl IntoElement {
     .absolute()
     .inset_0()
 }
+
+/// `radial-gradient(rx% ry% at 0% 0%, colour, transparent stop)`: a small picture stretched over the box (the radii are
+/// shares of the box, so the stretch is exact). `alpha` is the colour's own opacity.
+pub fn corner_glow(color: Hsla, alpha: f32, rx: f32, ry: f32, stop: f32) -> AnyElement {
+    glow_at(color, alpha, (0.0, 0.0), rx, ry, stop)
+}
+
+/// The same with the centre at `at` (shares of the box).
+pub fn glow_at(color: Hsla, alpha: f32, at: (f32, f32), rx: f32, ry: f32, stop: f32) -> AnyElement {
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<HashMap<[u32; 7], Arc<RenderImage>>>> = std::sync::LazyLock::new(Default::default);
+    let rgb = Rgba::from(color);
+    let key = [rgb.r.to_bits(), rgb.g.to_bits(), rgb.b.to_bits(), alpha.to_bits(), (rx * 1000.0 + ry * 7.0 + stop * 3.0).to_bits(), at.0.to_bits(), at.1.to_bits()];
+    let image = CACHE
+        .lock()
+        .entry(key)
+        .or_insert_with(|| {
+            const N: usize = 64;
+            let mut px = Vec::with_capacity(N * N * 4);
+            for y in 0..N {
+                for x in 0..N {
+                    let (u, v) = (((x as f32 + 0.5) / N as f32 - at.0) / rx, ((y as f32 + 0.5) / N as f32 - at.1) / ry);
+                    let a = alpha * (1.0 - (u * u + v * v).sqrt() / stop).clamp(0.0, 1.0);
+                    // BGRA, premultiplied.
+                    px.extend([(rgb.b * a * 255.0).round() as u8, (rgb.g * a * 255.0).round() as u8, (rgb.r * a * 255.0).round() as u8, (a * 255.0).round() as u8]);
+                }
+            }
+            let img = image::RgbaImage::from_raw(N as u32, N as u32, px).expect("size");
+            Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(img), 1)))
+        })
+        .clone();
+    img(image).absolute().inset_0().size_full().object_fit(ObjectFit::Fill).into_any_element()
+}

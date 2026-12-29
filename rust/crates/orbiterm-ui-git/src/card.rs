@@ -103,10 +103,10 @@ impl SourceControl {
         let icon = || div().relative().size(u(16.0)).flex().items_center().justify_center();
         let mark = if dirty {
             icon()
-                .child(ci_sized("circle-filled", 12.0, look::icon_color()).group_hover("al", |s| s.opacity(0.0)))
+                .child(ci_sized("circle-filled", 12.0, look::code_fg()).group_hover("al", |s| s.opacity(0.0)))
                 .child(div().absolute().inset_0().opacity(0.0).group_hover("al", |s| s.opacity(1.0)).child(ci("close", look::icon_hi())))
         } else {
-            icon().child(hot(ci("close", look::icon_color())))
+            icon().child(hot(ci("close", look::code_fg())))
         };
         div().flex().flex_none().items_center().justify_center().w(u(28.0)).when(!shown, |d| d.opacity(0.0).group_hover("tab", |s| s.opacity(1.0))).child(
             bare(("close", id), tp("git.closeTab", &[("mod", MOD)])).child(mark).act(cx, move |this, _, window, cx| this.close_tab(tab, window, cx)),

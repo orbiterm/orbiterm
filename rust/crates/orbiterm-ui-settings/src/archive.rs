@@ -3,6 +3,7 @@
 use crate::kit::{self, Look, u};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_model::sidebar::SidebarModel;
 use orbiterm_model::trash::Roots;
@@ -197,7 +198,7 @@ impl Focusable for ArchiveSheet {
 }
 
 impl Render for ArchiveSheet {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let deleted = self.tab == Tab::Deleted;
         let total = self.total.to_string();
         let title = t(if deleted { "cloud.trash.title" } else { "cloud.archive.title" });
@@ -220,12 +221,14 @@ impl Render for ArchiveSheet {
             let list = uniform_list("archive-rows", rows.len(), move |range, _, _| range.filter_map(|i| Some(row(i, rows.get(i)?, deleted))).collect::<Vec<_>>()).track_scroll(&self.scroll).h(px(height));
             div().child(head).child(list)
         };
-        kit::over(true, &self.focus).child(
+        // `#arcmodal`: rgba(0,0,0,.62) and a 10 px blur.
+        kit::over_dimmed(true, &self.focus, 0.62).child(
             kit::sheet(u(560.0))
                 .aria_label(title.clone())
-                .child(kit::sheet_title(title))
+                .child(kit::sheet_title(title, false, cx))
                 .child(div().px(u(16.0)).py(u(14.0)).child(inside))
                 .child(kit::sheet_foot(t("cloud.settings.escClose")).child(kit::foot_button("close", t("common.close"), Look::Plain, true, |_, window, cx| layer::close_sheet(window, cx)))),
         )
+        .backdrop(10.0, 1.0, px(0.0))
     }
 }

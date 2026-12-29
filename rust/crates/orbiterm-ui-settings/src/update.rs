@@ -4,6 +4,7 @@ use crate::kit::{self, Look, u};
 use crate::{general, host};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::State;
 use orbiterm_ui::online::Online;
@@ -132,6 +133,7 @@ impl Render for UpdateSheet {
                 .gap(u(8.0))
                 .mb(u(7.0))
                 .pl(u(2.0))
+                .line_height(relative(1.45))
                 .child(div().flex_none().text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
                 .child(div().flex_1().min_w_0().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
         });
@@ -142,12 +144,13 @@ impl Render for UpdateSheet {
             }
         });
         // While it downloads and installs there is no way out: the app restarts at the end.
-        kit::over(!busy, &self.focus).child(
+        // `#cloudui`: rgba(0,0,0,.4) and a 4 px blur.
+        kit::over_dimmed(!busy, &self.focus, 0.4).child(
             kit::sheet(u(460.0))
                 .aria_label(t("cloud.update.title"))
                 .child(
-                    kit::sheet_title(t("cloud.update.title"))
-                        .child(div().text_color(c("accent-soft")).child(format!("{} \u{2192}", host(cx).app_version())))
+                    kit::sheet_title(t("cloud.update.title"), false, cx)
+                        .child(div().text_color(c("green")).child(format!("{} \u{2192}", host(cx).app_version())))
                         .child(div().text_color(c("green")).child(version.clone())),
                 )
                 .child(
@@ -155,8 +158,9 @@ impl Render for UpdateSheet {
                         .flex()
                         .flex_col()
                         .min_h_0()
-                        .px(u(16.0))
-                        .py(u(14.0))
+                        .pt(u(16.0))
+                        .px(u(18.0))
+                        .pb(u(14.0))
                         .child(kit::caps(&tp("cloud.update.whatsNew", &[("version", &version)])).mb(u(7.0)))
                         .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
                         .children(state.update_progress.filter(|_| busy).map(|p| {
@@ -164,8 +168,13 @@ impl Render for UpdateSheet {
                                 div().h_full().w(relative(p as f32)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))),
                             )
                         }))
-                        .children(general::updating(&state).map(|now| div().mt(u(6.0)).text_color(c("green")).child(now)))
-                        .children(error.map(|e| div().mt(u(6.0)).text_color(c("red")).child(e))),
+                        // `.hk-status`: a line of its own (1.4em) even when empty.
+                        .child(
+                            div()
+                                .min_h(u(17.0))
+                                .children(general::updating(&state).map(|now| div().text_color(c("green")).child(format!("\u{2713} {now}"))))
+                                .children(error.map(|e| div().text_color(c("red")).child(e))),
+                        ),
                 )
                 .child(
                     kit::sheet_foot(t("cloud.update.restartNote"))
@@ -173,5 +182,6 @@ impl Render for UpdateSheet {
                         .child(now),
                 ),
         )
+        .backdrop(4.0, 1.0, px(0.0))
     }
 }

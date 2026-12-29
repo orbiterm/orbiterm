@@ -528,12 +528,15 @@ impl SourceControl {
             CommitStart::NeedMessage(m) | CommitStart::NothingStaged(m) => layer::toast(m, cx),
             CommitStart::Go { all } => self.do_commit(repo, message, all, how, window, cx),
             CommitStart::Ask { text, buttons } => {
-                // Cancel, Yes, Always, Never.
+                // The system's alert puts the first button at the right: Cancel, Never, Always, Yes; Return takes Yes.
+                let n = buttons.len();
                 let mut all = vec![(t("common.cancel"), Kind::Plain)];
-                all.extend(buttons.into_iter().enumerate().map(|(i, b)| (b, if i == 0 { Kind::Main } else { Kind::Plain })));
+                all.extend(buttons.into_iter().enumerate().rev().map(|(i, b)| (b, if i == 0 { Kind::Main } else { Kind::Plain })));
                 let this = cx.weak_entity();
-                ask::ask(text, "", all, window, cx, move |answer, window, cx| {
-                    let Some(i) = answer.filter(|a| *a > 0).map(|a| a as i32 - 1) else { return };
+                let picked = all.len() - 1;
+                let (title, detail) = split_message(&text);
+                ask::ask_picking(title, detail, all, picked, window, cx, move |answer, window, cx| {
+                    let Some(i) = answer.filter(|a| *a > 0).map(|a| (n - a) as i32) else { return };
                     if let Some(all) = actions::commit_answer(i) {
                         let _ = this.update(cx, |this, cx| this.do_commit(repo, message, all, how, window, cx));
                     }
@@ -599,11 +602,16 @@ impl SourceControl {
 
     pub(crate) fn discard(&mut self, root: &str, list: Vec<repos::Change>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = actions::discard_prompt(&list) else { return };
+        // As the system's alert: the first button is at the right and takes Return.
+        let n = prompt.buttons.len();
         let mut buttons = vec![(t("common.cancel"), Kind::Plain)];
-        buttons.extend(prompt.buttons.iter().map(|b| (b.clone(), Kind::Danger)));
+        buttons.extend(prompt.buttons.iter().rev().map(|b| (b.clone(), Kind::Danger)));
         let (root, this, choices) = (root.to_string(), cx.weak_entity(), prompt.choices);
-        ask::ask(prompt.text, prompt.detail, buttons, window, cx, move |answer, window, cx| {
-            let Some(paths) = answer.filter(|a| *a > 0).and_then(|a| choices.get(a - 1).cloned()) else { return };
+        let picked = buttons.len() - 1;
+        let (message, rest) = split_message(&prompt.text);
+        let detail = [rest, prompt.detail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
+        ask::ask_picking(message, detail, buttons, picked, window, cx, move |answer, window, cx| {
+            let Some(paths) = answer.filter(|a| *a > 0).and_then(|a| choices.get(n - a).cloned()) else { return };
             let _ = this.update(cx, |this, cx| this.run(false, window, cx, Box::new(move |src| actions::discard(src, &root, &paths))));
         });
     }
@@ -954,6 +962,14 @@ impl SourceControl {
     }
 }
 
+/// A question's first paragraph is the alert's message (bold), the rest its smaller text.
+fn split_message(text: &str) -> (String, String) {
+    match text.split_once("\n\n") {
+        Some((message, rest)) => (message.to_owned(), rest.to_owned()),
+        None => (text.to_owned(), String::new()),
+    }
+}
+
 fn group_key(root: &str, kind: GroupKind) -> String {
     format!("g:{root}|{}", if kind == GroupKind::Index { "index" } else { "work" })
 }
@@ -1017,6 +1033,7 @@ impl Render for SourceControl {
             .flex_col()
             .gap(px(8.0))
             .text_color(c("txt"))
+            .font_family(orbiterm_ui::shape::family_of("system"))
             .text_size(u(13.0))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if this.drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {

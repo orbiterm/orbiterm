@@ -564,9 +564,9 @@ fn paint_line(
     ),
 ) -> Result<()> {
     window.paint_layer(|window| {
-        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
-        let baseline_offset = point(px(0.), padding_top + layout.ascent);
-        let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
+        // ORBITERM: on a whole device pixel.
+        let baseline_offset = point(px(0.), layout.baseline(line_height, window.scale_factor()));
+        let underline_y_offset = underline_y_offset(baseline_offset.y, layout.descent);
         let mut decoration_runs = decoration_runs.iter();
         let mut wraps = wrap_boundaries.iter().peekable();
         let mut run_end = 0;
@@ -1126,7 +1126,7 @@ mod tests {
                     )
                     .unwrap();
                     let start = px(origin_x + offset);
-                    let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+                    let y = origin.y + underline_y_offset(line.baseline(line_height, window.scale_factor()), line.descent);
                     assert_eq!(
                         strokes,
                         [
@@ -1212,7 +1212,7 @@ mod tests {
                 / 2.;
             let origin = point(px(40.25), px(10.25));
             let line_height = px(20.);
-            let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+            let y = origin.y + underline_y_offset(line.baseline(line_height, window.scale_factor()), line.descent);
             for (align, offset) in [
                 (TextAlign::Left, 0.),
                 (TextAlign::Center, 16.),
@@ -1281,7 +1281,7 @@ mod tests {
                     / 2.;
                 let origin = point(px(40.25), px(10.25));
                 let line_height = px(20.);
-                let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+                let y = origin.y + underline_y_offset(line.baseline(line_height, window.scale_factor()), line.descent);
                 let wrapped = WrappedLine {
                     layout: Arc::new(WrappedLineLayout {
                         unwrapped_layout: line.layout,

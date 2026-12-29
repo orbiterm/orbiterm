@@ -222,7 +222,7 @@ fn code_box(id: String, name: &str, code: &str, styled: StyledText, folded: Opti
         .rounded(u(4.0))
         .border_1()
         .border_color(ca("accent", 0.24))
-        .bg(ground)
+        .bg(ca("deep", 0.7))
         .font_family(mono())
         .text_size(u(12.0))
         .child(

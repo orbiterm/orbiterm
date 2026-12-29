@@ -60,7 +60,7 @@ pub fn along(steps: &[(f32, f32)], p: f32) -> f32 {
 /// A round light, strongest in the middle.
 pub fn light(window: &mut Window, mid: Point<Pixels>, radius: Pixels, color: Hsla) {
     let r = radius * 0.35;
-    window.paint_drop_shadows(Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(color, radius * 0.4)]);
+    window.paint_drop_shadows(Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0)), Corners::all(r), &[glow(color, radius * 0.8)]);
 }
 
 /// A glow round a shape.
@@ -374,7 +374,7 @@ fn level(tk: &Takeover, to: i64, read_ms: u64, l: Lines, confetti: Rc<RefCell<Co
     let grow = if calm || !(0.0..260.0).contains(&since) { 1.0 } else { [1.25, 1.1, 0.98][(since / 87.0) as usize % 3] };
     let full = (w * 0.15).min(h * 0.24).min(w * 1.2 / letters.len().max(1) as f32);
     let big = px(full * grow);
-    let words = |color: Hsla| div().whitespace_nowrap().text_size(big).line_height(big).text_color(color).child(title.clone());
+    let words = |color: Hsla| spaced(&title, 0.04, big).text_size(big).line_height(big).text_color(color);
     // A slice of it in another colour, a little aside.
     let slice = |color: Hsla, aside: f32, from: f32, upto: f32| {
         div().absolute().left(big * aside).top(big * from).h(big * (upto - from)).overflow_hidden().opacity(if landed { 0.55 } else { 1.0 }).child(words(color).relative().top(-big * from))
@@ -382,6 +382,8 @@ fn level(tk: &Takeover, to: i64, read_ms: u64, l: Lines, confetti: Rc<RefCell<Co
     let (up, low) = ([(0.0, 0.15), (0.3, 0.58), (0.72, 0.96), (0.08, 0.38), (0.46, 0.72)], [(0.6, 0.88), (0.14, 0.3), (0.82, 0.98), (0.36, 0.6)]);
     let a = up[if calm { 0 } else { (ms / 140.0) as usize % 5 }];
     let b = low[if calm { 0 } else { (ms / 137.5) as usize % 4 }];
+    // text-shadow: 0 0 .1em and 0 0 .45em in the rank's colour, as rings of copies of the letters.
+    let halo: Vec<(f32, f32, f32)> = [(0.03, 0.2), (0.07, 0.12), (0.12, 0.07)].iter().flat_map(|&(r, a)| (0..8).map(move |i| { let t = i as f32 / 8.0 * std::f32::consts::TAU; (r * t.cos(), r * t.sin(), a) })).collect();
     let title = div()
         .relative()
         .h(px(full))
@@ -392,9 +394,10 @@ fn level(tk: &Takeover, to: i64, read_ms: u64, l: Lines, confetti: Rc<RefCell<Co
         .child(canvas(|_, _, _| {}, move |b, _, window, _| {
             // The letters' own light: soft bars behind them.
             let bar = Bounds::new(point(b.left(), b.top() + b.size.height * 0.28), size(b.size.width, b.size.height * 0.44));
-            window.paint_drop_shadows(bar, Corners::all(bar.size.height / 2.0), &[glow(rank.opacity(0.34), px(full * 0.28))]);
+            window.paint_drop_shadows(bar, Corners::all(bar.size.height / 2.0), &[glow(rank.opacity(0.34), px(full * 0.56))]);
         }).absolute().inset_0())
-        .child(div().relative().child(words(white())).child(slice(c("amber").opacity(0.85), -0.035, a.0, a.1)).child(slice(c("red").opacity(0.85), 0.035, b.0, b.1)));
+        // The slices blend "screen" in the page, so they never show over the white letters: they lie under them.
+        .child(div().relative().children(halo.iter().map(|&(dx, dy, a)| div().absolute().left(big * dx).top(big * dy).child(words(rank.opacity(a))))).child(slice(c("amber").opacity(0.85), -0.035, a.0, a.1)).child(slice(c("red").opacity(0.85), 0.035, b.0, b.1)).child(words(white()).relative()));
 
     // The lines under it rise one after the other.
     let rise = |at: f32| ((since - at) / 400.0).clamp(0.0, 1.0);
@@ -421,7 +424,7 @@ fn level(tk: &Takeover, to: i64, read_ms: u64, l: Lines, confetti: Rc<RefCell<Co
         window.paint_quad(fill(b, deep.opacity(0.84 * veil)));
         let mid = point(b.center().x, b.top() + b.size.height * 0.46);
         let (rw, rh) = (b.size.width * 0.18, b.size.height * 0.14);
-        window.paint_drop_shadows(Bounds::new(point(mid.x - rw, mid.y - rh), size(rw * 2.0, rh * 2.0)), Corners::all(rh), &[glow(rank.opacity(0.2 * veil), b.size.height * 0.24)]);
+        window.paint_drop_shadows(Bounds::new(point(mid.x - rw, mid.y - rh), size(rw * 2.0, rh * 2.0)), Corners::all(rh), &[glow(rank.opacity(0.2 * veil), b.size.height * 0.48)]);
     });
     let grain = noise.filter(|_| !calm).map(|noise| {
         let drawn = canvas(|_, _, _| {}, move |b, _, window, _| {

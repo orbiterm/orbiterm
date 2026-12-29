@@ -1,23 +1,25 @@
-//! Viktoria, who walks over the screen (`orbiterm-web`'s `mascot`): what she can stand on and tap in the main window, what the app
+//! Viktoria, who walks over the screen (`orbiterm-mascot`): what she can stand on and tap in the main window, what the app
 //! tells her, and what her hands do here. While she is off nothing of this runs.
 
 use crate::activity;
-use crate::desk::Desk;
+use crate::desk::{self, Desk};
 use crate::home::Home;
 use crate::hub::{Hub, HubEvent};
-use crate::pages;
 use crate::ui::online::{Online, OnlineEvent};
 use crate::window::{self, main_workspace};
+use crate::workspace::Workspace;
+use crate::{native, pin};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
 use orbiterm_cloud::platform;
 use orbiterm_ui_settings::{self as settings, Changed, MascotAsset};
-use orbiterm_web::mascot::{self, Asset};
+use orbiterm_mascot::{self as mascot, Asset};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 /// The panes of Settings she may open.
@@ -70,13 +72,13 @@ impl mascot::Host for Hands {
             Some(("spend", range)) => crate::home::pick_spend(range, cx),
             Some(("fold", key)) => window::fold_folder(key, cx),
             Some(("scroll", "log")) => crate::home::scroll_log(cx),
-            Some(("settings", "close")) => window::quietly(cx, |window, cx| pages::close("settings", window, cx)),
+            Some(("settings", "close")) => window::quietly(cx, |window, cx| settings::close_settings(window, cx)),
             // Never the pane that was open last: it may be Account.
             Some(("settings", "open")) => window::quietly(cx, |window, cx| settings::open_settings(Some("appearance"), window, cx)),
             Some(("settings", pane)) => {
                 if let Some(pane) = pane.strip_prefix("pane:").and_then(|p| PANES.into_iter().find(|own| *own == p)) {
                     window::quietly(cx, move |window, cx| {
-                        if pages::frame(cx).and_then(|f| f.front_page(cx)).is_some_and(|p| p == "settings") {
+                        if settings::settings_open(cx) {
                             settings::open_settings(Some(pane), window, cx);
                         }
                     });
@@ -86,28 +88,40 @@ impl mascot::Host for Hands {
         }
     }
 
-    /// She only puts a chat away that waits for a prompt, as ⌘W does: it goes on, and what was typed in it stays.
+    /// The window goes, as with its close button: what runs in it goes on, and what was typed in it stays. An idle one only.
     fn press_close(&self, id: &str, cx: &mut App) -> bool {
-        self.hide_terminal(id, cx);
+        let windows = Desk::global(cx).read(cx).clone_places(cx);
+        let own = windows.into_iter().find(|(_, w)| front(w, cx).is_some_and(|(name, ended)| name == id && !ended));
+        let Some((own, _)) = own.filter(|_| Hub::global(cx).read(cx).brief_in(id).is_none_or(|b| b.status == "idle")) else { return true };
+        // The keys go to the dashboard first, and to no field of it: what is still typed lands nowhere instead of in the
+        // terminal that comes to the front.
+        let parked = window::main_window(cx).and_then(|main| {
+            main.update(cx, |_, window, cx| {
+                let there = native::rideable(window);
+                if there {
+                    native::to_front(window, false, cx);
+                    window.blur(cx);
+                }
+                there
+            })
+            .ok()
+        });
+        if parked != Some(true) {
+            return false;
+        }
+        let _ = own.update(cx, |_, window, cx| desk::close_window(window, cx));
         true
     }
 
     fn hide_terminal(&self, id: &str, cx: &mut App) {
-        if Hub::global(cx).read(cx).brief_in(id).is_none_or(|b| b.status != "idle") {
-            return;
-        }
-        let name = id.to_owned();
-        window::quietly(cx, move |window, cx| {
-            let Some(w) = main_workspace(cx) else { return };
-            w.update(cx, |w, cx| {
-                if let Some(id) = w.by_session(&name, cx).filter(|id| w.panes.iter().any(|p| p.view.entity_id() == *id)) {
-                    w.park(id, window, cx);
-                    // Keys still on their way land nowhere instead of in the terminal that comes to the front.
-                    window.blur(cx);
-                }
-            });
-        });
+        self.press_close(id, cx);
     }
+}
+
+/// The terminal that speaks for a window of several, the one with its keys: its session's name, and whether it has ended.
+fn front(workspace: &Entity<Workspace>, cx: &App) -> Option<(String, bool)> {
+    let session = workspace.read(cx).front()?.view.read(cx).session();
+    Some((session.name(), session.finished()))
 }
 
 pub fn asset(cx: &App) -> Option<MascotAsset> {
@@ -129,9 +143,18 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// Her level for the server's threads, -1 while she is off or not here.
+static LEVEL: AtomicI64 = AtomicI64::new(-1);
+
+pub fn level() -> Option<i64> {
+    Some(LEVEL.load(Ordering::Relaxed)).filter(|l| *l >= 0)
+}
+
 /// The user's own profile shows her as she is here, not as the server last heard.
 fn tell_profile(cx: &mut App) {
-    orbiterm_ui_profile::profile::set_own_mascot(Some(if mascot::stored_enabled() { i64::from(mascot::mischief()) } else { -1 }), cx);
+    let level = if mascot::is_enabled(cx) { i64::from(mascot::mischief()) } else { -1 };
+    LEVEL.store(level, Ordering::Relaxed);
+    orbiterm_ui_profile::profile::set_own_mascot(Some(level), cx);
 }
 
 pub fn init(window: &mut Window, cx: &mut App) {
@@ -141,6 +164,7 @@ pub fn init(window: &mut Window, cx: &mut App) {
             settings::redraw(cx);
             crate::keys::bind(cx);
             wake(cx);
+            tell_profile(cx);
         },
         cx,
     );
@@ -148,14 +172,8 @@ pub fn init(window: &mut Window, cx: &mut App) {
     tell_profile(cx);
     let bus = settings::bus(cx);
     cx.subscribe(&bus, |_, what: &Changed, cx| match what {
-        Changed::Pref("mascotEnabled") => {
-            mascot::switched(cx);
-            tell_profile(cx);
-        }
-        Changed::Pref("mascotMischief") => {
-            mascot::set_mischief(mascot::mischief(), cx);
-            tell_profile(cx);
-        }
+        Changed::Pref("mascotEnabled") => mascot::switched(cx),
+        Changed::Pref("mascotMischief") => mascot::set_mischief(mascot::mischief(), cx),
         _ => {}
     })
     .detach();
@@ -215,33 +233,14 @@ fn look(told: &mut Value, typed: &mut HashMap<String, f64>, slow: bool, cx: &mut
             }
         }
     }
+    let terminals: Vec<Value> = Desk::global(cx).read(cx).clone_places(cx).into_iter().filter_map(|(window, w)| terminal(window, &w, cx)).collect();
     let Some(workspace) = main_workspace(cx) else { return };
     let at = |id: &str, b: Bounds<Pixels>| {
         let n = |p: Pixels| f32::from(p).round() as i64;
         json!({ "id": id, "x": n(b.origin.x), "y": n(b.origin.y), "w": n(b.size.width), "h": n(b.size.height) })
     };
-    let w = workspace.read(cx);
-    let home = w.front_page().is_some_and(|p| p == crate::workspace::HOME);
-    let hub = Hub::global(cx);
-    let hub = hub.read(cx);
+    let home = workspace.read(cx).front_page().is_some_and(|p| p == crate::workspace::HOME);
     let marks = MARKS.with_borrow(Clone::clone);
-    let shown = w.shown();
-    let terminals = shown.iter().filter_map(|(id, b)| {
-        let name = w.pane(*id)?.view.read(cx).session().name();
-        let brief = hub.brief_in(&name);
-        let mut t = at(&name, *b);
-        t["status"] = brief.map_or("terminal", |b| b.status.as_str()).into();
-        t["sid"] = brief.map_or("", |b| b.id.as_str()).into();
-        // The × she presses is the tab's: a terminal beside others has none of its own there.
-        let close = marks.get("x").filter(|_| shown.len() == 1 && brief.is_some());
-        t["canClose"] = close.is_some().into();
-        if let Some(x) = close {
-            let x = at("x", *x);
-            (t["cx"], t["cy"], t["cw"], t["ch"]) = (x["x"].clone(), x["y"].clone(), x["w"].clone(), x["h"].clone());
-        }
-        Some(t)
-    });
-    let terminals: Vec<Value> = terminals.collect();
     let (mut panels, mut nav) = (Vec::new(), Vec::new());
     if home {
         panels.extend(Home::drawn(cx).into_iter().map(|(id, b)| at(id, b)));
@@ -262,4 +261,24 @@ fn look(told: &mut Value, typed: &mut HashMap<String, f64>, slow: bool, cx: &mut
         mascot::set_surfaces(terminals, panels, nav, cx);
         *told = now;
     }
+}
+
+/// A window of terminals on the screen, as she sees it: she stands on its title bar and presses its close button.
+fn terminal(window: AnyWindowHandle, workspace: &Entity<Workspace>, cx: &mut App) -> Option<Value> {
+    let (number, r, scale) = window.update(cx, |_, window, cx| mascot::beside_main(window, cx)).ok()??;
+    let (name, ended) = front(workspace, cx)?;
+    let floating = pin::is(workspace.entity_id(), cx);
+    let brief = Hub::global(cx).read(cx).brief_in(&name);
+    let n = |v: f64| v.round() as i64;
+    let mut t = json!({
+        "id": name, "sid": brief.map_or("", |b| b.id.as_str()), "status": brief.map_or("idle", |b| b.status.as_str()),
+        "wn": number, "floating": floating, "canClose": !ended,
+        "x": n(r.x), "y": n(r.y), "w": n(r.w), "h": n(r.h),
+    });
+    if !ended {
+        // The traffic light's place, or the last of Windows' buttons.
+        let (x, y, w, h) = if cfg!(windows) { (r.w - 46.0 * scale, 0.0, 46.0, 32.0) } else { (14.0, 12.0, 14.0, 14.0) };
+        (t["cx"], t["cy"], t["cw"], t["ch"]) = (n(r.x + x).into(), n(r.y + y * scale).into(), n(w * scale).into(), n(h * scale).into());
+    }
+    Some(t)
 }

@@ -6,6 +6,7 @@
 //! Not drawn: the mouse pointer's own picture (GPUI has only the system's, the nearest is taken). Text with letter spacing (`spaced`) is drawn letter by letter, so it is only for the few
 //! words of a tag or a mark.
 
+use super::scope::cpx;
 use super::{c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
@@ -80,6 +81,8 @@ pub struct Shape {
     pub watermark: Option<Watermark>,
     /// A time ruler along the top bar's lower edge (Emir).
     pub ruler: bool,
+    /// No bloom behind the page, no scan lines and no vignette over it (Emir).
+    pub flat: bool,
     /// The terminals' cursor, `--cursor-style` / `--cursor-blink`: None leaves the app's.
     pub cursor_bar: bool,
     pub cursor_blink: Option<bool>,
@@ -100,6 +103,7 @@ pub const DEFAULT: Shape = Shape {
     crosshair: false,
     watermark: None,
     ruler: false,
+    flat: false,
     cursor_bar: false,
     cursor_blink: None,
 };
@@ -163,6 +167,7 @@ const EMIR: Shape = Shape {
     numbered: true,
     soft_lines: true,
     ruler: true,
+    flat: true,
     cursor_bar: true,
     cursor_blink: Some(false),
     ..DEFAULT
@@ -226,6 +231,11 @@ pub fn theme_font() -> Option<SharedString> {
     current().font.iter().find(|f| has(f)).map(|f| SharedString::from(*f))
 }
 
+/// Semibold text. Emir's font has its 600 cut as a family of its own, so the weight alone would draw the regular one.
+pub fn semibold<T: Styled>(el: T) -> T {
+    if theme_font().as_deref() == Some("Geist Mono") { el.font_family("Geist Mono SemiBold").font_weight(FontWeight::SEMIBOLD) } else { el.font_weight(FontWeight::SEMIBOLD) }
+}
+
 /// The pointer over something that can be clicked.
 pub fn pointer() -> CursorStyle {
     if current().crosshair { CursorStyle::Crosshair } else { CursorStyle::PointingHand }
@@ -239,7 +249,7 @@ pub fn frame() -> Hsla {
 /// A cross hair mark, `size` points wide, in the accent, with a little of its light around it.
 fn reticle(size: f32) -> Div {
     let at = px((size - 1.0) / 2.0);
-    let bar = || div().absolute().bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(3.0), spread_radius: px(0.0), inset: false }]);
+    let bar = || div().absolute().bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false }]);
     div().absolute().size(px(size)).child(bar().left(at).top_0().w(px(1.0)).h_full()).child(bar().top(at).left_0().h(px(1.0)).w_full())
 }
 
@@ -378,14 +388,68 @@ pub fn upper(text: &str) -> String {
     if i18n::lang() == "tr" { text.replace('i', "\u{130}").to_uppercase() } else { text.to_uppercase() }
 }
 
-/// A few words with space between their letters (`by`, in the text's own size).
-pub fn spaced(text: &str, by: f32, text_size: impl Into<AbsoluteLength>) -> Div {
-    // The gap is of the text's size, whatever that is a part of.
-    let gap = match text_size.into() {
-        AbsoluteLength::Pixels(p) => AbsoluteLength::Pixels(p * by),
-        AbsoluteLength::Rems(r) => AbsoluteLength::Rems(rems(r.0 * by)),
-    };
-    div().flex().flex_none().whitespace_nowrap().gap(gap).children(text.chars().map(|l| if l == ' ' { "\u{a0}".to_owned() } else { l.to_string() }))
+/// A few words with space between their letters (`by` em of the text's own size, as CSS `letter-spacing`, after the last
+/// one too). Each letter is placed by itself, so the widths are the text's own, not rounded.
+pub fn spaced(text: &str, by: f32, _text_size: impl Into<AbsoluteLength>) -> Div {
+    div().flex().flex_none().whitespace_nowrap().child(Spaced { text: text.to_owned(), by })
+}
+
+struct Spaced {
+    text: String,
+    by: f32,
+}
+
+impl Spaced {
+    /// The letters shaped at the current text style, and the room one takes.
+    fn letters(&self, window: &Window) -> (Vec<ShapedLine>, Pixels, Pixels) {
+        let style = window.text_style();
+        let size = style.font_size.to_pixels(window.rem_size());
+        let step = size * self.by;
+        let font = style.font();
+        let lines = self
+            .text
+            .chars()
+            .map(|ch| {
+                let s: SharedString = if ch == ' ' { "\u{a0}".into() } else { ch.to_string().into() };
+                let run = TextRun { len: s.len(), font: font.clone(), color: style.color, background_color: None, underline: None, strikethrough: None };
+                window.text_system().shape_line(s, size, &[run], None)
+            })
+            .collect::<Vec<_>>();
+        let width = lines.iter().map(|l| l.width + step).fold(px(0.0), |a, b| a + b);
+        (lines, width, style.line_height_in_pixels(window.rem_size()))
+    }
+}
+
+impl Element for Spaced {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        let (_, width, height) = self.letters(window);
+        let mut style = Style::default();
+        style.size = size(width.into(), height.into());
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut Window, _: &mut App) {}
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        let (lines, _, height) = self.letters(window);
+        let step = window.text_style().font_size.to_pixels(window.rem_size()) * self.by;
+        let mut x = bounds.left();
+        for line in lines {
+            let _ = line.paint(point(x, bounds.top()), height, TextAlign::Left, None, window, cx);
+            x += line.width + step;
+        }
+    }
 }
 
 /// The colour of a header's note, when the theme sets one.
@@ -414,19 +478,88 @@ pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
     let name = match (s.tag_upper, s.tag_spacing > 0.0) {
         (_, true) => spaced(&upper(&text), s.tag_spacing, size),
         (true, _) => div().child(upper(&text)),
-        _ => div().child(text),
+        // style.css `.tag`: `letter-spacing: 0.04em`.
+        _ => spaced(&text, 0.04, size),
     };
     let base = div().flex().flex_none().items_center().h_full().when_some(s.tag_font, |d, font| d.font_family(font));
     if s.tag_flat {
-        base.px(px(10.0))
+        base.px(cpx(10.0))
             .text_color(c("hi"))
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(size)
-            .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(px(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), s.tag_spacing, size))))
+            .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), s.tag_spacing, size))))
             .child(name)
     } else {
-        base.px(px(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(if s.tag_font.is_some() { FontWeight::NORMAL } else { FontWeight::BOLD }).child(name)
+        base.px(cpx(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(if s.tag_font.is_some() { FontWeight::NORMAL } else { FontWeight::BOLD }).child(name)
     }
+}
+
+/// A note's name on a tag: the writer's own text, so a flat theme neither capitalises nor tracks it (`.tag.np-name`).
+pub fn tag_written(text: impl Into<SharedString>) -> Div {
+    let s = current();
+    if !s.tag_flat {
+        return tag(text, None);
+    }
+    let size = em(0.86);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .when_some(s.tag_font, |d, font| d.font_family(font))
+        .px(cpx(10.0))
+        .text_color(c("hi"))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(size)
+        .child(div().child(text.into()))
+}
+
+/// A note's name in the strip of its own window: that page has no Emir rules (only its colours and font), so the tag keeps the
+/// plain look: filled, bold, as written (no tracking: the page's `.npw-name` has none).
+pub fn tag_window(text: impl Into<SharedString>) -> Div {
+    let s = current();
+    if !s.tag_flat {
+        return tag(text, None);
+    }
+    let size = em(1.0);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .px(cpx(8.0))
+        .bg(c("accent"))
+        .text_color(c("ink"))
+        .text_size(size)
+        .child(semibold(div().child(text.into())))
+}
+
+/// The chats' tag: `#chats > header .tag` keeps the filled look (accent ground, bold, `letter-spacing: 0.04em`, 8 px) in the
+/// themes whose other tags are flat; what they add (small capitals, the track number) stays.
+pub fn tag_filled(text: impl Into<SharedString>, n: Option<usize>) -> Div {
+    let s = current();
+    let text: SharedString = text.into();
+    if !s.tag_flat {
+        // `#chats > header .tag` keeps the base tag: accent ground, 700, `letter-spacing: 0.04em`, in the theme's tag font and case.
+        let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, 0.04, em(1.0));
+        let weight = if s.tag_font.is_some() { FontWeight::NORMAL } else { FontWeight::BOLD };
+        return div().flex().flex_none().items_center().h_full().when_some(s.tag_font, |d, font| d.font_family(font)).px(cpx(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(weight).child(name);
+    }
+    let size = em(1.0);
+    let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, 0.04, size);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .h_full()
+        .when_some(s.tag_font, |d, font| d.font_family(font))
+        .px(cpx(8.0))
+        .bg(c("accent"))
+        .text_color(c("ink"))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(size)
+        .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), 0.04, size))))
+        .child(name)
 }
 
 /// The scope reticle and its line, laid at the window's lower right as the page does; None for a theme without it. Put it in the
@@ -475,4 +608,14 @@ pub fn watermark(window: &Window) -> Option<AnyElement> {
             )
             .into_any_element(),
     )
+}
+
+/// The map's name, `.maptag span`: it is not a `.tag`, so a theme's case, spacing and font for tags do not reach it (only a flat-tag
+/// theme restyles it as it does the others).
+pub fn map_tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
+    let s = current();
+    if s.tag_flat {
+        return tag(text, n);
+    }
+    div().flex().flex_none().items_center().h_full().px(cpx(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).child(text.into())
 }

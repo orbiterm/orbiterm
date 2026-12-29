@@ -68,6 +68,24 @@ pub fn set(key: &str, value: impl Into<Value>) {
     told(key);
 }
 
+/// Several at once, written together: the file has all of them or none. Those that hold the same already are left out.
+pub fn set_all(values: impl IntoIterator<Item = (String, Value)>) {
+    let mut s = store().lock();
+    let mut new = Vec::new();
+    for (key, value) in values {
+        if s.values.get(&key) != Some(&value) {
+            s.values.insert(key.clone(), value);
+            new.push(key);
+        }
+    }
+    if new.is_empty() {
+        return;
+    }
+    save(&s);
+    drop(s);
+    new.iter().for_each(|key| told(key));
+}
+
 pub fn remove(key: &str) {
     let mut s = store().lock();
     if s.values.shift_remove(key).is_some() {

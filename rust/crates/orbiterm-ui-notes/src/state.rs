@@ -80,6 +80,14 @@ impl EventEmitter<NotesEvent> for Notes {}
 struct Handle(Entity<Notes>);
 impl Global for Handle {}
 
+/// Why there are no notes to show.
+struct NotOpened(String);
+impl Global for NotOpened {}
+
+pub(crate) fn not_opened(cx: &App) -> String {
+    cx.try_global::<NotOpened>().map_or_else(String::new, |e| tp("notes.unsaved.title", &[("error", &e.0)]))
+}
+
 struct Streamer(bool);
 impl Global for Streamer {}
 
@@ -111,10 +119,16 @@ pub fn init(cx: &mut App) -> Option<Entity<Notes>> {
     if let Some(n) = global(cx) {
         return Some(n);
     }
-    match Library::open(Store::open_default()) {
+    // The older app's notes could not be brought: a new notebook in their place would hide them for good.
+    let opened = match orbiterm_notes::takeover::failed() {
+        Some(why) => Err(why),
+        None => Library::open(Store::open_default()).map_err(|e| e.to_string()),
+    };
+    match opened {
         Ok(lib) => Some(install(lib, None, cx)),
-        Err(e) => {
-            tracing::error!("the notes could not be opened: {e:#}");
+        Err(why) => {
+            tracing::error!("the notes could not be opened: {why}");
+            cx.set_global(NotOpened(why));
             None
         }
     }
@@ -383,6 +397,6 @@ pub fn ago(at: f64) -> String {
         ..60.0 => t("common.time.now"),
         ..3600.0 => say("common.time.min", s / 60.0),
         ..86400.0 => say("common.time.hour", s / 3600.0),
-        _ => orbiterm_ui::fmt::date(at),
+        _ => orbiterm_ui::fmt::day_at(at),
     }
 }

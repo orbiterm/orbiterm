@@ -17,6 +17,7 @@ mod people;
 mod sheet;
 mod side;
 mod text;
+mod track;
 
 pub use client::{CloudEnv, Own};
 pub use editor::{Closed, EnvEditor};
@@ -76,7 +77,7 @@ fn editors(cx: &App) -> Vec<Entity<EnvEditor>> {
 }
 
 /// Takes the app's server line (signed in with `Online`) and starts the env panel. Call it once, after `Online::init`.
-pub fn init(cx: &mut App) {
+pub fn init(replaces: bool, cx: &mut App) {
     let own: Arc<Mutex<Own>> = Arc::default();
     let hub = Hub::global(cx);
     let engine = hub.read(cx).engine.clone();
@@ -111,11 +112,11 @@ pub fn init(cx: &mut App) {
         }
         None => Arc::new(Offline),
     };
-    init_with(line, own, cx);
+    init_with(line, own, replaces, cx);
 }
 
 /// The same with a line of the caller's own (a program that draws the screens without a server).
-pub fn init_with(line: Arc<dyn EnvClient>, own: Arc<Mutex<Own>>, cx: &mut App) {
+pub fn init_with(line: Arc<dyn EnvClient>, own: Arc<Mutex<Own>>, replaces: bool, cx: &mut App) {
     orbiterm_env::streamer::set_on(modes::names_on());
     let (sync, events) = EnvSync::new(line);
     if let Some(online) = Online::global(cx) {
@@ -151,6 +152,9 @@ pub fn init_with(line: Arc<dyn EnvClient>, own: Arc<Mutex<Own>>, cx: &mut App) {
     cx.set_global(Global_(env));
     let modes = modes::global(cx);
     cx.subscribe(&modes, |_, m: &modes::ModesChanged, cx| streamer_changed(m.streamer, cx)).detach();
+    if replaces {
+        sync.replace_installed();
+    }
     sync.start();
 }
 

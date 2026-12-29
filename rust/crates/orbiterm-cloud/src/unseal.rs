@@ -1,8 +1,7 @@
 //! The messages sealed end to end before Orbiterm retired that (2026-11-15). The server encrypts messages itself now, but
 //! can't open the ones sealed before. A computer that still has the keys Orbiterm 0.21 and 0.22 kept opens what it can and
 //! hands the server each message's own key; the server checks it opens the message exactly as sealed. The key file is only
-//! read until nothing is left for it to open: then it is deleted. Ports Unseal.swift (the Mac's key file; the Windows app's
-//! vault is sealed by Electron's safeStorage and is not read here).
+//! read until nothing is left for it to open: then it is deleted. Ports Unseal.swift and the Windows app's unseal.js.
 
 use crate::client::{Client, unb64};
 use crate::keyfile;
@@ -47,7 +46,8 @@ fn memory() -> &'static Mutex<Memory> {
 /// The live line (re)connected: a pass, only with a key file, and at most every half hour once one went through. Blocking:
 /// call it from a worker thread.
 pub fn run(client: &Client) {
-    let file = format!("messages-{}", client.api_name());
+    let api = client.api_name();
+    let file = format!("messages-{api}");
     {
         let mut m = memory().lock();
         if m.running || m.passed_at.is_some_and(|t| t.elapsed() < PASS_EVERY) {
@@ -56,7 +56,7 @@ pub fn run(client: &Client) {
         m.running = true;
     }
     let own = keyfile::load(&file);
-    let kept = Kept { name: &file, own: own.is_some() };
+    let kept = Kept { name: &file, api: &api, own: own.is_some() };
     let vault = own.or_else(|| kept.old()).and_then(|d| serde_json::from_slice::<Vault>(&d).ok());
     let ok = vault.is_some_and(|v| pass(client, &v, &kept));
     let mut m = memory().lock();
@@ -69,6 +69,7 @@ pub fn run(client: &Client) {
 /// Where the keys are: this app's own file, or the old app's, which is only read, so what became of it is kept here.
 struct Kept<'a> {
     name: &'a str,
+    api: &'a str,
     own: bool,
 }
 
@@ -77,12 +78,12 @@ impl Kept<'_> {
         format!("oldMessagesOpened.{}", self.name)
     }
 
-    /// The Swift app's file; the Electron app's is another kind of file.
     fn old(&self) -> Option<Vec<u8>> {
-        if !cfg!(target_os = "macos") || prefs::get(&self.mark()).is_some() {
-            return None;
-        }
-        keyfile::load_from(&paths::legacy_data()?.join("Keys").join(self.name))
+        let dir = paths::legacy_data().filter(|_| prefs::get(&self.mark()).is_none())?;
+        #[cfg(windows)]
+        return orbiterm_base::dpapi::safe_storage_open(&dir, &std::fs::read(dir.join(format!("e2ee-vault-{}", self.api))).ok()?);
+        #[cfg(not(windows))]
+        std::fs::read(dir.join("Keys").join(format!("messages-{}", self.api))).ok()
     }
 
     /// Nothing is left that these keys open.

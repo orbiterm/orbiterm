@@ -56,9 +56,9 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
 
 /// Returns the vertical offset used to paint an underline within a line.
-pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
-    let padding_top = (line_height - ascent - descent) / 2.;
-    padding_top + ascent + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
+// ORBITERM: from the baseline as it is painted (`LineLayout::baseline`), so that the gap under the letters stays the same.
+pub fn underline_y_offset(baseline: Pixels, descent: Pixels) -> Pixels {
+    baseline + descent * UNDERLINE_DESCENT_OFFSET_FACTOR
 }
 
 const MAX_REPORTED_MISSING_GLYPHS: usize = 1024;
@@ -573,6 +573,14 @@ impl TextSystem {
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
         self.platform_text_system
             .rasterize_glyph(params, raster_bounds)
+    }
+
+    /// ORBITERM: a glyph's pixels and where they go from the pen, for text that is drawn into a picture of our own.
+    /// One byte of coverage a pixel, or straight BGRA for an emoji.
+    pub fn glyph_picture(&self, params: &RenderGlyphParams) -> Result<(Bounds<DevicePixels>, Vec<u8>)> {
+        let bounds = self.raster_bounds(params)?;
+        let (size, pixels) = self.rasterize_glyph(params, bounds)?;
+        Ok((Bounds { origin: bounds.origin, size }, pixels))
     }
 
     pub(crate) fn glyph_uses_foreground(&self, params: &RenderGlyphParams) -> bool {

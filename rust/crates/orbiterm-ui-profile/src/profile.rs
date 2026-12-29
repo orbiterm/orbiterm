@@ -442,7 +442,7 @@ impl ProfilePage {
         let me = Rival { id: String::new(), name: store.map(|m| m.read(cx).me.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| t("profile.you")), level: own, avatar: mine::mine(cx).read(cx).picture() };
         let them = Rival { id: self.id.clone(), name: them.nick.unwrap_or(them.name), level: them.level, avatar: them.avatar };
         self.my_picture = me.avatar.clone();
-        self.rivalry = Some(cx.new(|cx| Rivalry::new(them, me, cx)));
+        self.rivalry = Some(if crate::staging::h2h_demo() { cx.new(|_| Rivalry::with_data(them, me, crate::staging::h2h_data())) } else { cx.new(|cx| Rivalry::new(them, me, cx)) });
     }
 
     /// An open page asks again by itself: every five minutes, a minute after a failure. Only while it is drawn.
@@ -636,9 +636,10 @@ impl ProfilePage {
                 let _ = this.update(cx, |this, cx| this.ask_nick(at, window, cx));
             }));
             let id = self.id.clone();
-            items.push(Item::danger(t("profile.menu.remove"), move |window, cx| {
+            // No question first, as the page's menu has none.
+            items.push(Item::danger(t("profile.menu.remove"), move |_, cx| {
                 if let Some(m) = Messages::global(cx) {
-                    orbiterm_ui_messages::parts::remove_dialog(&m, &id, Place::Profile, window, cx);
+                    m.update(cx, |m, cx| m.remove(&id, Place::Profile, cx));
                 }
             }));
         }
@@ -701,20 +702,24 @@ impl ProfilePage {
 
     // ---------- drawing ----------
 
-    fn top_bar(&mut self, person: &Person, room: Room, cx: &mut Context<Self>) -> Div {
-        let from = self.opts.from.as_deref().filter(|f| ["board", "friends", "dash", "themes", "notifications", "roadmap", "notes"].contains(f)).unwrap_or(if self.opts.list.is_empty() { "dash" } else { "board" });
-        let back = round_button("pv-back", Some(PREV), t(&format!("profile.back.{from}")), false).tooltip(tip(t("profile.backEsc"))).on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
-        let unavailable = self.unavailable();
+    /// What the page's frame says at its right: whose page it is to you.
+    fn meta(&self, person: &Person) -> String {
         let pos = self.data.as_ref().and_then(|p| p.pointer("/board/week")).map(|w| int(w, "pos")).filter(|p| *p > 0);
-        let meta = if person.me {
+        if person.me {
             t("profile.meta.you")
         } else {
             let what = t(if person.relation == "friend" { "profile.meta.friend" } else { "profile.meta.notFriend" });
             pos.map_or(what.clone(), |p| format!("{what} · {}", tp("profile.meta.pos", &[("pos", &p.to_string())])))
-        };
+        }
+    }
+
+    fn top_bar(&mut self, person: &Person, room: Room, cx: &mut Context<Self>) -> Div {
+        let from = self.opts.from.as_deref().filter(|f| ["board", "friends", "dash", "themes", "notifications", "roadmap", "notes"].contains(f)).unwrap_or(if self.opts.list.is_empty() { "dash" } else { "board" });
+        let back = round_button("pv-back", Some(PREV), t(&format!("profile.back.{from}")), false).tooltip(tip(t("profile.backEsc"))).on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
+        let unavailable = self.unavailable();
         let mode = (!person.me && self.admin(cx)).then(|| Mode::global(cx));
         let tag = mode.as_ref().filter(|m| m.read(cx).on).map(|_| moderation_tag());
-        let left = div().flex().flex_none().items_center().gap(u(12.0)).child(back).when(!unavailable && room != Room::Small, |d| d.child(div().text_color(c("txt3")).child(meta)).children(tag));
+        let left = div().flex().flex_none().items_center().gap(u(12.0)).child(back).when(!unavailable && room != Room::Small, |d| d.children(tag));
         let right = div()
             .flex()
             .min_w_0()
@@ -938,7 +943,7 @@ impl ProfilePage {
                 this.zoom = false;
                 cx.notify();
             }))
-            .child(div().size(u(480.0)).max_w_full().max_h_full().shadow(vec![BoxShadow { color: person.rc.opacity(0.45), offset: point(px(0.0), px(0.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false }]).child(img(shown).size_full().rounded(u(4.0)).object_fit(ObjectFit::Contain)));
+            .child(div().size(u(480.0)).max_w_full().max_h_full().shadow(vec![BoxShadow { color: black().opacity(0.7), offset: point(px(0.0), px(24.0)), blur_radius: px(60.0), spread_radius: px(0.0), inset: false }, BoxShadow { color: person.rc.opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(36.0), spread_radius: px(0.0), inset: false }]).child(img(shown).size_full().rounded(u(4.0)).object_fit(ObjectFit::Contain)));
         Some(deferred(veil).with_priority(5).into_any_element())
     }
 
@@ -957,17 +962,20 @@ impl ProfilePage {
         let body = div().id("pv-scroll").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(
             div().flex().justify_center().px(u(32.0)).pt(u(20.0)).pb(u(32.0)).child(div().relative().w_full().max_w(u(1374.0)).child(common::measure(&self.width)).child(bar).child(content)),
         );
-        let editor = self.edit.as_ref().map(|(e, _)| div().flex_none().h_full().py(u(16.0)).pr(u(16.0)).child(e.clone()));
+        let editor = self.edit.as_ref().map(|(e, _)| div().flex_none().h_full().child(e.clone()));
+        // The page in its frame (tag at the left, whose page at the right) and the edit panel beside it in its own, 8 apart.
+        let framed = orbiterm_ui::panel(t("cloud.view.profile"), self.meta(person)).flex_1().min_w_0().h_full().child(body);
         div()
             .relative()
             .flex()
+            .gap(u(8.0))
             .size_full()
             .bg(c("bg"))
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
-            .child(body)
+            .child(framed)
             .children(editor)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
             .children(self.nick.as_ref().map(|(n, _)| n.clone()))

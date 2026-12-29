@@ -2,7 +2,7 @@
 //! behind its text. Tier 1 is the orange flame of the day's top fifth, tier 2 the blue-white hottest one (five fire days in a
 //! week).
 //!
-//! The tongues themselves are `orbiterm_ui_community::flame::tongues` (the roadmap's reward burns with them too).
+//! The tongues themselves are `orbiterm_flame::flame` (the roadmap's reward and the full-screen flames burn with the same shader).
 
 use crate::common::u;
 use gpui::prelude::*;
@@ -10,7 +10,7 @@ use gpui::*;
 use orbiterm_base::t;
 use orbiterm_ui::{mono, tip};
 
-pub use orbiterm_ui_community::flame::tongues;
+pub use orbiterm_flame::flame;
 
 pub const GLYPH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 12"><path fill="#000" d="M5 0c.4 2.2 3.8 3.6 3.8 7.2A3.8 3.8 0 0 1 1.2 7.2c0-1.6.8-2.6 1.6-3.2-.1 1.2.4 2 1.1 2.4C3.6 4.2 4.2 2 5 0z"/></svg>"##;
 

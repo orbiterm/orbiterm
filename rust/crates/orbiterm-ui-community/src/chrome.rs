@@ -23,18 +23,16 @@ pub fn logo(cx: &mut App) -> Option<Arc<RenderImage>> {
 
 /// The frame: `width` in em. Put `pk_title`, a body and `pk_foot` in it.
 pub fn pk(width: f32) -> Div {
-    div()
-        .relative()
+    layer::dialog_ground(div())
         .flex()
         .flex_col()
-        .w(em(width))
+        .w(px(width * ui::TEXT * ui::scope::zoom()))
         .max_w(relative(0.92))
         .max_h_full()
-        .overflow_hidden()
         .rounded(px(12.0))
         .border_2()
-        .border_color(c("accent"))
-        .bg(linear_gradient(170.0, linear_color_stop(c("glass-top").opacity(0.97), 0.0), linear_color_stop(c("bg").opacity(0.97), 1.0)))
+        .border_color(transparent_black())
+        .child(ui::edge::over_border_turning(5.0, 12.0, 2.0, 2.0))
         .shadow(vec![
             BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(30.0)), blur_radius: px(90.0), spread_radius: px(0.0), inset: false },
             BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
@@ -52,9 +50,16 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
         .gap(px(9.0))
         .h(px(34.0))
         .px(px(14.0))
-        .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
-        .children(logo(cx).map(|l| img(l).h(px(16.0)).w(px(16.0)).flex_none()))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(crate::common::upper(&name.into())))
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
+                .child(ui::chrome::title_grid()),
+        )
+        .children(logo(cx).map(|l| img(l).h(px(16.0)).w(px(16.0 * 404.0 / 320.0)).flex_none()))
+        .child(ui::shape::spaced(&crate::common::upper(&name.into()), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
         .when(!for_text.is_empty(), |d| d.child(ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("accent-soft")))))
 }
 

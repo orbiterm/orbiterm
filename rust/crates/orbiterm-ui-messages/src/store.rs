@@ -667,7 +667,7 @@ impl Messages {
             self.nudged.insert(who.into());
         }
         if !floored {
-            if self.seen && !self.held {
+            if self.seen && !self.held && !self.dnd() {
                 Self::heard("nudge", cx);
             }
             cx.emit(MessagesEvent::Shake(who.into()));
@@ -1197,6 +1197,10 @@ impl Messages {
             let _ = this.update(cx, |m, cx| match r {
                 Ok(_) => {
                     m.live(&json!({ "type": "unfriended", "id": id }), cx);
+                    // The profile's menu removes quietly, as the page's does: no sound, no note.
+                    if place == Place::Profile {
+                        return;
+                    }
                     sfx("decline");
                     layer::toast(if place == Place::Chat { tp("messages.remove.done", &[("name", &name)]) } else { tp("cloud.remove.done", &[("handle", &name)]) }, cx);
                 }

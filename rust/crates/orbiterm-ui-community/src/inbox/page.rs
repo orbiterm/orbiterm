@@ -46,6 +46,8 @@ pub struct InboxPage {
     /// One pane at a time: the list, or what is read.
     pub(super) narrow: bool,
     pub(super) busy: HashSet<String>,
+    /// An invite whose sign-in card is drawn in place of its buttons: its item and the card.
+    pub(super) signing: Option<(String, AnyView)>,
     pub(super) st: State,
     _subs: Vec<Subscription>,
 }
@@ -102,6 +104,7 @@ impl InboxPage {
             came: None,
             narrow: false,
             busy: HashSet::new(),
+            signing: None,
             st: State::default(),
             _subs: subs,
         };
@@ -299,7 +302,7 @@ impl InboxPage {
                 let v = items::short_version(it.rel.as_ref().map_or("", |r| r.version.as_str()));
                 tile(2.5, 0.75, rgb(0xffe08a).into(), rgb(0xb83c00).into()).text_color(dark).text_size(em(0.8125)).font_weight(FontWeight::EXTRA_BOLD).child(v).into_any_element()
             }
-            Kind::Dev => tile(2.5, 1.25, rgb(0x3a1d08).into(), rgb(0x140a03).into()).border_1().border_color(ca("accent", 0.45)).child(icon(icons::HEX, 1.4, c("accent"))).into_any_element(),
+            Kind::Dev => dev_avatar(2.5, 1.5, cx).into_any_element(),
             Kind::Comment => {
                 let w = items::comment_who(m, &it.v);
                 div().relative().size(em(2.5)).child(av_tile(&w, 2.5, cx)).child(sub(icon(icons::FEEDBACK, 0.8, c("accent")))).into_any_element()
@@ -358,7 +361,6 @@ impl InboxPage {
         let label = format!("{}{title}. {prev}{}{}", if it.unread { format!("{}. ", t("inbox.unread")) } else { String::new() }, if more.is_empty() { String::new() } else { format!(". {more}") }, if it.at > 0.0 { format!(". {}", items::full_time(it.at)) } else { String::new() });
         let (id, narrow) = (it.id.clone(), self.narrow);
         let icon_el = self.icon_of(it, kid, cx);
-        let quote = it.kind == Kind::Comment;
         div()
             .id(("nf-row", ix))
             .flex()
@@ -374,7 +376,7 @@ impl InboxPage {
             .role(Role::ListItem)
             .aria_label(label)
             .map(|d| if on && (kid || !narrow) { d.bg(linear_gradient(180.0, linear_color_stop(k.opacity(0.22), 0.0), linear_color_stop(k.opacity(0.11), 1.0))).border_1().border_color(k.opacity(0.4)) } else { d.border_1().border_color(transparent_black()).hover(|s| s.bg(ca("accent", 0.07))) })
-            .child(div().flex_none().size(em(0.5)).mt(em(1.0)).rounded_full().when(it.unread, |d| d.bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.85), offset: point(px(0.0), px(0.0)), blur_radius: px(6.0), spread_radius: px(0.0), inset: false }])))
+            .child(div().flex_none().size(em(0.5)).mt(em(1.0)).rounded_full().when(it.unread, |d| d.bg(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.85), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])))
             .child(div().flex_none().size(em(if kid { 2.25 } else { 2.5 })).child(icon_el))
             .child(
                 div()
@@ -389,7 +391,7 @@ impl InboxPage {
                             .child(one_line(title).flex_1().text_size(em(0.9375)).when(it.unread, |d| d.text_color(c("hi")).font_weight(FontWeight::SEMIBOLD)).when(!it.unread, |d| d.text_color(c("txt"))))
                             .child(div().flex_none().text_color(c("txt3")).text_size(em(0.75)).child(items::row_time(it.at))),
                     )
-                    .child(div().mt(em(0.19)).text_color(c("txt2")).text_size(em(0.8125)).line_clamp(2).when(quote, |d| d.italic()).child(prev))
+                    .child(div().mt(em(0.19)).text_color(c("txt2")).text_size(em(0.8125)).line_clamp(2).child(prev))
                     .when(voted, |d| d.child(chip(&t("inbox.voted"), true)))
                     .when(!more.is_empty(), |d| d.child(chip(&format!("+{}", it.more), false))),
             )
@@ -549,7 +551,7 @@ fn chip(text: &str, star: bool) -> Div {
         .items_center()
         .gap(em(0.25))
         .mt(em(0.44))
-        .w_auto()
+        .self_start()
         .px(em(0.5))
         .py(em(0.125))
         .rounded_full()
@@ -594,17 +596,6 @@ impl Render for InboxPage {
         let n = items::flat(&self.items).iter().filter(|i| !i.pinned).count();
         let meta = if n > 0 { tp(if new > 0 { "inbox.meta.new" } else { "inbox.meta.read" }, &[("k", &new.to_string()), ("n", &n.to_string())]) } else if m.notes.is_some() { t("inbox.meta.allRead") } else { String::new() };
         let k = self.sel.as_ref().and_then(|s| find(&self.items, s)).map(|it| items::accent_of(it, self.model.read(cx), cx));
-        let header = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .px(em(1.0))
-            .h(em(2.2))
-            .border_b_1()
-            .border_color(orbiterm_ui::hair())
-            .child(div().text_color(c("accent-soft")).font_weight(FontWeight::BOLD).child(t("inbox.title")))
-            .child(div().flex_1())
-            .child(div().text_color(c("dim")).text_size(em(0.9)).child(meta));
         let body: AnyElement = if self.items.is_empty() && !matches!(self.entries.first(), Some(Entry::Skeleton)) {
             let offline = self.model.read(cx).notes.is_none();
             self.empty(offline, cx).into_any_element()
@@ -613,7 +604,7 @@ impl Render for InboxPage {
             let show_detail = !narrow || self.reading;
             let list = list(self.list.clone(), cx.processor(|this, ix, _, cx| this.render_entry(ix, cx))).flex_1().min_h_0();
             let pill = (self.waiting > 0).then(|| {
-                pill_btn("nf-fresh", format!("↑ {}", tp("inbox.newCount", &[("n", &self.waiting.to_string())])), true).h(em(1.75)).text_size(em(0.75)).on_click(cx.listener(|this, _, _, cx| {
+                super::parts::fresh_pill("nf-fresh", format!("↑ {}", tp("inbox.newCount", &[("n", &self.waiting.to_string())]))).on_click(cx.listener(|this, _, _, cx| {
                     this.waiting = 0;
                     this.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.0) });
                     cx.notify();
@@ -632,7 +623,7 @@ impl Render for InboxPage {
                             .flex_col()
                             .min_w_0()
                             .min_h_0()
-                            .when(!narrow, |d| d.w(relative(0.36)).min_w(em(20.0)).max_w(em(27.0)).border_r_1().border_color(ca("accent", 0.14)))
+                            .when(!narrow, |d| d.w(em(27.0)).min_w(em(20.0)).border_r_1().border_color(ca("accent", 0.14)))
                             .when(narrow, |d| d.flex_1())
                             .child(self.bar(cx))
                             .child(div().relative().flex_1().min_h_0().px(em(0.5)).child(list.size_full()))
@@ -642,14 +633,11 @@ impl Render for InboxPage {
                 .when(show_detail, |d| d.child(self.detail_pane(narrow, k, window, cx)))
                 .into_any_element()
         };
-        div()
+        orbiterm_ui::panel(t("cloud.view.notifications"), meta)
             .id("inbox")
             .track_focus(&self.focus)
             .key_context("Inbox")
             .size_full()
-            .flex()
-            .flex_col()
-            .bg(c("panel"))
             .text_color(c("txt"))
             .font_family(mono())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
@@ -669,12 +657,11 @@ impl Render for InboxPage {
                 }
                 _ => {}
             }))
-            .child(header)
-            .child(div().flex().flex_col().flex_1().min_h_0().font_family(read_font()).child(body))
+            .child(orbiterm_ui::scope::rem(div().flex().flex_col().flex_1().min_h_0().font_family(read_font()).child(body)))
             .child(
                 canvas(
-                    move |bounds, window, cx| {
-                        let narrow = bounds.size.width <= window.rem_size() * 52.0;
+                    move |bounds, _, cx| {
+                        let narrow = bounds.size.width <= px(16.0 * orbiterm_ui::scope::zoom()) * 52.0;
                         let _ = this.update(cx, |s, cx| {
                             if s.narrow != narrow {
                                 s.narrow = narrow;

@@ -205,6 +205,11 @@ fn activity(since: i64, cx: &App) -> Value {
 
 // ---------- the socket ----------
 
+/// An installed app beside a trial shows it, whichever server each of them talks to (`beside` is only told of the same one).
+fn said_already() -> bool {
+    crate::TRIAL && [false, true].into_iter().any(orbiterm_cloud::takeover::old_app_running)
+}
+
 /// The thread: it holds the line to Discord while the presence is on.
 fn run(said: &Receiver<Say>, tell: impl Fn(bool)) {
     let (mut on, mut next) = (false, None);
@@ -218,11 +223,11 @@ fn run(said: &Receiver<Say>, tell: impl Fn(bool)) {
             hear(say, &mut on, &mut next);
             continue;
         }
-        if let Some(mut line) = Line::open() {
+        if let Some(mut line) = (!said_already()).then(Line::open).flatten() {
             next = None;
             tell(true);
             let mut last: Option<Instant> = None;
-            while on && line.look().is_ok() {
+            while on && line.look().is_ok() && !said_already() {
                 let wait = if next.is_some() { last.map_or(Duration::ZERO, |l| APART.saturating_sub(l.elapsed())) } else { AGAIN };
                 if wait.is_zero() {
                     let shown: Value = next.take().and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default();

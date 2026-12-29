@@ -651,13 +651,13 @@ impl Render for ShareCard {
 /// Share your week: Last week | This week when last week has your place.
 pub fn open(window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ShareCard::new(None, false, cx));
-    layer::sheet(view, window, cx);
+    layer::sheet_deep(view, (0.6, 6.0), window, cx);
 }
 
 /// The card of one week (a Monday) with no switch: the board's own week.
 pub fn open_week(week: &str, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| ShareCard::new(Some(week.to_owned()), false, cx));
-    layer::sheet(view, window, cx);
+    layer::sheet_deep(view, (0.6, 6.0), window, cx);
 }
 
 /// The card of the week from Monday `start` ("2026-12-21") with its three buttons under it, for the inbox's page

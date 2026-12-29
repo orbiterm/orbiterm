@@ -68,7 +68,7 @@ fn order(status: &str) -> u8 {
 }
 
 /// The engine's waiting text keeps an English prefix as data ("approval: ..."); shown in the user's language.
-fn wait_shown(w: &str) -> String {
+pub fn wait_shown(w: &str) -> String {
     for k in ["approval", "question"] {
         if let Some(what) = w.strip_prefix(&format!("{k}: ")) {
             return tp(&format!("notify.waiting.prefix.{k}"), &[("what", what)]);

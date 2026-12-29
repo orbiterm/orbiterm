@@ -27,16 +27,19 @@ pub fn agy() -> &'static Path {
     DIR.get_or_init(|| home().join(".gemini").join("antigravity-cli"))
 }
 
+const OWN: &str = if option_env!("ORBITERM_RELEASE").is_some() { "orbiterm" } else { "orbiterm-rust" };
+
 fn from_env(key: &str) -> Option<PathBuf> {
     std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
-/// The app's own data. The Rust build keeps its own folder until it takes the place of the Swift and Electron apps, so
-/// trying it can never touch what they have saved. `ORBITERM_DATA_DIR` points it somewhere else.
+/// The app's own data: never the Swift or the Electron app's folder, whose data is copied from there. A trial beside them has
+/// another one than the app that takes their place, so what was tried (on another server) never gets into the real app's.
+/// `ORBITERM_DATA_DIR` points it somewhere else.
 pub fn data() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = from_env("ORBITERM_DATA_DIR").unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| home().to_path_buf()).join("orbiterm-rust"));
+        let dir = from_env("ORBITERM_DATA_DIR").unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| home().to_path_buf()).join(OWN));
         make_private(&dir);
         dir
     })

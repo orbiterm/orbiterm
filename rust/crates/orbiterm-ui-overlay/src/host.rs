@@ -61,8 +61,14 @@ pub trait Host {
     fn event(&self, _ev: crate::Event, _cx: &mut App) {}
 
     /// Activity Monitor (Task Manager on Windows), for Clean Up's "other apps" line.
-    fn open_activity_monitor(&self) {
-        let _ = if cfg!(windows) { std::process::Command::new("taskmgr").spawn() } else { std::process::Command::new("open").args(["-a", "Activity Monitor"]).spawn() };
+    fn open_activity_monitor(&self, cx: &mut App) {
+        if cfg!(windows) {
+            // Through the shell: Windows starts it with an administrator's rights, which a plain start is refused.
+            let root = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
+            cx.open_with_system(&root.join("System32").join("Taskmgr.exe"));
+        } else {
+            let _ = std::process::Command::new("open").args(["-a", "Activity Monitor"]).spawn();
+        }
     }
 }
 

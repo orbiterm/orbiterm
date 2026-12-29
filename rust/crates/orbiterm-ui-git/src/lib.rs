@@ -1,7 +1,7 @@
 //! Orbiterm's Source Control, file editor and worktree screens.
 
 mod card;
-mod codicon;
+pub mod codicon;
 mod data;
 pub mod diffpane;
 pub mod fileedit;

@@ -392,7 +392,13 @@ impl FriendsPage {
             .aria_label(t("cloud.me.cardTip"))
             .tooltip(ui::tip(t("cloud.me.cardTip")))
             .on_click(cx.listener(|this, _, _, cx| this.profile("me", cx)))
-            .child(portrait(who.avatar.as_deref(), &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx))
+            .child(match (who.avatar.as_deref(), level > 0) {
+                (None, true) => match ui::headband::headband(level, cx) {
+                    Some(band) => div().flex_none().w(u(84.0)).h(u(84.0 * 0.4)).child(img(band).size_full()),
+                    None => portrait(None, &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx),
+                },
+                (avatar, _) => portrait(avatar, &who.short, level, 68.0, if on { Ring::On } else { Ring::Off }, cx),
+            })
             .child(
                 div()
                     .flex()
@@ -461,7 +467,9 @@ impl FriendsPage {
     fn add_card(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let value = self.add.read(cx).value().trim().to_owned();
         let ready = HANDLE.is_match(&value);
-        let active = self.add.read(cx).focus_handle(cx).is_focused(window);
+        // The card lights up with its field in focus, and while there are no friends yet (cloud.js `.fr-addc.focus`).
+        let focused = self.add.read(cx).focus_handle(cx).is_focused(window);
+        let active = focused || self.store.read(cx).list.is_empty();
         let handle = self.store.read(cx).who("me", cx).handle;
         let copy = handle.clone();
         let line = |icon: Option<&'static str>, col: &'static str, text: AnyElement| div().flex().items_center().gap(u(7.0)).min_w_0().text_color(c(col)).children(icon.map(|i| ui::icon(i, 14.0 / ui::TEXT, c(col)))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text));
@@ -484,6 +492,7 @@ impl FriendsPage {
             .border_1()
             .border_color(if active { c("accent") } else { ca("accent", 0.38) })
             .bg(ca("accent", 0.06))
+            .when(active, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.14), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(3.0), inset: false }, BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }]))
             .map(|d| if self.width <= 1180.0 { d.w_full() } else { d.flex_none().w(u((self.width * 0.42).min(600.0))) })
             .child(
                 div()
@@ -633,7 +642,7 @@ impl FriendsPage {
             .border_1()
             .border_color(ca(color, if incoming { 0.55 } else { 0.45 }))
             .cursor(pointer())
-            .map(|d| if incoming { d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.17), 0.0), linear_color_stop(ca("accent", 0.05), 0.8))) } else { d.border_dashed().bg(ca("amber", 0.035)) })
+            .map(|d| if incoming { d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.17), 0.0), linear_color_stop(ca("accent", 0.05), 0.8))).shadow(vec![BoxShadow { color: ca("accent", 0.06), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }, BoxShadow { color: ca("accent", 0.1), offset: point(px(0.0), px(8.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }]) } else { d.border_dashed().bg(ca("amber", 0.035)) })
             .hover(move |s| s.border_color(ca(color, 0.8)))
             .when(fresh, |d| d.border_color(c("accent")).child(div().absolute().inset(u(-5.0)).rounded(u(15.0)).border(u(4.0)).border_color(ca("accent", 0.18))))
             .when(going, |d| d.opacity(0.5))
@@ -794,7 +803,7 @@ impl FriendsPage {
                             }).min_w_0().overflow_hidden().text_ellipsis().italic().font_weight(FontWeight::MEDIUM).text_size(u(12.5)).text_color(c("txt3")).child(tag))
                             .when(f.admin, |d| d.child(admin_mark()))
                             .children(badge.map(|b| div().flex_none().child(b)))
-                            .when(f.fire >= 2, |d| d.child(div().id("five").flex_none().text_size(u(11.0)).tooltip(ui::tip(t("leaderboard.fire.fiveDays"))).child("5🔥")))
+                            .when(f.fire >= 2, |d| d.child(div().id("five").flex_none().px(u(5.0)).rounded(u(3.0)).border_1().border_color(rgba(0x96c8fff2)).bg(rgba(0x040a24d1)).text_color(white()).font_family(sans()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(10.0)).line_height(u(14.0)).tooltip(ui::tip(t("leaderboard.fire.fiveDays"))).child("5🔥")))
                             .when(count > 0, |d| d.child(div().ml_auto().pl(u(4.0)).flex_none().child(count_chip(count)))),
                     )
                     .child(self.sub(f))
@@ -979,6 +988,7 @@ fn field(input: &Entity<InputState>, on: bool, height: f32) -> Div {
         .border_1()
         .border_color(ca("accent", if on { 0.8 } else { 0.24 }))
         .bg(black().opacity(if on { 0.42 } else { 0.34 }))
+        .when(on, |d| d.shadow(vec![BoxShadow { color: ca("accent", 0.14), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(3.0), inset: false }]))
         .font_family(sans())
         .text_size(u(13.0))
         .text_color(c("hi"))
@@ -1127,7 +1137,8 @@ impl Render for FriendsPage {
                             .child(
                                 canvas(
                                     move |b, window, cx| {
-                                        let width = (b.size.width / window.rem_size() * ui::TEXT).round();
+                                        // The panel's 1 px borders are inside main's 906 px body: its container is 2 px wider than this box.
+                                        let width = ((b.size.width + px(2.0)) / window.rem_size() * ui::TEXT).round();
                                         if width != known {
                                             cx.defer(move |cx| {
                                                 let _ = this.update(cx, |p, cx| {

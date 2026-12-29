@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
-use orbiterm_ui::{c, ca, em, icon, icons, layer, mono, one_line, shape};
+use orbiterm_ui::{c, ca, em, icon, icons, layer, mono, shape};
 use std::rc::Rc;
 
 /// A size in the page's pixels, larger with the app's text.
@@ -54,7 +54,7 @@ pub fn label(title: impl IntoElement, hint: impl Into<SharedString>) -> Div {
         .flex_1()
         .min_w_0()
         .gap(u(3.0))
-        .child(div().text_color(c("txt")).text_size(u(14.0)).font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().text_color(c("txt")).text_size(u(14.0)).line_height(relative(1.19)).font_weight(FontWeight::MEDIUM).child(title))
         .when(!hint.is_empty(), |d| d.child(div().text_color(c("txt3")).text_size(u(12.5)).line_height(relative(1.4)).child(hint)))
 }
 
@@ -84,7 +84,7 @@ pub fn title(name: impl Into<SharedString>, lead: impl Into<SharedString>) -> Di
         .flex()
         .flex_col()
         .gap(u(4.0))
-        .child(div().text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)).child(name.into()))
+        .child(shape::spaced(&name.into(), 0.03, u(20.0)).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)))
         .when(!lead.is_empty(), |d| d.child(div().text_color(c("txt3")).text_size(u(13.0)).child(lead)))
 }
 
@@ -105,7 +105,7 @@ pub fn tag(text: impl Into<SharedString>) -> Div {
         .font_family(mono())
         .font_weight(FontWeight::MEDIUM)
         .text_size(u(11.0))
-        .line_height(relative(1.2))
+        .line_height(relative(1.0))
         .py(px(1.0))
         .child(text.into())
 }
@@ -303,6 +303,11 @@ pub fn linked(id: impl Into<ElementId>, text: String, ranges: Vec<std::ops::Rang
 /// The ground of a sheet of ours: the rest of the window dimmed, the sheet in the middle. A click beside it or Esc closes it;
 /// `free` false: nothing does. For `layer::sheet_bare`.
 pub fn over(free: bool, focus: &FocusHandle) -> Stateful<Div> {
+    over_dimmed(free, focus, 0.5)
+}
+
+/// `over` with the dimming of your own page: its alpha (the blur goes on the result with `.backdrop(blur, 1.0, px(0.0))`).
+pub fn over_dimmed(free: bool, focus: &FocusHandle, alpha: f32) -> Stateful<Div> {
     div()
         .id("sheet-ground")
         .key_context("Sheet")
@@ -311,7 +316,7 @@ pub fn over(free: bool, focus: &FocusHandle) -> Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .bg(black().opacity(0.55))
+        .bg(black().opacity(alpha))
         .on_key_down(move |ev, window, cx| {
             match ev.keystroke.key.as_str() {
                 "escape" if free => layer::close_sheet(window, cx),
@@ -324,9 +329,28 @@ pub fn over(free: bool, focus: &FocusHandle) -> Stateful<Div> {
         .when(free, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| layer::close_sheet(window, cx)))
 }
 
+const LOGO: &[u8] = include_bytes!("../../../../mac/Resources/web/logo.png");
+
+struct Logo(Option<std::sync::Arc<RenderImage>>);
+impl Global for Logo {}
+
+/// The app's logo as a picture, decoded once.
+pub fn logo(cx: &mut App) -> Option<std::sync::Arc<RenderImage>> {
+    if cx.try_global::<Logo>().is_none() {
+        let made = orbiterm_ui::pictures::decode(LOGO, 96).ok().map(std::sync::Arc::new);
+        cx.set_global(Logo(made));
+    }
+    cx.global::<Logo>().0.clone()
+}
+
+/// The glass of a dialog: dark from the top, the accent's glow in the top two fifths.
+pub fn glass(d: Div) -> Div {
+    orbiterm_ui::layer::dialog_ground(d)
+}
+
 /// The sheet itself, as wide as asked where there is room.
 pub fn sheet(width: Rems) -> Stateful<Div> {
-    div()
+    glass(div())
         .id("sheet-frame")
         .role(Role::Dialog)
         .relative()
@@ -335,11 +359,13 @@ pub fn sheet(width: Rems) -> Stateful<Div> {
         .w(width)
         .max_w(relative(0.94))
         .max_h(relative(0.9))
-        .rounded(u(12.0))
-        .border_2()
-        .border_color(ca("accent", 0.7))
-        .bg(c("surface"))
-        .shadow_lg()
+        .rounded(px(12.0))
+        // `.pk-border` is laid over the content, not beside it: the border takes no room.
+        .child(orbiterm_ui::edge::over_border_turning(5.0, 12.0, 2.0, 0.0))
+        .shadow(vec![
+            BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(30.0)), blur_radius: px(90.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
+        ])
         .text_color(c("txt"))
         .font_family(mono())
         .text_size(u(12.0))
@@ -348,8 +374,20 @@ pub fn sheet(width: Rems) -> Stateful<Div> {
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// A sheet's title bar; more can stand after the title.
-pub fn sheet_title(title: impl Into<SharedString>) -> Div {
+/// A window's three lights: the red one closes the sheet on top, the other two are dim.
+pub fn lights() -> Div {
+    let light = || div().flex_none().size(u(12.0)).rounded_full().bg(white().opacity(0.16));
+    div()
+        .flex()
+        .gap(u(8.0))
+        .mr(u(4.0))
+        .child(div().id("sheet-close").flex_none().size(u(12.0)).rounded_full().bg(rgb(0xff5f57)).cursor(shape::pointer()).aria_label(orbiterm_base::t("common.close")).on_click(|_, window, cx| layer::close_sheet(window, cx)))
+        .child(light())
+        .child(light())
+}
+
+/// The title bar of a sheet: the logo and the name, with the window's lights where today's page has them.
+pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool, cx: &mut App) -> Div {
     div()
         .flex()
         .flex_none()
@@ -358,8 +396,12 @@ pub fn sheet_title(title: impl Into<SharedString>) -> Div {
         .h(u(34.0))
         .px(u(14.0))
         .rounded_t(u(10.0))
+        .relative()
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
-        .child(shape::spaced(&title.into(), 0.14, u(12.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
+        .child(orbiterm_ui::chrome::title_grid())
+        .when(with_lights, |d| d.child(lights()))
+        .children(logo(cx).map(|l| img(l).h(u(16.0)).w(u(16.0 * 404.0 / 320.0)).flex_none()))
+        .child(shape::spaced(&title.into(), 0.14, u(12.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).line_height(relative(1.4)))
 }
 
 /// The bar at a sheet's bottom: a note, then its buttons (`foot_button`).
@@ -375,7 +417,8 @@ pub fn sheet_foot(note: impl Into<SharedString>) -> Div {
         .border_color(ca("accent", 0.3))
         .bg(black().opacity(0.3))
         .rounded_b(u(10.0))
-        .child(one_line(note).flex_1().text_color(c("dim")))
+        // `.pk-sel`: clipped, not shortened with dots.
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(note.into()))
 }
 
 pub fn foot_button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Look, able: bool, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {

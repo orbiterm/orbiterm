@@ -3,7 +3,7 @@
 
 use crate::home::panels::{cat_color, cat_label, waiting_text};
 use crate::hub::Hub;
-use crate::{accounts, worktrees};
+use crate::{accounts, native, ride, windrag, worktrees};
 use crate::ui::{self, shape, c, ca, em, fmt, icon, icons, one_line};
 use crate::workspace::{PaneDrag, Workspace};
 use gpui::prelude::*;
@@ -26,10 +26,17 @@ pub struct Facts {
     pub starting: Option<&'static str>,
     /// How wide it is drawn, in em: what matters less goes first when there is little room.
     pub width: f32,
+    /// Whether its files (env) are open in place of the terminal.
+    pub env_open: bool,
+    /// It ended and its window stays, saying so.
+    pub ended: bool,
 }
 
 impl Facts {
     pub fn status(&self) -> &str {
+        if self.ended {
+            return "ended";
+        }
         match &self.brief {
             Some(b) => &b.status,
             None if self.starting.is_some() => "starting",
@@ -150,8 +157,15 @@ fn names(f: &Facts) -> (String, String) {
     }
 }
 
-/// The head of a terminal that has its tab to itself.
-pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
+/// Something in the title row that is pressed itself: the window isn't dragged by it.
+fn pressed(button: AnyElement) -> Div {
+    div().flex_none().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(button)
+}
+
+/// The head of a terminal window. With two or more tabs each tab's chip tells its own figures (`tabs`), and with split panes each pane's
+/// bar does and has its own buttons (`split`): the window's head then keeps what is the window's (the ChatWindow's HUDRow).
+pub fn head(f: &Facts, starred: bool, titled: bool, tabs: bool, split: bool, window: &Window, cx: &mut Context<Workspace>) -> Div {
+    let per_tab = tabs || split;
     let (status, now) = (f.status(), now_ms());
     let color = status_color(status);
     let (name, title) = names(f);
@@ -187,39 +201,53 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
         .gap(em(0.6))
         .h(em(2.4))
         .px(em(0.9))
+        .when(titled, |d| d.pl(crate::window::title_left(window)).pr(crate::window::title_right()))
+        // Windows moves a window by this area itself.
+        .when(titled, |d| d.window_control_area(WindowControlArea::Drag))
+        .when(titled && cfg!(target_os = "macos"), |d| {
+            d.on_mouse_down(MouseButton::Left, cx.listener(|_, ev: &MouseDownEvent, window, cx| {
+                if ev.click_count == 2 {
+                    return window.titlebar_double_click();
+                }
+                windrag::moved(&cx.entity(), native::place(window), window, cx);
+                ride::drag(window, cx);
+            }))
+        })
         .bg(linear_gradient(180.0, linear_color_stop(color.opacity(0.14), 0.0), linear_color_stop(color.opacity(0.0), 1.0)))
         .children(stamp.and_then(|_| shape::header_ground()))
         .map(|d| match stamp {
             Some(mark) => d.child(stencil(mark.into(), 1.15).text_color(c("accent"))).child(stencil(shape::upper(&fmt::clip(&name, 40)), 0.92).text_color(hi)),
             None => d.child(icon(icons::HEX, 0.95, color)).child(div().flex_none().text_color(c("accent")).font_weight(FontWeight::BOLD).child(fmt::clip(&name, 40))),
         })
-        .children(worktree)
-        .children(account)
+        .children(worktree.map(pressed))
+        .children(account.map(pressed))
         .child(div().flex_none().text_color(dim).child("·"))
         .child(one_line(title).flex_1().text_color(hi))
-        .children(ship)
+        .children(ship.map(pressed))
         .child(pill);
 
     let mut row = div().flex().items_center().gap(em(1.1)).h(em(2.25)).px(em(0.9)).bg(black().opacity(0.16)).border_t_1().border_b_1().border_color(color.opacity(0.28)).text_size(em(0.82)).text_color(c("dim"));
     row = match &f.brief {
         Some(b) => row
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(em(0.5))
-                    .child(t("chat.hud.ctx"))
-                    .child(context(b, if f.width > 56.0 { 110.0 } else { 60.0 }))
-                    .child(div().text_color(c("txt")).child(if b.ctx_max > 0.0 { format!("{} / {}", fmt::tokens(b.ctx as f64), fmt::tokens(b.ctx_max)) } else { fmt::tokens(b.ctx as f64) })),
-            )
-            .when(!b.model.is_empty() && f.width > 45.0, |d| {
+            .when(!per_tab, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(em(0.5))
+                        .child(t("chat.hud.ctx"))
+                        .child(context(b, if f.width > 56.0 { 110.0 } else { 60.0 }))
+                        .child(div().text_color(c("txt")).child(if b.ctx_max > 0.0 { format!("{} / {}", fmt::tokens(b.ctx as f64), fmt::tokens(b.ctx_max)) } else { fmt::tokens(b.ctx as f64) })),
+                )
+            })
+            .when(!b.model.is_empty() && f.width > 45.0 && !split, |d| {
                 d.child(div().flex_none().child(if b.effort.is_empty() { b.model.clone() } else { format!("{} · {}", b.model, b.effort) }))
             })
             // Only Claude's is priced: another AI would show a $0 it didn't cost.
-            .when(!b.id.starts_with("ai:"), |d| d.child(div().flex_none().text_color(c("amber")).font_weight(FontWeight::SEMIBOLD).child(fmt::usd(b.cost))))
-            .child(counts(b))
-            .when(!b.action_name.is_empty(), |d| {
+            .when(!b.id.starts_with("ai:") && !split, |d| d.child(div().flex_none().text_color(c("amber")).font_weight(FontWeight::SEMIBOLD).child(fmt::usd(b.cost))))
+            .when(!per_tab, |d| d.child(counts(b)))
+            .when(!b.action_name.is_empty() && !split, |d| {
                 let label = if streamer::on() { streamer::call(&b.action_cat, &b.action_label) } else { b.action_label.clone() };
                 d.child(
                     div()
@@ -232,7 +260,7 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
                         .child(div().flex_none().child(fmt::duration(now - b.action_since))),
                 )
             })
-            .when(b.action_name.is_empty(), |d| d.child(div().flex_1())),
+            .when(b.action_name.is_empty() || split, |d| d.child(div().flex_1())),
         None => {
             let text = match f.starting {
                 Some(ai) => tp("chat.hud.starting", &[("ai", ai)]),
@@ -243,21 +271,28 @@ pub fn head(f: &Facts, starred: bool, cx: &mut Context<Workspace>) -> Div {
     };
     let mut buttons = div().flex().flex_none().items_center().gap(em(0.4));
     if let Some(b) = &f.brief {
-        row = row.when(!b.spark.is_empty() && f.width > 72.0, |d| d.child(spark(&b.spark, color)));
-        buttons = buttons
-            .child(square("copy-reply", Ok(icons::COPY), false, false, keyed("chat.help.copyReply", "copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)))
-            .child(square("read-reply", Err(t("chat.reader.button")), false, false, keyed("chat.help.speedRead", "speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
+        row = row.when(!b.spark.is_empty() && f.width > 72.0 && !split, |d| d.child(spark(&b.spark, color)));
+        if !split {
+            buttons = buttons
+                .child(square("copy-reply", Ok(icons::COPY), false, false, keyed("chat.help.copyReply", "copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)))
+                .child(square("read-reply", Err(t("chat.reader.button")), false, false, keyed("chat.help.speedRead", "speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
+        }
     }
     let (dot, help) = env_facts(f, cx);
-    buttons = buttons.child(square("env", Err("env".into()), false, dot, help, c("amber")).on_click(act(f.id, Workspace::env_files, cx)));
-    if f.brief.is_some() {
+    if !split || f.env_open {
+        buttons = buttons.child(square("env", Err("env".into()), false, dot, help, c("amber")).on_click(act(f.id, Workspace::env_files, cx)));
+    }
+    if f.brief.is_some() && !per_tab {
         let help = t(if starred { "chat.help.favRemove" } else { "chat.help.favAdd" });
         buttons = buttons.child(square("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), starred, false, help, c("amber")).on_click(act(f.id, Workspace::star, cx)));
     }
     let pinned = crate::pin::is(cx.entity_id(), cx);
     buttons = buttons.child(square("pin", Ok(icons::PIN), pinned, false, t(if pinned { "chat.help.pinOff" } else { "chat.help.pinOn" }), color).on_click(act(f.id, pin, cx)));
     let end = t(if f.brief.is_some() { "chat.help.endChat" } else if cfg!(windows) { "chat.help.endTerminalWin" } else { "chat.help.endTerminal" });
-    buttons = buttons.child(square("end", Ok(icons::POWER), false, false, end, c("red")).on_click(act(f.id, Workspace::ask_end, cx)));
+    // With two or more tabs the × of each chip ends that tab, and each pane's bar has its own end: the window's would be ambiguous.
+    if !per_tab {
+        buttons = buttons.child(square("end", Ok(icons::POWER), false, false, end, c("red")).on_click(act(f.id, Workspace::ask_end, cx)));
+    }
     div().flex_none().w_full().child(first).child(row.child(buttons))
 }
 
@@ -274,6 +309,10 @@ fn keyed(key: &str, action: &str) -> String {
 
 /// Whether the env button has a dot (edits not saved, a friend's change not looked at), and what it says.
 fn env_facts(f: &Facts, cx: &App) -> (bool, String) {
+    // Open, the button goes back to the terminal.
+    if f.env_open {
+        return (false, t(if cfg!(windows) { "env.tip.back" } else { "chat.help.envBack" }));
+    }
     let (unsaved, unseen) = (env::unsaved(&f.cwd, cx), env::unseen(&f.cwd, cx));
     let more = if unsaved { t("chat.help.envUnsaved") } else { String::new() };
     // Windows names its own keys (Ctrl+Shift+E), as env.js does.
@@ -358,7 +397,7 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, cx: &mut Contex
             d.child(small("star", Ok(if starred { icons::STAR_FILL } else { icons::STAR }), help, c(if starred { "amber" } else { "accent-soft" })).on_click(act(id, Workspace::star, cx)))
         })
         .child(small("pin", Ok(icons::PIN), t(if pinned { "tabs.unpin" } else { "tabs.pin" }), c(if pinned { "accent" } else { "accent-soft" })).on_click(act(id, pin, cx)))
-        .child(small("close", Ok(icons::CLOSE), t("tabs.endChat"), ink).on_click(act(id, Workspace::ask_close_pane, cx)))
+        .child(small("close", Ok(icons::CLOSE), t(if cfg!(windows) { "chat.help.endSeveral" } else { "tabs.endChat" }), ink).on_click(act(id, Workspace::ask_close_pane, cx)))
 }
 
 /// The pin: the window keeps above every other app's.

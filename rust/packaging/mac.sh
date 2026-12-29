@@ -111,14 +111,16 @@ done
 iconutil -c icns "$WORK/AppIcon.iconset" -o "$APP/Contents/Resources/AppIcon.icns"
 
 # Contents/Resources: exactly what the program looks up.
-#   web/      orbiterm-web's resource_dir(): Resources/web, found by map.html. Without Viktoria's files, which the app downloads
-#             (as build-app.sh leaves them out), and the attack video.
+#   web/      the Orbited page's own files (orbiterm-ui-profile story.rs FILES), found as Resources/web. Nothing else of the old
+#             web folder: no Viktoria files, no attack video.
 #   rtk       crates/orbiterm/src/joins.rs resource("rtk"): the token saver (a file), with its license beside it.
 #   caveman/  resource("caveman"): rules.md and remind.json.
 # The sounds, fonts, pictures and translations are inside the program (include_bytes!).
 R="$APP/Contents/Resources"
-rsync -a --exclude '/mascot/vrm' --exclude '/mascot/live2d' --exclude '/attack3d/show.webm' --exclude '/attack3d/video.js' --exclude '.DS_Store' \
-  "$MAC/Resources/web/" "$R/web/"
+for F in wrapped.js wrapped.css orbited-music.js themes/fonts/Geist-Variable.woff2 themes/fonts/GeistMono-SemiBold.woff2; do
+  mkdir -p "$R/web/$(dirname "$F")"
+  cp "$MAC/Resources/web/$F" "$R/web/$F"
+done
 cp -R "$MAC/Resources/caveman" "$R/caveman"
 if [ -x "$RTK" ]; then
   cp "$RTK" "$R/rtk"

@@ -156,6 +156,7 @@ pub fn inspect(state: &mut SessionState, nearest: Option<&NearestBrief>, tool_ru
 }
 
 /// One live session of the app, as the snapshot asks about it.
+#[derive(Clone)]
 pub struct LiveSession {
     pub name: String,
     /// The folder it was started in.

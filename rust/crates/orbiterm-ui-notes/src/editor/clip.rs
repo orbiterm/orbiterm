@@ -226,6 +226,29 @@ impl NoteEditor {
         }
     }
 
+    /// What the hidden value says when it is pointed at: how to show it, or that it is hidden for everyone in the note.
+    pub(crate) fn secret_tip(&mut self, window: &mut Window) -> Vec<AnyElement> {
+        let Some((b, s, e)) = self.capsule.as_ref().map(|k| k.at) else { return Vec::new() };
+        if self.blocks.get(b).is_none_or(|x| len16(&x.text) < e) || !self.blocks[b].has_text() {
+            return Vec::new();
+        }
+        let shaped = self.shaped(b, window);
+        let Some(run) = shaped.masks.iter().find(|m| m.s == s && m.e == e) else { return Vec::new() };
+        let tip = t(if run.man { "notes.secret.tipHidden" } else { "notes.secret.tip" });
+        let rects = shaped.span_rects(&self.blocks[b].text, s, e);
+        let lh = shaped.line_h;
+        let g = super::geom(&self.blocks[b], self.unit, b == 0);
+        let top = self.tops[b] + g.top + g.pad_t;
+        rects
+            .into_iter()
+            .enumerate()
+            .map(|(i, (rx, ry, rw))| {
+                let at = self.on_window(g.x + rx, top + ry) - self.area.origin;
+                div().id(("secret-tip", i)).absolute().left(at.x).top(at.y).w(px(rw)).h(px(lh)).tooltip(orbiterm_ui::tip(tip.clone())).into_any_element()
+            })
+            .collect()
+    }
+
     pub(crate) fn render_capsule(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if f32::from(self.area.size.height) <= 0.0 || self.menu.is_some() {
             return None;

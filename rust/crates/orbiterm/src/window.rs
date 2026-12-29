@@ -4,13 +4,14 @@ use crate::activity::Activity;
 use crate::chats::{ChatsEvent, ChatsView};
 use crate::cleanup;
 use crate::desk::{self, Desk, DeskEvent};
-use crate::home::Home;
+use crate::home::{Home, Ticker};
 use crate::home::layout::Layout;
 use crate::hub::{Hub, HubEvent, Shell};
 use crate::{look, native, outside};
 use crate::pages::{Frame, Handle};
 use crate::restore::{self, Keeper};
 use crate::top::{self, TopBar};
+use crate::ui::scope::cpx;
 use crate::ui::{self, ask, ask::Kind, c, ca, em, fmt, mono};
 use crate::workspace::{Workspace, shell_in};
 use gpui::prelude::*;
@@ -25,10 +26,14 @@ use orbiterm_ui::{modes, party};
 use orbiterm_ui_messages::banner::RequestBanner;
 use orbiterm_ui_messages::store::Messages;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 actions!(app, [ToggleChats, BiggerText, SmallerText, DefaultText]);
+
+/// How long the window's edge stays red when a chat begins to need the user.
+const EDGE: Duration = Duration::from_millis(1300);
 
 /// The main window, for the screens that ask something of it.
 struct Main(WeakEntity<MainWindow>);
@@ -41,12 +46,16 @@ pub fn with_main(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWind
     if handle == window.window_handle() {
         return main.update(cx, |w, cx| f(w, window, cx));
     }
-    cx.defer(move |cx| {
-        let _ = handle.update(cx, |_, window, cx| {
-            window.activate_window();
-            main.update(cx, |w, cx| f(w, window, cx));
-        });
-    });
+    in_main(cx, move |window, cx| main.update(cx, |w, cx| f(w, window, cx)));
+}
+
+/// The same without bringing it to the front: what it does shows in another window.
+fn behind(window: &mut Window, cx: &mut App, f: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static) {
+    let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) else { return };
+    if main.read(cx).handle == window.window_handle() {
+        return main.update(cx, |w, cx| f(w, window, cx));
+    }
+    quietly(cx, move |window, cx| main.update(cx, |w, cx| f(w, window, cx)));
 }
 
 fn place_file() -> PathBuf {
@@ -55,13 +64,32 @@ fn place_file() -> PathBuf {
 
 /// Where the main window was when the app was last used.
 pub fn last_place(cx: &App) -> WindowBounds {
-    let saved: Value = std::fs::read(place_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let saved: Value = std::fs::read(place_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).or_else(|| older_place(cx)).unwrap_or_default();
     let bounds = desk::placed(&saved["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(1240.0), px(780.0)), cx));
     match saved["state"].as_str() {
         Some("full") => WindowBounds::Fullscreen(bounds),
         Some("max") => WindowBounds::Maximized(bounds),
         _ => WindowBounds::Windowed(bounds),
     }
+}
+
+/// Where the older app's dashboard was, as `write_place` would have kept it. The Mac's text has the place from below and the
+/// screen's own after it; Windows' has names.
+fn older_place(cx: &App) -> Option<Value> {
+    let kept = orbiterm_base::prefs::get(orbiterm_model::import::PLACE)?;
+    let [x, y, w, h] = match kept.as_str() {
+        Some(text) => {
+            let n: Vec<f64> = text.split_whitespace().take(4).filter_map(|n| n.parse().ok()).collect();
+            let [x, y, w, h] = n[..] else { return None };
+            [x, f64::from(f32::from(cx.primary_display()?.bounds().size.height)) - y - h, w, h]
+        }
+        None => {
+            let n = |k: &str| kept[k].as_f64();
+            [n("x")?, n("y")?, n("width")?, n("height")?]
+        }
+    };
+    let b = desk::placed(&json!([x, y, w, h]), cx)?;
+    Some(json!({ "bounds": desk::numbers(desk::whole_near(b, b.center(), cx)), "state": if kept["maximized"] == true { "max" } else { "" } }))
 }
 
 fn write_place(place: WindowBounds) {
@@ -79,9 +107,19 @@ fn write_place(place: WindowBounds) {
 /// The main window in front, for the Dock's icon and the menus.
 pub fn show_main(cx: &mut App) {
     if let Some(handle) = main_window(cx) {
-        cx.activate(true);
-        let _ = handle.update(cx, |_, window, _| window.activate_window());
+        let _ = handle.update(cx, |_, window, cx| come_up(window, true, cx));
+        if cfg!(windows) {
+            crate::watch::number(cx);
+        }
     }
+}
+
+/// To the front with the keys (and the app with it), also from where `close_main` put it.
+pub fn come_up(window: &Window, app: bool, cx: &App) {
+    if cfg!(windows) && !window.is_visible() && std::env::var_os("ORBITERM_HIDDEN").is_none() {
+        native::away(window, false);
+    }
+    native::to_front(window, app, cx);
 }
 
 /// Something of the main window's, which comes to the front for it.
@@ -141,39 +179,17 @@ fn open_file(path: &Path, line: Option<u32>, terminal: bool, window: &mut Window
 /// The bell of a terminal in `window`: the system's beep, and on Windows (at most once a second, as a program spilling bells
 /// would be heard otherwise) the window's taskbar button flashes while another window has the keys.
 pub fn bell(window: &Window) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = window;
-        unsafe extern "C" {
-            fn NSBeep();
+    if cfg!(windows) {
+        thread_local!(static LAST: Cell<Option<Instant>> = const { Cell::new(None) });
+        if LAST.get().is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
         }
-        // SAFETY: AppKit's own function, which takes nothing.
-        unsafe { NSBeep() };
-    }
-    #[cfg(windows)]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        use std::cell::Cell;
-        use std::time::Instant;
-        use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
-        thread_local! {
-            static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
-        }
-        if LAST.get().is_none_or(|at| at.elapsed() >= Duration::from_secs(1)) {
-            LAST.set(Some(Instant::now()));
-            // SAFETY: MB_OK (0) is the system's default sound.
-            unsafe { MessageBeep(0) };
-        }
-        if !window.is_window_active()
-            && let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(h) = handle.as_raw()
-        {
-            let info = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: h.hwnd.get() as _, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: u32::MAX, dwTimeout: 0 };
-            // SAFETY: `info` is filled in whole, for a window that lives.
-            unsafe { FlashWindowEx(&info) };
+        LAST.set(Some(Instant::now()));
+        if !window.is_window_active() {
+            native::attend(Some(window));
         }
     }
+    native::beep();
 }
 
 /// ⌘F outside a terminal: the search of the chats, on Friends the search of the friends. False: the screen in front has a
@@ -202,14 +218,6 @@ pub fn find(cx: &mut App) -> bool {
     true
 }
 
-/// ⇧⌘T in a window with nothing of its own to bring back: what was closed last, the other windows too.
-pub fn undo_close(cx: &mut App) {
-    if let Some(main) = cx.try_global::<Main>().and_then(|m| m.0.upgrade()) {
-        let (workspace, handle) = (main.read(cx).workspace.clone(), main.read(cx).handle);
-        let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.undo_close(window, cx)));
-    }
-}
-
 /// A chat that runs in another app's terminal, brought to the front there. False: it runs in ours, in another Orbiterm, or
 /// not at all.
 pub fn show_outside(id: &str, cx: &mut App) -> bool {
@@ -224,34 +232,40 @@ pub fn shown(cx: &mut App) -> bool {
     main_window(cx).is_some_and(|h| h.update(cx, |_, window, _| window.is_visible()).unwrap_or(false))
 }
 
-/// Closing the main window. On the Mac it only goes from the screen: everything in it goes on, and the Dock's icon brings it
-/// back. On Windows, where nothing would, it is the way to quit.
-pub fn close_main(window: &mut Window, cx: &mut App) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = cx;
-        order_out(window);
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = window;
-        cx.defer(|cx| crate::quit::quit(false, cx));
-    }
+/// Windows: whether the main window was closed (`close_main`). Minimised it isn't, though GPUI doesn't call it visible then; nor
+/// is the one of a hidden run.
+fn put_away(cx: &mut App) -> bool {
+    std::env::var_os("ORBITERM_HIDDEN").is_none()
+        && main_window(cx).is_some_and(|h| h.update(cx, |_, window, _| !window.is_visible() && !native::minimized(window)).unwrap_or(false))
 }
 
-/// Takes a window off the screen without closing it: GPUI can only hide the whole app.
-#[cfg(target_os = "macos")]
-fn order_out(window: &Window) {
-    use objc2::{msg_send, runtime::AnyObject};
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
-    if let RawWindowHandle::AppKit(h) = handle.as_raw() {
-        unsafe {
-            let view = h.ns_view.as_ptr().cast::<AnyObject>();
-            let own: *mut AnyObject = msg_send![view, window];
-            let _: () = msg_send![own, orderOut: std::ptr::null::<AnyObject>()];
-        }
+/// Closing the main window. It only goes from the screen, and the chats go on: the Mac's Dock icon brings it back, on Windows starting
+/// the app again. With no chat or terminal left there is nothing Windows would keep it for: it quits.
+pub fn close_main(window: &mut Window, cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        return native::away(window, true);
     }
+    cx.defer(|cx| {
+        if desk::idle(cx) {
+            return crate::quit::quit(false, cx);
+        }
+        // Windows takes the windows it owns along.
+        crate::ride::release_all(cx);
+        quietly(cx, |window, cx| {
+            native::away(window, true);
+            cx.defer(crate::watch::number);
+        });
+    });
+}
+
+/// Where a window's header starts, to leave the Mac's traffic lights their place (main puts them 78 points in).
+pub fn title_left(window: &Window) -> Pixels {
+    if cfg!(target_os = "macos") && !window.is_fullscreen() { px(78.0) } else { px(10.0) }
+}
+
+/// What the Windows buttons take at the right end.
+pub fn title_right() -> Pixels {
+    if cfg!(windows) { px(3.0 * ui::caption::WIDTH + 6.0) } else { px(10.0) }
 }
 
 /// The bar at the top of a window that holds it: it moves the window, a double click enlarges it.
@@ -342,16 +356,12 @@ impl Frame for Tabs {
 
     fn open_chat(&self, id: &str, window: &mut Window, cx: &mut App) {
         let id = id.to_owned();
-        window.defer(cx, move |window, cx| with_main(window, cx, move |w, window, cx| w.open_chat(&id, false, window, cx)));
+        window.defer(cx, move |window, cx| behind(window, cx, move |w, window, cx| w.open_chat(&id, false, window, cx)));
     }
 
-    fn open_terminal(&self, cwd: &Path, command: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
+    fn open_terminal(&self, cwd: &Path, command: Option<Vec<String>>, _: &mut Window, cx: &mut App) {
         let cwd = cwd.to_path_buf();
-        window.defer(cx, move |window, cx| {
-            with_main(window, cx, move |w, window, cx| {
-                w.workspace.update(cx, |w, cx| w.open(Launch { command, ..shell_in(cwd) }, false, window, cx));
-            });
-        });
+        cx.defer(move |cx| _ = desk::start(Launch { command, ..shell_in(cwd) }, cx));
     }
 
     fn front_dir(&self, cx: &App) -> PathBuf {
@@ -376,6 +386,7 @@ pub struct MainWindow {
     chats: Entity<ChatsView>,
     top: Entity<TopBar>,
     activity: Entity<Activity>,
+    ticker: Entity<Ticker>,
     layout: Entity<Layout>,
     hub: Entity<Hub>,
     desk: Entity<Desk>,
@@ -388,17 +399,26 @@ pub struct MainWindow {
     /// Somebody asks to be friends, under the top bar.
     request: Entity<RequestBanner>,
     title: String,
+    /// The window's edge is red for a moment: a chat began to need the user. Which time it is, and what ends it.
+    edge: Option<(usize, Task<()>)>,
+    /// Where the workspace was drawn last.
+    room: std::rc::Rc<Cell<Bounds<Pixels>>>,
     _subs: Vec<Subscription>,
 }
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = Hub::global(cx);
-        let workspace = cx.new(Workspace::new);
+        let workspace = cx.new(|cx| {
+            let mut w = Workspace::new(cx);
+            w.dashboard = true;
+            w
+        });
         let chats = cx.new(|cx| ChatsView::new(window, cx));
         crate::pages::set_frame(std::rc::Rc::new(Tabs(workspace.downgrade())), cx);
         cx.set_global(Main(cx.weak_entity()));
         let (top, activity) = (cx.new(|cx| TopBar::new(window, cx)), cx.new(|cx| Activity::new(&workspace, cx)));
+        let ticker = cx.new(|cx| Ticker::new(hub.clone(), cx));
         let layout = Layout::global(cx);
         let desk = Desk::global(cx);
         desk.update(cx, |d, cx| d.add(&workspace, window, cx));
@@ -407,6 +427,7 @@ impl MainWindow {
             false
         });
         window.focus(&workspace.focus_handle(cx), cx);
+        window.defer(cx, |window, cx| crate::ride::init(window, cx));
         Home::open(window, cx);
         let request = cx.new(|cx| RequestBanner::new(Messages::init(cx), cx));
         let subs = vec![
@@ -419,6 +440,10 @@ impl MainWindow {
                 DeskEvent::Changed => {
                     this.tell_shells(cx);
                     this.keep(cx);
+                    // Windows: closed before, and now the last chat went too.
+                    if cfg!(windows) && !crate::quit::going() {
+                        cx.defer(|cx| if put_away(cx) && desk::idle(cx) { crate::quit::quit(false, cx) });
+                    }
                 }
                 DeskEvent::OpenFile(path, line) => {
                     let (path, line) = (path.clone(), *line);
@@ -435,6 +460,7 @@ impl MainWindow {
                     this.keep(cx);
                     this.name_window(cx);
                 }
+                HubEvent::Needs => this.flash_edge(cx),
                 HubEvent::Renamed(chat) => {
                     for w in this.desk.read(cx).workspaces() {
                         w.update(cx, |w, cx| w.chat_renamed(chat, cx));
@@ -448,12 +474,16 @@ impl MainWindow {
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     orbiterm_ui_messages::chat_window::set_main(window, cx);
+                    cx.defer(crate::ride::rejoin);
                 }
-                orbiterm_web::mascot::main_moved(cx);
+                orbiterm_mascot::main_moved(cx);
                 crate::joins::looked_at(cx);
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
-                orbiterm_web::mascot::main_moved(cx);
+                orbiterm_mascot::main_moved(cx);
+                if cfg!(target_os = "macos") {
+                    cx.defer(crate::ride::rejoin);
+                }
                 let place = native::kept_place(window);
                 this.moved = Some(cx.background_spawn({
                     let rest = cx.background_executor().timer(Duration::from_secs(1));
@@ -470,21 +500,27 @@ impl MainWindow {
             restore::read(cx, move |restored, tabs, cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.keeper.begin();
-                        let mut restored = restored;
-                        for layout in tabs.as_ref().and_then(|t| t["windows"].as_array()).into_iter().flatten() {
-                            let (theirs, rest) = restored.into_iter().partition(|r| restore::mentions(layout, &r.name));
-                            restored = rest;
-                            if !theirs.is_empty() {
-                                desk::reopen(theirs, layout.clone(), cx);
-                            }
-                        }
-                        this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
+                        // What it leaves out must be known before the first word of it is written down.
+                        let lost = this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
+                        this.keeper.begin(lost);
                     });
                 });
             });
         });
-        MainWindow { workspace, chats, top, activity, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), moved: None, covered: false, request, _subs: subs }
+        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, request, room: Default::default(), _subs: subs }
+    }
+
+    fn flash_edge(&mut self, cx: &mut Context<Self>) {
+        let time = self.edge.as_ref().map_or(0, |(n, _)| n + 1);
+        let over = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EDGE).await;
+            let _ = this.update(cx, |this, cx| {
+                this.edge = None;
+                cx.notify();
+            });
+        });
+        self.edge = Some((time, over));
+        cx.notify();
     }
 
     fn keep(&mut self, cx: &mut Context<Self>) {
@@ -544,6 +580,7 @@ impl MainWindow {
     /// A new terminal in a folder, with an AI's command line (Claude's as what follows `claude`): the name of the session it runs in.
     pub fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         if let Some((title, text)) = launch::folder_problem(cwd) {
+            come_up(window, false, cx);
             ask::say(title, text, window, cx);
             return None;
         }
@@ -551,14 +588,11 @@ impl MainWindow {
         let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
         let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
-        self.workspace.update(cx, |w, cx| {
-            let id = w.open(launch, false, window, cx)?;
-            Some(w.pane(id)?.view.read(cx).session().name())
-        })
+        desk::start(launch, cx)
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(t("dialog.openFolder.prompt").into()) });
+        let picked = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(t("dialog.openFolder.prompt").into()), title: Some(t("dialog.openFolder.title").into()), message: None });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
@@ -571,7 +605,6 @@ impl MainWindow {
         .detach();
     }
 
-    /// A chat of the list: shown where it runs, else resumed in a new terminal.
     /// The window's title, for the window lists: how many chats need the user, or wait for the next prompt.
     fn name_window(&mut self, cx: &mut Context<Self>) {
         let status = |s: &str| self.hub.read(cx).sessions().iter().filter(|x| x.status == s).count();
@@ -588,6 +621,7 @@ impl MainWindow {
         }
     }
 
+    /// A chat of the list: shown where it runs, else resumed in a new terminal.
     pub fn open_chat(&mut self, id: &str, fork: bool, window: &mut Window, cx: &mut Context<Self>) {
         // Another AI has no conversation to take over from its terminal: that comes to the front.
         if !fork && id.starts_with("ai:") && show_outside(id, cx) {
@@ -626,8 +660,12 @@ impl MainWindow {
                     outside::copied(view.entity_id(), from, cx);
                 }
             }
-            OpenPlan::FolderMissing { text, .. } => ask::say(t("dialog.projectFolderNotFound"), text, window, cx),
+            OpenPlan::FolderMissing { text, .. } => {
+                come_up(window, false, cx);
+                ask::say(t("dialog.projectFolderNotFound"), text, window, cx);
+            }
             OpenPlan::OtherApp { title, pid } => {
+                come_up(window, false, cx);
                 let owner = other_orbiterm(pid).unwrap_or_else(|| "Orbiterm".into());
                 let buttons = vec![(t("dialog.otherApp.show"), Kind::Main), (t("common.cancel"), Kind::Plain)];
                 ask::ask(tp("dialog.otherApp.title", &[("title", &title), ("owner", &owner)]), t("dialog.otherApp.body"), buttons, window, cx, move |answer, _, _| {
@@ -637,6 +675,7 @@ impl MainWindow {
                 });
             }
             OpenPlan::AskElsewhere { title, busy, move_start, copy } => {
+                come_up(window, false, cx);
                 let (text, _) = launch::elsewhere_text(busy);
                 let labels = launch::elsewhere_buttons(busy);
                 let buttons = labels.into_iter().enumerate().map(|(i, l)| (l, if i == 0 { Kind::Main } else { Kind::Plain })).collect();
@@ -733,9 +772,9 @@ impl MainWindow {
             .id("chats-line")
             .group("chats-line")
             .flex_none()
-            .w(px(8.0))
+            .w(cpx(8.0))
             .h_full()
-            .px(px(3.0))
+            .px(cpx(3.0))
             .cursor_col_resize()
             .tooltip(ui::tip(format!("{} · {}", t("layout.grid.sess"), t("layout.grid.reset"))))
             .on_drag(ChatsLine, |_, _, _, cx| cx.new(|_| ChatsLine))
@@ -829,17 +868,24 @@ fn other_orbiterm(pid: i32) -> Option<String> {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
+        ui::scope::set_zoom(look::ui_scale());
         let covered = ui::layer::has_sheet(window, cx) || ask::layer(window, cx).is_some();
         if std::mem::replace(&mut self.covered, covered) != covered {
             cx.defer(move |cx| crate::joins::step_aside(covered, cx));
         }
         let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
+        // A terminal in front is not under the scan lines.
+        let hole = self.workspace.read(cx).front_page().is_none().then(|| self.room.get());
+        // The dashboard's panels stand on the window's ground with their own frames; the other screens sit in a frame of this one.
+        let dash = matches!(self.workspace.read(cx).front_page().as_deref(), Some(crate::workspace::HOME | "themes" | "cleanup"));
+        // `#app.cloud-mode #chats`, `#app.git-mode #chats`: a page in front takes the chats list's room too.
+        let chats_on = self.workspace.read(cx).front_page().as_deref().is_none_or(|p| p == crate::workspace::HOME);
         let root = div()
             .key_context("Main")
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
                 let screen = window.viewport_size();
                 // The icons' bar and the gaps are before it.
-                let w = (ev.event.position.x - px(68.0)).clamp(px(180.0), screen.width * 0.45);
+                let w = (ev.event.position.x - cpx(68.0)).clamp(cpx(180.0), screen.width * 0.45);
                 this.layout.update(cx, |l, cx| l.set_chats_width(Some(w), screen, cx));
             }))
             .relative()
@@ -849,25 +895,52 @@ impl Render for MainWindow {
             .bg(c("bg"))
             .text_color(c("txt"))
             .text_size(em(1.0))
+            // style.css: `font: var(--fs)/1.35`, which every page inherits.
+            .line_height(relative(1.35))
+            .child(ui::screen::ground())
             .font_family(mono())
             .on_action(cx.listener(|this, _: &ToggleChats, _, cx| this.chats.update(cx, |v, cx| v.toggle_saved(cx))))
             .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
             .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
             .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
-            .child(still(&self.top, |s| s.h(top::height()).w_full().flex_none()))
+            .child(div().flex_none().px(cpx(8.0)).pt(cpx(8.0)).child(ui::scope::fs(still(&self.top, |s| s.h(top::height(window)).w_full().flex_none()))))
             .child(self.request.clone())
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .p(px(8.0))
-                    .child(still(&self.activity, |s| s.w(px(48.0)).h_full().flex_none()))
-                    .child(div().w(px(8.0)).flex_none())
-                    .child(still(&self.chats, |s| s.w(chats_w).h_full().flex_none()))
-                    .child(self.chats_line(cx))
-                    .child(div().flex_1().min_w_0().h_full().border_1().border_color(ui::line()).child(still(&self.workspace, |s| s.size_full()))),
+                    .px(cpx(8.0))
+                    .pt(cpx(8.0))
+                    .child(ui::scope::fs(still(&self.activity, |s| s.w(cpx(48.0)).h_full().flex_none())))
+                    .child(div().w(cpx(8.0)).flex_none())
+                    .children(chats_on.then(|| ui::scope::fs(still(&self.chats, |s| s.w(chats_w).h_full().flex_none()))))
+                    .children(chats_on.then(|| self.chats_line(cx)))
+                    .child({
+                        let room = self.room.clone();
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .when(!dash, |d| d.border_1().border_color(ui::line()))
+                            .child(still(&self.workspace, |s| s.size_full()))
+                            .child(canvas(move |b, _, _| room.set(b), |_, _, _, _| {}).absolute().size_full())
+                    }),
             )
+            // `#ticker` stays under every page of the dashboard's frame, not under a terminal.
+            .children(self.workspace.read(cx).front_page().is_some().then(|| div().flex_none().px(cpx(8.0)).py(cpx(8.0)).child(ui::scope::fs(still(&self.ticker, |s| s.w_full().h(cpx(22.0)).flex_none())))))
+            .child(ui::screen::lines(hole))
+            .children(self.edge.as_ref().map(|(time, _)| {
+                let light = |k: f32| {
+                    let red = c("warn");
+                    vec![
+                        BoxShadow::new(px(0.0), px(0.0), red.opacity(1.0 - k)).spread_radius(px(3.0 * (1.0 - k))).inset(),
+                        BoxShadow::new(px(0.0), px(0.0), red.opacity(0.5 * (1.0 - k))).blur_radius(px(140.0 * (1.0 - k))).inset(),
+                    ]
+                };
+                div().absolute().inset_0().with_animation(("edge", *time), Animation::new(EDGE).with_easing(ease_out_quint()), move |d, k| d.shadow(light(k)))
+            }))
             .children(cleanup::alarm(cx))
             .children(crate::start::tip(cx))
             .children(ui::shape::watermark(window))

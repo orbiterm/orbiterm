@@ -1,7 +1,7 @@
 //! The pin on a terminal window's head: the window stays above every other app's windows, on every Space. It is kept per window
 //! while the app runs; a tab or terminal torn off a pinned window gets a pinned window.
 
-use crate::native;
+use crate::{native, ride};
 use gpui::*;
 use std::collections::HashSet;
 
@@ -17,11 +17,21 @@ pub fn is(workspace: EntityId, cx: &App) -> bool {
 pub fn set(workspace: EntityId, on: bool, window: &Window, cx: &mut App) {
     let pinned = cx.default_global::<Pinned>();
     if on { pinned.0.insert(workspace) } else { pinned.0.remove(&workspace) };
+    if on {
+        // One that rides the dashboard has its level, and stays on its Space.
+        native::release(window);
+    }
     native::pin(window, on);
 }
 
 pub fn toggle(workspace: EntityId, window: &Window, cx: &mut App) {
-    set(workspace, !is(workspace, cx), window, cx);
+    let on = !is(workspace, cx);
+    set(workspace, on, window, cx);
+    if !on {
+        ride::opened(window.window_handle(), cx);
+        // Its pin may have been clicked over another app: the keys and the app go to it now, as with any window clicked.
+        native::to_front(window, true, cx);
+    }
 }
 
 /// A window went: its pin with it.

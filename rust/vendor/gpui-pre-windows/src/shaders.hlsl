@@ -534,7 +534,7 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     uint quad_id = batch_start_index + instance_id;
     Quad quad = quads[quad_id];
 
-    if (is_opaque_rectangle(quad)) {
+    if (global_pad.x == 0u && is_opaque_rectangle(quad)) {
         QuadFragmentInput culled = (QuadFragmentInput)0;
         culled.position = CULLED_POSITION;
         return culled;
@@ -877,7 +877,7 @@ OpaqueQuadFragmentInput plain_quad_vertex(uint vertex_id: SV_VertexID, uint inst
     Quad quad = quads[quad_id];
 
     OpaqueQuadFragmentInput output;
-    if (is_opaque_rectangle(quad)) {
+    if (global_pad.x == 0u && is_opaque_rectangle(quad)) {
         output.position = CULLED_POSITION;
         output.color = float4(0.0, 0.0, 0.0, 0.0);
         return output;
@@ -911,6 +911,7 @@ struct Shadow {
     Hsla color;
     Bounds shape_bounds;
     Corners shape_corner_radii;
+    Bounds element_bounds;
     uint inset;
     uint pad; // align to 8 bytes
 };
@@ -1010,6 +1011,13 @@ ShadowFragmentInput shadow_vertex(uint vertex_id: SV_VertexID, uint instance_id:
 float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
     Shadow shadow = shadows[input.shadow_id];
 
+    // ORBITERM: how much of the pixel is the box the shadow belongs to.
+    // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
+    float element = saturate(0.5 - quad_sdf(input.position.xy, shadow.element_bounds, shadow.corner_radii));
+    if (shadow.inset == 0u && element == 1.) {
+        return float4(0., 0., 0., 0.);
+    }
+
     float alpha;
     if (shadow.blur_radius == 0.) {
         float distance = quad_sdf(input.position.xy, shadow.shape_bounds, shadow.shape_corner_radii);
@@ -1019,13 +1027,8 @@ float4 shadow_fragment(ShadowFragmentInput input): SV_TARGET {
         alpha = blurred_rounded_rect(input.position.xy - center, input.blur);
     }
 
-    if (shadow.inset != 0u) {
-        // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
-        // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
-        alpha = 1.0 - alpha;
-        float element_distance = quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-        alpha *= saturate(0.5 - element_distance);
-    }
+    // The inset shadow is the complement of the (blurred) hole rect, clipped to the element; the other one is cut out of it.
+    alpha = shadow.inset != 0u ? (1. - alpha) * element : alpha * (1. - element);
 
     return input.color * float4(1., 1., 1., alpha);
 }
@@ -1395,4 +1398,168 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
+}
+
+
+/*
+**
+**              Backdrops (ORBITERM)
+**
+*/
+
+// The scene is drawn in paint order into a texture of its own. A backdrop copies its region, halves it while the blur
+// is wide, blurs it along both axes (edges mirrored) and draws it back through the rounded corners.
+cbuffer BackdropParams: register(b2) {
+    float4 bd_rect;    // x0 y0 x1 y1 of what the apply passes draw, device pixels
+    float4 bd_bounds;  // x y width height of the backdrop
+    float4 bd_radii;   // top left, top right, bottom right, bottom left
+    float4 bd_region;  // x y width height of the copied region
+    float4 bd_src;     // used width and height of the source texture, texture width and height
+    float4 bd_blur;    // direction x y, sigma, saturation
+    float4 bd_view;    // viewport width and height, 1 / 2^levels, kernel radius
+    float4 bd_misc;    // source pixels per pixel in the first pass, 1 for the apply passes, mode, opacity
+    float4 bd_ring[4]; // mode 5: premultiplied colours of a conic edge; bd_radii = radius, width, turn, stops
+};
+
+Texture2D<float4> bd_source: register(t4);
+
+struct BackdropOutput {
+    float4 position: SV_Position;
+};
+
+BackdropOutput backdrop_vertex(uint vertex_id: SV_VertexID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    float2 ndc;
+    if (bd_misc.y > 0.5) {
+        float2 position = lerp(bd_rect.xy, bd_rect.zw, unit_vertex);
+        ndc = position / bd_view.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    } else {
+        ndc = float2(unit_vertex.x * 2.0 - 1.0, 1.0 - unit_vertex.y * 2.0);
+    }
+    BackdropOutput output;
+    output.position = float4(ndc, 0.0, 1.0);
+    return output;
+}
+
+// Pixels outside the copy mirror back into it. Folded, not `%`: a division for every pixel read is slow on small GPUs.
+int backdrop_mirror(int i, int n) {
+    i = i < 0 ? -1 - i : i;
+    i = i < n ? i : 2 * n - 1 - i;
+    i = i < 0 ? -1 - i : i;
+    return min(i, n - 1);
+}
+
+float backdrop_coverage(float2 position) {
+    float2 half_size = bd_bounds.zw * 0.5;
+    float2 q = position - (bd_bounds.xy + half_size);
+    float r;
+    if (q.x < 0.0) {
+        r = q.y < 0.0 ? bd_radii.x : bd_radii.w;
+    } else {
+        r = q.y < 0.0 ? bd_radii.y : bd_radii.z;
+    }
+    r = min(r, min(half_size.x, half_size.y));
+    float2 d = abs(q) - half_size + r;
+    float sdf = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+    return saturate(0.5 - sdf) * bd_misc.w;
+}
+
+float ring_sdf(float2 q, float2 half_size, float r) {
+    r = min(max(r, 0.0), min(half_size.x, half_size.y));
+    float2 d = abs(q) - half_size + r;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+
+// A rounded edge painted with a conic gradient (bd_bounds is the outer box).
+float4 ring_fragment(float2 position) {
+    float2 half_size = bd_bounds.zw * 0.5;
+    float2 q = position - (bd_bounds.xy + half_size);
+    float width = bd_radii.y;
+    float outer = ring_sdf(q, half_size, bd_radii.x);
+    float inner = ring_sdf(q, half_size - width, bd_radii.x - width);
+    float cover = saturate(0.5 - outer) * (1.0 - saturate(0.5 - inner));
+    if (cover <= 0.0) {
+        discard;
+    }
+    float t = frac(atan2(q.x, -q.y) * 0.15915494 - bd_radii.z);
+    int stops = (int)(bd_radii.w + 0.5);
+    float at = t * float(stops - 1);
+    int i = min((int)at, stops - 2);
+    return lerp(bd_ring[i], bd_ring[i + 1], at - float(i)) * cover;
+}
+
+float4 backdrop_fragment(BackdropOutput input): SV_Target {
+    int mode = (int)(bd_misc.z + 0.5);
+    int2 o = int2(input.position.xy);
+
+    if (mode == 5) {
+        return ring_fragment(input.position.xy);
+    }
+
+    if (mode == 0) {
+        // The first copy, halved when the blur is wide.
+        int2 origin = int2(bd_region.xy);
+        int2 size = int2(bd_region.zw);
+        int f = (int)(bd_misc.x + 0.5);
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+        for (int dy = 0; dy < f; dy++) {
+            for (int dx = 0; dx < f; dx++) {
+                int2 s = o * f + int2(dx, dy);
+                s = int2(backdrop_mirror(s.x, size.x), backdrop_mirror(s.y, size.y));
+                sum += bd_source.Load(int3(origin + s, 0));
+            }
+        }
+        return sum / (float)(f * f);
+    }
+
+    if (mode == 1) {
+        // Halve again.
+        int2 n = int2(bd_src.xy);
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+        for (int dy = 0; dy < 2; dy++) {
+            for (int dx = 0; dx < 2; dx++) {
+                int2 s = o * 2 + int2(dx, dy);
+                s = int2(backdrop_mirror(s.x, n.x), backdrop_mirror(s.y, n.y));
+                sum += bd_source.Load(int3(s, 0));
+            }
+        }
+        return sum * 0.25;
+    }
+
+    if (mode == 2) {
+        // One gaussian pass.
+        int2 n = int2(bd_src.xy);
+        int2 dir = int2(bd_blur.xy);
+        float sigma = bd_blur.z;
+        int radius = (int)(bd_view.w + 0.5);
+        float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+        float total = 0.0;
+        for (int t = -radius; t <= radius; t++) {
+            float w = exp(-0.5 * (float)(t * t) / (sigma * sigma));
+            int2 s = o + dir * t;
+            s = int2(backdrop_mirror(s.x, n.x), backdrop_mirror(s.y, n.y));
+            sum += w * bd_source.Load(int3(s, 0));
+            total += w;
+        }
+        return sum / total;
+    }
+
+    float cover = backdrop_coverage(input.position.xy);
+    if (mode == 3) {
+        // Takes away what is under the backdrop.
+        return float4(0.0, 0.0, 0.0, cover);
+    }
+
+    // Brings the blurred copy, saturated.
+    float2 uv = (input.position.xy - bd_region.xy) * bd_view.z;
+    uv = clamp(uv, float2(0.5, 0.5), bd_src.xy - float2(0.5, 0.5));
+    float4 color = bd_source.SampleLevel(s_sprite, uv / bd_src.zw, 0);
+    float a = color.a;
+    float3 c = a > 0.0001 ? color.rgb / a : float3(0.0, 0.0, 0.0);
+    float sat = bd_blur.w;
+    float3 row_r = float3(0.213 + 0.787 * sat, 0.715 - 0.715 * sat, 0.072 - 0.072 * sat);
+    float3 row_g = float3(0.213 - 0.213 * sat, 0.715 + 0.285 * sat, 0.072 - 0.072 * sat);
+    float3 row_b = float3(0.213 - 0.213 * sat, 0.715 - 0.715 * sat, 0.072 + 0.928 * sat);
+    c = saturate(float3(dot(row_r, c), dot(row_g, c), dot(row_b, c)));
+    return float4(c * a * cover, a * cover);
 }

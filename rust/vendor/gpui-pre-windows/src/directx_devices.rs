@@ -63,6 +63,11 @@ impl DirectXDevices {
             _ => unreachable!(),
         }
 
+        // ORBITERM: tell orbiterm-gpu which adapter to use, or it cannot open the shared textures.
+        if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+            let luid = ((desc.AdapterLuid.HighPart as u32 as u64) << 32) | desc.AdapterLuid.LowPart as u64;
+            gpui::RENDERER_ADAPTER_LUID.store(luid, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(Self {
             adapter,
             dxgi_factory,

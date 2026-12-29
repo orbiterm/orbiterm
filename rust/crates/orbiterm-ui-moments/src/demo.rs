@@ -66,7 +66,7 @@ impl Moments {
                 };
                 // `danger`: this far into the banner, which comes with the blast.
                 let ms = if what == "danger" { 6670 + ms } else { ms };
-                self.attacks.run = Some(Run { stage, began: ago(ms + if stage == Stage::Show { 1600 } else { 0 }), t0: ago(ms), id: "f1".into(), name: "kerem".into(), admin: true, seq: 0 });
+                self.attacks.run = Some(Run { stage, began: ago(ms + if stage == Stage::Show { 1600 } else { 0 }), t0: ago(ms), id: "f1".into(), name: "kerem".into(), admin: true, seq: 0, held: false });
                 if what == "danger" {
                     self.attacks.danger = Some(Danger { name: "kerem".into(), admin: true, t0: ago(ms - 6670) });
                 }

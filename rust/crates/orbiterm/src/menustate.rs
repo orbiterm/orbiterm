@@ -25,18 +25,28 @@ pub struct State {
     pub merge_all: bool,
     /// Only with two or more Claude accounts.
     pub accounts: bool,
+    /// A terminal is in front, and an AI in it: Windows dims what is only for them.
+    pub terminal: bool,
+    pub reply: bool,
+}
+
+/// Move Tab to New Window: the window with the keys has a tab that can leave and another one that stays.
+pub fn can_tab_out(keyed: Option<(usize, bool)>) -> bool {
+    keyed.is_some_and(|(tabs, leaves)| tabs > 1 && leaves)
 }
 
 pub fn now(cx: &mut App) -> State {
     let multiple = ClaudeAccounts::multiple();
     let mut state = State { merge_title: t("menu.mergeInto"), accounts: multiple, ..Default::default() };
     let desk = Desk::global(cx);
-    state.merge_all = desk.read(cx).workspaces().len() > 1;
-    let Some(workspace) = desk.read(cx).front(cx) else { return state };
+    // Every item asks the window that has the keys, as the Mac's `validateMenuItem` and Windows' `focusedChat` do.
+    let Some(workspace) = desk.read(cx).keyed(cx) else { return state };
+    state.merge_all = !crate::desk::mergeable(&workspace, cx).is_empty();
     let w = workspace.read(cx);
-    state.tab_out = w.tabs.len() > 1 && w.tabs.get(w.active).is_some_and(|t| t.page.is_none());
+    state.tab_out = can_tab_out(Some((w.tabs.len(), w.can_leave(w.active, cx))));
     let Some(session) = w.front().map(|p| p.view.read(cx).session().clone()) else { return state };
     let brief = Hub::global(cx).read(cx).brief_in(&session.name()).cloned();
+    (state.terminal, state.reply) = (true, brief.is_some());
     let cwd = brief.as_ref().map(|b| b.cwd.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| session.current_dir().to_string_lossy().into_owned());
     // Open in a Worktree: for the AI chat in front, in a git folder.
     state.to_worktree = brief.as_ref().is_some_and(|b| b.status != "ended" && nudge::ai_of(&b.name, b.id.starts_with("ai:")).is_some()) && trees::info(&cwd).is_some();

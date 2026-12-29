@@ -9,6 +9,7 @@ use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_git::worktrees::{self, AddKind, CreateFail, Created, Describe, DescribeError, NameCheck, WorktreeEvent};
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts};
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::{c, ca, kbd, layer, shape};
 use std::rc::Rc;
 
@@ -461,10 +462,11 @@ impl Render for NewWorktree {
             )
         };
         let this = cx.weak_entity();
-        stage(card(464.0, working, &self.scroll, body, Some(foot.into_any_element()), cx), move |window, cx| {
+        stage(card(464.0, working, &self.scroll, body, Some(foot.into_any_element()), cx).child(orbiterm_ui::edge::over_border_turning(5.0, 14.0, 2.0, 1.0)), move |window, cx| {
             let _ = this.update(cx, |this, cx| this.cancel(window, cx));
         })
         .track_focus(&self.focus)
         .on_key_down(cx.listener(Self::key))
+        .backdrop(3.0, 1.0, px(0.0))
     }
 }

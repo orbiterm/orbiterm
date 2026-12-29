@@ -135,6 +135,33 @@ mod system {
             }
         }
 
+        /// The system's frost (the HUD material, as the Swift chat window has) under everything, `inset` in from the edges,
+        /// with rounded corners.
+        pub fn frost(&self, inset: f64, radius: f64) {
+            unsafe {
+                let content: *mut AnyObject = msg_send![&*self.0, contentView];
+                if content.is_null() {
+                    return;
+                }
+                let bounds: Rect = msg_send![content, bounds];
+                let at = Rect(Pair(inset, inset), Extent(bounds.1.0 - 2.0 * inset, bounds.1.1 - 2.0 * inset));
+                let view: *mut AnyObject = msg_send![class!(NSVisualEffectView), alloc];
+                let view: *mut AnyObject = msg_send![view, initWithFrame: at];
+                let _: () = msg_send![view, setMaterial: 13isize];
+                let _: () = msg_send![view, setBlendingMode: 0isize];
+                let _: () = msg_send![view, setState: 1isize];
+                let _: () = msg_send![view, setAutoresizingMask: 18usize];
+                let _: () = msg_send![view, setWantsLayer: true];
+                let layer: *mut AnyObject = msg_send![view, layer];
+                if !layer.is_null() {
+                    let _: () = msg_send![layer, setCornerRadius: radius];
+                    let _: () = msg_send![layer, setMasksToBounds: true];
+                }
+                let _: () = msg_send![content, addSubview: view, positioned: -1isize, relativeTo: std::ptr::null::<AnyObject>()];
+                let _: *mut AnyObject = msg_send![view, autorelease];
+            }
+        }
+
         /// Without its three buttons: the page has its own.
         pub fn bare(&self) {
             for i in 0..3usize {
@@ -234,6 +261,7 @@ mod system {
             }
         }
 
+        pub fn frost(&self, _: f64, _: f64) {}
         pub fn bare(&self) {}
     }
 
@@ -272,6 +300,7 @@ mod system {
         pub fn show(&self) {}
         pub fn hide(&self) {}
         pub fn pin(&self, _: &Native) {}
+        pub fn frost(&self, _: f64, _: f64) {}
         pub fn bare(&self) {}
     }
 

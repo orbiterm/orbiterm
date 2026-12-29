@@ -64,6 +64,10 @@ pub struct Scene {
     pub polychrome_sprites: Vec<PolychromeSprite>,
     pub surfaces: Vec<PaintSurface>,
     pub native_views: Vec<PaintNativeView>,
+    // ORBITERM: blurred copies of what was painted before, drawn in paint order.
+    pub backdrops: Vec<PaintBackdrop>,
+    // ORBITERM: conic gradient edges, turned by `advance_animations`.
+    pub rings: Vec<PaintRing>,
     animations: Vec<SpriteAnimation>,
     // HERDR: Quad is a GPU buffer layout. Keep timed fills out of that layout.
     quad_animations: Vec<QuadAnimation>,
@@ -85,6 +89,8 @@ impl Scene {
         self.polychrome_sprites.clear();
         self.surfaces.clear();
         self.native_views.clear();
+        self.backdrops.clear();
+        self.rings.clear();
         self.animations.clear();
         self.quad_animations.clear();
     }
@@ -107,6 +113,20 @@ impl Scene {
     /// its animations need a frame: `None` when nothing in it animates, and
     /// zero when an animation wants every frame.
     pub(crate) fn animation_frame_interval(&self) -> Option<Duration> {
+        let rings = self
+            .rings
+            .iter()
+            .filter(|ring| ring.period > 0.0)
+            .map(|ring| ring.min_frame_interval.unwrap_or_default())
+            .min();
+        let others = self.sprite_animation_frame_interval();
+        match (rings, others) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn sprite_animation_frame_interval(&self) -> Option<Duration> {
         self.animations
             .iter()
             .map(|animation| &animation.transformation)
@@ -122,6 +142,11 @@ impl Scene {
     /// Moves animated sprites and fills to their pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
     pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+        for ring in &mut self.rings {
+            if ring.period > 0.0 {
+                ring.turn = (elapsed.as_secs_f64() / ring.period as f64).fract() as f32;
+            }
+        }
         for animation in &self.quad_animations {
             if let Some(quad) = self.quads.get_mut(animation.index) {
                 let alpha = animation.transformation.at(elapsed).alpha_factor();
@@ -196,7 +221,10 @@ impl Scene {
                 continue;
             };
             let primitive = primitive.clone();
-            if primitive.kind() == PrimitiveKind::NativeView {
+            if matches!(
+                primitive.kind(),
+                PrimitiveKind::NativeView | PrimitiveKind::Backdrop
+            ) {
                 self.insert_layer_part(std::mem::take(&mut part));
                 self.insert_layer_part(vec![primitive]);
             } else {
@@ -245,7 +273,8 @@ impl Scene {
             layer.bounds = layer.bounds.join(&clipped_bounds);
             layer.max_kind = layer.max_kind.max(kind);
             layer.max_shared_kind = layer.max_shared_kind.min(kind.max_shared_kind());
-            layer.has_native_view |= kind == PrimitiveKind::NativeView;
+            layer.has_native_view |=
+                matches!(kind, PrimitiveKind::NativeView | PrimitiveKind::Backdrop);
             let index = self.paint_operations.len();
             match layer.primitives.last_mut() {
                 Some(range) if range.end == index => range.end += 1,
@@ -298,6 +327,11 @@ impl Scene {
                 order,
                 ..native_view
             }),
+            Primitive::Backdrop(backdrop) => self.backdrops.push(PaintBackdrop {
+                order,
+                ..backdrop
+            }),
+            Primitive::Ring(ring) => self.rings.push(PaintRing { order, ..ring }),
         }
     }
 
@@ -353,6 +387,8 @@ impl Scene {
         self.surfaces.sort_by_key(|surface| surface.order);
         self.native_views
             .sort_by_key(|native_view| native_view.order);
+        self.backdrops.sort_by_key(|backdrop| backdrop.order);
+        self.rings.sort_by_key(|ring| ring.order);
         self.keep_first_painted_native_views();
 
         // Sorting moved the sprites, so animations learn where theirs ended up.
@@ -420,6 +456,10 @@ impl Scene {
             surfaces_iter: self.surfaces.iter().peekable(),
             native_views_start: 0,
             native_views_iter: self.native_views.iter().peekable(),
+            backdrops_start: 0,
+            backdrops_iter: self.backdrops.iter().peekable(),
+            rings_start: 0,
+            rings_iter: self.rings.iter().peekable(),
         }
     }
 }
@@ -504,6 +544,9 @@ pub(crate) enum PrimitiveKind {
     PolychromeSprite,
     Surface,
     NativeView,
+    Ring,
+    // ORBITERM: last, so that whatever is painted over a backdrop is drawn after it.
+    Backdrop,
 }
 
 impl PrimitiveKind {
@@ -518,6 +561,8 @@ impl PrimitiveKind {
             Self::MonochromeSprite => Self::Underline,
             Self::SubpixelSprite => Self::MonochromeSprite,
             Self::PolychromeSprite => Self::SubpixelSprite,
+            // A backdrop copies what is under it: nothing overlapping may share its order.
+            Self::Backdrop | Self::Ring => Self::Shadow,
             kind => kind,
         }
     }
@@ -543,6 +588,8 @@ pub enum Primitive {
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
     NativeView(PaintNativeView),
+    Backdrop(PaintBackdrop),
+    Ring(PaintRing),
 }
 
 #[expect(missing_docs)]
@@ -558,6 +605,8 @@ impl Primitive {
             Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
             Primitive::Surface(_) => PrimitiveKind::Surface,
             Primitive::NativeView(_) => PrimitiveKind::NativeView,
+            Primitive::Backdrop(_) => PrimitiveKind::Backdrop,
+            Primitive::Ring(_) => PrimitiveKind::Ring,
         }
     }
 
@@ -572,6 +621,8 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
             Primitive::NativeView(native_view) => &native_view.bounds,
+            Primitive::Backdrop(backdrop) => &backdrop.bounds,
+            Primitive::Ring(ring) => &ring.bounds,
         }
     }
 
@@ -600,6 +651,8 @@ impl Primitive {
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
             Primitive::NativeView(native_view) => &native_view.content_mask,
+            Primitive::Backdrop(backdrop) => &backdrop.content_mask,
+            Primitive::Ring(ring) => &ring.content_mask,
         }
     }
 }
@@ -630,6 +683,10 @@ struct BatchIterator<'a> {
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
     native_views_start: usize,
     native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
+    backdrops_start: usize,
+    backdrops_iter: Peekable<slice::Iter<'a, PaintBackdrop>>,
+    rings_start: usize,
+    rings_iter: Peekable<slice::Iter<'a, PaintRing>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
@@ -671,6 +728,14 @@ impl<'a> Iterator for BatchIterator<'a> {
                     .peek()
                     .map(|native_view| native_view.order),
                 PrimitiveKind::NativeView,
+            ),
+            (
+                self.rings_iter.peek().map(|ring| ring.order),
+                PrimitiveKind::Ring,
+            ),
+            (
+                self.backdrops_iter.peek().map(|backdrop| backdrop.order),
+                PrimitiveKind::Backdrop,
             ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
@@ -833,6 +898,34 @@ impl<'a> Iterator for BatchIterator<'a> {
                     native_views_start..native_views_end,
                 ))
             }
+            PrimitiveKind::Ring => {
+                let rings_start = self.rings_start;
+                let mut rings_end = rings_start + 1;
+                self.rings_iter.next();
+                while self
+                    .rings_iter
+                    .next_if(|ring| (ring.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    rings_end += 1;
+                }
+                self.rings_start = rings_end;
+                Some(PrimitiveBatch::Rings(rings_start..rings_end))
+            }
+            PrimitiveKind::Backdrop => {
+                let backdrops_start = self.backdrops_start;
+                let mut backdrops_end = backdrops_start + 1;
+                self.backdrops_iter.next();
+                while self
+                    .backdrops_iter
+                    .next_if(|backdrop| (backdrop.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    backdrops_end += 1;
+                }
+                self.backdrops_start = backdrops_end;
+                Some(PrimitiveBatch::Backdrops(backdrops_start..backdrops_end))
+            }
         }
     }
 }
@@ -866,6 +959,8 @@ pub enum PrimitiveBatch {
     },
     Surfaces(Range<usize>),
     NativeViews(Range<usize>),
+    Backdrops(Range<usize>),
+    Rings(Range<usize>),
 }
 
 impl PrimitiveBatch {
@@ -899,6 +994,8 @@ impl PrimitiveBatch {
             }
             Self::Surfaces(range) => format!("surfaces ({})", range.len()),
             Self::NativeViews(range) => format!("native views ({})", range.len()),
+            Self::Backdrops(range) => format!("backdrops ({})", range.len()),
+            Self::Rings(range) => format!("rings ({})", range.len()),
         }
     }
 }
@@ -947,6 +1044,7 @@ impl From<Underline> for Primitive {
 #[expect(missing_docs)]
 pub struct Shadow {
     pub order: DrawOrder,
+    /// ORBITERM: the blur's standard deviation, half of css's radius.
     pub blur_radius: ScaledPixels,
     pub bounds: Bounds<ScaledPixels>,
     pub corner_radii: Corners<ScaledPixels>,
@@ -954,6 +1052,9 @@ pub struct Shadow {
     pub color: Hsla,
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
+    /// ORBITERM: the box the shadow belongs to, with `corner_radii`: a drop shadow is cut out of it, an inset one is kept
+    /// inside it. Empty: nothing is cut out.
+    pub element_bounds: Bounds<ScaledPixels>,
     pub inset: PaddedBool32,
     pub pad: u32, // align to 8 bytes
 }
@@ -1221,6 +1322,171 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    // ORBITERM: a texture shared by NT handle with the renderer's D3D11 device (orbiterm-gpu pictures).
+    #[cfg(target_os = "windows")]
+    pub shared: SharedSurface,
+}
+
+/// ORBITERM: a BGRA premultiplied texture made by another D3D device and shared by an NT handle.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug)]
+pub struct SharedSurface {
+    /// The raw NT handle.
+    pub handle: isize,
+    /// Its owner: it stays open while a scene has this surface.
+    pub keep: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+    /// Changes whenever the texture is a different one; the renderer caches its opened view by it.
+    pub key: u64,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+}
+
+/// ORBITERM: the LUID (high << 32 | low) of the graphics adapter the window renderer draws with; 0 while unknown.
+pub static RENDERER_ADAPTER_LUID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// ORBITERM: everything painted before, inside `bounds`, blurred and saturated, drawn back through the rounded corners
+/// (css `backdrop-filter: blur() saturate()`).
+#[derive(Clone, Copy, Debug)]
+#[allow(missing_docs)]
+pub struct PaintBackdrop {
+    pub order: DrawOrder,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub corner_radii: Corners<ScaledPixels>,
+    /// The blur's standard deviation in device pixels.
+    pub blur: f32,
+    /// 1 leaves the colours as they are.
+    pub saturation: f32,
+    /// The element's own: the blur fades with it, as in css.
+    pub opacity: f32,
+}
+
+/// ORBITERM: what the backdrop shaders read (`BackdropParams` in shaders.metal and shaders.hlsl). All in device pixels.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+#[allow(missing_docs)]
+pub struct BackdropParams {
+    /// Left, top, right, bottom of what is drawn back.
+    pub rect: [f32; 4],
+    /// The backdrop: x, y, width, height.
+    pub bounds: [f32; 4],
+    /// Top left, top right, bottom right, bottom left.
+    pub radii: [f32; 4],
+    /// The copied region: x, y, width, height.
+    pub region: [f32; 4],
+    /// The used and the whole size of the texture that is read.
+    pub src: [f32; 4],
+    /// Direction x, y, standard deviation, saturation.
+    pub blur: [f32; 4],
+    /// The viewport's width and height, 1 / 2^levels, the kernel's radius.
+    pub view: [f32; 4],
+    /// Pixels read for one of the first copy (along one axis), 1 when drawn back and the mode (D3D11), opacity.
+    pub misc: [f32; 4],
+}
+
+/// ORBITERM: how a backdrop is copied and blurred; the same on both systems.
+#[derive(Clone, Copy, Debug)]
+pub struct BackdropPlan {
+    /// The shaders' parameters, but for `src` and the blur's direction, which change from pass to pass.
+    pub params: BackdropParams,
+    /// How often the copy is halved, the first time while it is made.
+    pub levels: u32,
+    /// The size of the first copy.
+    pub first: (u32, u32),
+}
+
+impl PaintBackdrop {
+    /// A blur wider than this (in pixels of its own level) is made on a half sized copy, again and again.
+    const MAX_SIGMA: f32 = 4.0;
+
+    /// Plans this backdrop in a window of this size; `None` when nothing of it shows.
+    pub fn plan(&self, width: f32, height: f32) -> Option<BackdropPlan> {
+        let (bounds, mask, radii) = (&self.bounds, &self.content_mask.bounds, &self.corner_radii);
+        let (left, top) = (bounds.left().0.floor().max(0.0), bounds.top().0.floor().max(0.0));
+        let (right, bottom) = (
+            bounds.right().0.ceil().min(width),
+            bounds.bottom().0.ceil().min(height),
+        );
+        let region = [left, top, right - left, bottom - top];
+        let rect = [
+            left.max(bounds.left().0).max(mask.left().0),
+            top.max(bounds.top().0).max(mask.top().0),
+            right.min(bounds.right().0).min(mask.right().0),
+            bottom.min(bounds.bottom().0).min(mask.bottom().0),
+        ];
+        if region[2] < 1.0 || region[3] < 1.0 || rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return None;
+        }
+        let mut levels = 0;
+        let mut sigma = self.blur;
+        while sigma > Self::MAX_SIGMA && levels < 6 {
+            sigma /= 2.0;
+            levels += 1;
+        }
+        let radius = if sigma < 0.3 { 0.0 } else { (3.0 * sigma).ceil() };
+        let step = if levels == 0 { 1 } else { 2 };
+        Some(BackdropPlan {
+            params: BackdropParams {
+                rect,
+                bounds: [
+                    bounds.left().0,
+                    bounds.top().0,
+                    bounds.size.width.0,
+                    bounds.size.height.0,
+                ],
+                radii: [
+                    radii.top_left.0,
+                    radii.top_right.0,
+                    radii.bottom_right.0,
+                    radii.bottom_left.0,
+                ],
+                region,
+                src: [0.0; 4],
+                blur: [0.0, 0.0, sigma.max(0.01), self.saturation],
+                view: [width, height, 1.0 / (1u32 << levels) as f32, radius],
+                misc: [step as f32, 0.0, 0.0, self.opacity],
+            },
+            levels,
+            first: ((region[2] as u32).div_ceil(step), (region[3] as u32).div_ceil(step)),
+        })
+    }
+}
+
+/// ORBITERM: a rounded edge painted with a conic gradient (css `conic-gradient(from <turn>, a, b, c, a)` under a
+/// ring-shaped mask), that can turn without the window being drawn again.
+#[derive(Clone, Copy, Debug)]
+#[allow(missing_docs)]
+pub struct PaintRing {
+    pub order: DrawOrder,
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    /// The corner radius of the outer edge, in device pixels.
+    pub radius: f32,
+    /// How wide the edge is, in device pixels.
+    pub width: f32,
+    /// Premultiplied colours, evenly spread over one turn; the first `stops` are used.
+    pub colors: [[f32; 4]; 4],
+    pub stops: u32,
+    /// Where the gradient starts, 0 to 1 of a turn.
+    pub turn: f32,
+    /// Seconds for one turn; 0 for a ring that stays at `turn`.
+    pub period: f32,
+    /// How often the window may present it while only rings and the like move.
+    pub min_frame_interval: Option<Duration>,
+}
+
+impl From<PaintRing> for Primitive {
+    fn from(ring: PaintRing) -> Self {
+        Primitive::Ring(ring)
+    }
+}
+
+impl From<PaintBackdrop> for Primitive {
+    fn from(backdrop: PaintBackdrop) -> Self {
+        Primitive::Backdrop(backdrop)
+    }
 }
 
 impl From<PaintSurface> for Primitive {

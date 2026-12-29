@@ -3,6 +3,7 @@
 //! ("_index.note"), each AES-256-GCM sealed and bound to its name; a shared note's Yjs document ("<id>.ydoc") and the files
 //! the notes hold ("files/<sha256>") beside them, sealed with the same key. Every write is whole or not at all.
 
+use crate::key::{KeyFile, KeySource};
 use crate::util::{self, swift_json, valid_name, valid_sha};
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -64,49 +65,6 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
-/// Where the notes' key lives. The Mac keeps 32 random bytes in a file of the app's own (`KeyFile`); the Windows app seals
-/// them with the system for this user, so the app that runs there supplies its own source.
-pub trait KeySource: Send + Sync {
-    /// The key, `None` when there is none yet.
-    fn load(&self) -> Result<Option<[u8; 32]>, StoreError>;
-    /// Keeps a new key, only if there is none yet (two copies of the app starting at once keep one key, not two). False when
-    /// another one was there first.
-    fn create(&self, key: &[u8; 32]) -> Result<bool, StoreError>;
-}
-
-/// The key as the Mac keeps it: a file of 32 bytes that only this user can read.
-pub struct KeyFile {
-    pub path: PathBuf,
-}
-
-impl KeySource for KeyFile {
-    fn load(&self) -> Result<Option<[u8; 32]>, StoreError> {
-        match std::fs::read(&self.path) {
-            Ok(b) => {
-                // A file that isn't a key is left as it is: a new key in its place would open none of the notes.
-                <[u8; 32]>::try_from(b.as_slice()).map(Some).map_err(|_| StoreError::KeyFile)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-
-    fn create(&self, key: &[u8; 32]) -> Result<bool, StoreError> {
-        let dir = self.path.parent().ok_or(StoreError::KeyFile)?;
-        orbiterm_base::paths::make_private(dir);
-        let part = dir.join(format!(".{}.{}.part", self.path.file_name().and_then(|n| n.to_str()).unwrap_or("key"), util::new_id()));
-        orbiterm_base::paths::write_private(&part, key)?;
-        // A link gives the file its name only while the name is free; a rename would take the other one's place.
-        let made = std::fs::hard_link(&part, &self.path);
-        let _ = std::fs::remove_file(&part);
-        match made {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            Err(e) => Err(e.into()),
-        }
-    }
-}
-
 /// A file written whole or not at all, a few tries when another program (an antivirus) holds it a moment.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut tries = 0;
@@ -121,7 +79,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-fn seal_with(plain: &[u8], header: &[u8], aad_tail: &str, key: &[u8; 32]) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn seal_with(plain: &[u8], header: &[u8], aad_tail: &str, key: &[u8; 32]) -> Result<Vec<u8>, StoreError> {
     let cipher = Aes256Gcm::new(key.into());
     let mut nonce = [0u8; 12];
     getrandom::fill(&mut nonce).map_err(|_| StoreError::KeyFile)?;
@@ -130,7 +88,7 @@ fn seal_with(plain: &[u8], header: &[u8], aad_tail: &str, key: &[u8; 32]) -> Res
     Ok([header, &nonce, &sealed].concat())
 }
 
-fn open_with(file: &[u8], header: &[u8], aad_tail: &str, key: &[u8; 32]) -> Option<Vec<u8>> {
+pub(crate) fn open_with(file: &[u8], header: &[u8], aad_tail: &str, key: &[u8; 32]) -> Option<Vec<u8>> {
     if file.len() < header.len() + OVERHEAD || !file.starts_with(header) {
         return None;
     }
@@ -198,7 +156,7 @@ struct Inner {
 
 pub struct Store {
     pub dir: PathBuf,
-    keys: Box<dyn KeySource>,
+    pub(crate) keys: Box<dyn KeySource>,
     read_only: bool,
     inner: Mutex<Inner>,
 }
@@ -263,7 +221,7 @@ impl Store {
     }
 
     /// The names of the notes' files; an error when the folder is there and can't be read (never "no notes" then).
-    fn stored(&self) -> std::io::Result<Vec<String>> {
+    pub(crate) fn stored(&self) -> std::io::Result<Vec<String>> {
         let dir = match std::fs::read_dir(&self.dir) {
             Ok(d) => d,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -300,6 +258,16 @@ impl Store {
         };
         self.inner.lock().key = Some(key);
         Ok(key)
+    }
+
+    /// The key of notes that are there.
+    pub(crate) fn key(&self) -> Result<[u8; 32], StoreError> {
+        self.the_key(false)
+    }
+
+    /// The key, made when there are no notes yet.
+    pub(crate) fn key_or_new(&self) -> Result<[u8; 32], StoreError> {
+        self.the_key(true)
     }
 
     /// A note's (or the index's) file opened: the object in it and what is remembered of it. None when it isn't one this
@@ -702,7 +670,7 @@ impl Store {
 
     // ---------- the folder of files ----------
 
-    fn files_dir(&self) -> PathBuf {
+    pub(crate) fn files_dir(&self) -> PathBuf {
         self.dir.join("files")
     }
 

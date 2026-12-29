@@ -1,6 +1,6 @@
 //! What lies over a window: a sheet with a screen of its own in the middle, and short notes at the bottom.
 
-use super::{c, ca, em, mono};
+use super::{backdrop::{self, BackdropExt}, c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
 use std::time::Duration;
@@ -11,6 +11,10 @@ struct Sheet {
     before: Option<FocusHandle>,
     /// A view that fills the window and keeps its own keys and closing (the Ring, the folder picker): no dim, no padding.
     bare: bool,
+    /// The dimming behind it: its alpha and its blur (the pages' veils differ: 0.4 and 4 px, or 0.32 and 3 px).
+    veil: (f32, f32),
+    /// The dimming is the theme's `--deep-rgb` and not black.
+    deep: bool,
 }
 
 struct Toast {
@@ -37,10 +41,24 @@ pub fn init(cx: &mut App) {
 /// Shows a view over the window, with the rest behind it dimmed. The view draws its own frame and closes with `close_sheet`; a
 /// click beside it or Esc closes it too.
 pub fn sheet<V: Render + Focusable>(view: Entity<V>, window: &mut Window, cx: &mut App) {
+    sheet_veiled(view, (0.4, 4.0), window, cx)
+}
+
+/// `sheet` with the dimming of your own page: `(alpha, blur px)`.
+pub fn sheet_veiled<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), window: &mut Window, cx: &mut App) {
+    sheet_with(view, veil, false, window, cx)
+}
+
+/// `sheet_veiled` with the theme's deep colour as the dimming (`rgba(var(--deep-rgb), alpha)`).
+pub fn sheet_deep<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), window: &mut Window, cx: &mut App) {
+    sheet_with(view, veil, true, window, cx)
+}
+
+fn sheet_with<V: Render + Focusable>(view: Entity<V>, veil: (f32, f32), deep: bool, window: &mut Window, cx: &mut App) {
     let layers = cx.global::<Global_>().0.clone();
     let before = window.focused(cx);
     let focus = view.focus_handle(cx);
-    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: false };
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: false, veil, deep };
     layers.update(cx, |l, cx| {
         l.sheets.push(sheet);
         cx.notify();
@@ -54,7 +72,7 @@ pub fn sheet_bare<V: Render + Focusable>(view: Entity<V>, window: &mut Window, c
     let layers = cx.global::<Global_>().0.clone();
     let before = window.focused(cx);
     let focus = view.focus_handle(cx);
-    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: true };
+    let sheet = Sheet { window: window.window_handle().window_id(), view: view.into(), before, bare: true, veil: (0.4, 4.0), deep: false };
     layers.update(cx, |l, cx| {
         l.sheets.push(sheet);
         cx.notify();
@@ -138,7 +156,7 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                     .items_center()
                     .justify_center()
                     .p(em(2.0))
-                    .bg(black().opacity(0.5))
+                    .bg(if s.deep { ca("deep", s.veil.0) } else { black().opacity(s.veil.0) })
                     .font_family(mono())
                     .on_click(|_, window, cx| close_sheet(window, cx))
                     .on_key_down(|ev, window, cx| {
@@ -148,7 +166,18 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                         }
                     })
                     // A click inside is the view's.
-                    .child(div().id("sheet-body").max_h_full().max_w_full().flex().flex_col().on_click(|_, _, cx| cx.stop_propagation()).child(s.view.clone())),
+                    .child(
+                        div()
+                            .id("sheet-body")
+                            .max_h_full()
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(s.view.clone())
+                            .backdrop(backdrop::SHEET.0, backdrop::SHEET.1, em(0.8)),
+                    )
+                    .backdrop(s.veil.1, 1.0, px(0.0)),
             )
             .with_priority(1)
             .into_any_element(),
@@ -162,10 +191,11 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                 .rounded(em(0.5))
                 .border_1()
                 .border_color(if t.bad { ca("red", 0.7) } else { ca("accent", 0.55) })
-                .bg(c("panel"))
+                .bg(ca("surface", 0.8))
                 .text_color(if t.bad { c("red") } else { c("hi") })
                 .shadow_lg()
                 .child(t.text.clone())
+                .backdrop(backdrop::MENU.0, backdrop::MENU.1, em(0.5))
         });
         out.push(
             deferred(div().absolute().bottom(em(2.4)).left_0().right_0().flex().flex_col().items_center().gap(em(0.5)).font_family(mono()).children(notes))
@@ -174,6 +204,22 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
         );
     }
     out
+}
+
+/// The ground of a dialog (`.pk`): `--glass-a` over three stops from the top (the glass-top colour, the surface, the
+/// background) and a pale light from the top left. Put its `backdrop(DIALOG)` last on the dialog.
+pub fn dialog_ground(d: Div) -> Div {
+    let (a, stop) = (0.8, |color: Hsla, at: f32| linear_color_stop(color, at));
+    d.relative().overflow_hidden().child(
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_none().h(relative(0.4)).bg(linear_gradient(180.0, stop(c("glass-top").opacity(a), 0.0), stop(c("surface").opacity(a), 1.0))))
+            .child(div().flex_1().bg(linear_gradient(180.0, stop(c("surface").opacity(a), 0.0), stop(c("bg").opacity(a), 1.0))))
+            .child(div().absolute().inset_0().bg(linear_gradient(135.0, stop(white().opacity(0.08), 0.0), stop(white().opacity(0.0), 0.32)))),
+    )
 }
 
 /// A sheet's frame: a title, what is in it, its buttons at the bottom right.
@@ -188,7 +234,7 @@ pub fn frame(title: impl Into<SharedString>, width: f32) -> Div {
         .rounded(em(0.8))
         .border_1()
         .border_color(ca("accent", 0.55))
-        .bg(c("panel"))
-        .shadow_lg()
+        .bg(ca("surface", 0.8))
+        .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.25)).blur_radius(px(24.0)), BoxShadow::new(px(0.0), px(20.0), black().opacity(0.6)).blur_radius(px(60.0))])
         .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.2)).child(title.into()))
 }

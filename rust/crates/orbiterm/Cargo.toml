@@ -29,7 +29,8 @@ orbiterm-ui-messages.workspace = true
 orbiterm-ui-moments.workspace = true
 orbiterm-ui-notes.workspace = true
 orbiterm-ui-overlay.workspace = true
-orbiterm-web.workspace = true
+orbiterm-map.workspace = true
+orbiterm-mascot.workspace = true
 orbiterm-ui-profile.workspace = true
 orbiterm-ui-settings.workspace = true
 orbiterm-usage.workspace = true
@@ -54,9 +55,10 @@ core-foundation = "0.10"
 core-text = "21"
 gpui_macos.workspace = true
 objc2 = "0.6"
+block2 = "0.6"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"

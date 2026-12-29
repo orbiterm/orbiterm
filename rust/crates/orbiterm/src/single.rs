@@ -1,18 +1,19 @@
 //! One app at a time over the same data: a second would take over the first one's terminals and write over its settings and tabs.
 
+use crate::args;
 use orbiterm_base::paths;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-/// Holds the data folder for as long as this process runs. False: another Orbiterm has it, and on Windows its window came to
-/// the front (the Mac starts an app only once by itself).
+/// Holds the data folder for as long as this process runs. False: another Orbiterm has it, and took what this one was started
+/// with (the Mac starts an app only once by itself).
 pub fn only_one() -> bool {
     static HELD: OnceLock<File> = OnceLock::new();
     let pid = paths::data().join("app.pid");
     let Ok(file) = OpenOptions::new().create(true).truncate(false).write(true).open(paths::data().join("app.lock")) else { return true };
-    // One that is quitting still ends its terminals: that takes a few seconds.
-    for _ in 0..40 {
+    // One that is quitting takes nothing and still ends its terminals: its place is free in a few seconds.
+    for tries in 0..40 {
         match file.try_lock() {
             Err(TryLockError::WouldBlock) => {}
             _ => {
@@ -21,8 +22,15 @@ pub fn only_one() -> bool {
                 return true;
             }
         }
-        #[cfg(windows)]
-        if std::fs::read_to_string(&pid).ok().and_then(|p| p.trim().parse().ok()).is_some_and(show) {
+        if tries == 0 {
+            #[cfg(windows)]
+            if let Some(pid) = std::fs::read_to_string(&pid).ok().and_then(|p| p.trim().parse().ok()) {
+                // With its window in the tray, only it can bring that to the front, and only when it is let.
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid) };
+                show(pid);
+            }
+            args::hand_over();
+        } else if args::taken() {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));

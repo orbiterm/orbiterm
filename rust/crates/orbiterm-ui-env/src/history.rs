@@ -66,7 +66,7 @@ pub(crate) fn pane(m: &Model, letter: &str, variant: usize, cx: &mut App) -> Any
             None => quiet(div())
                 .gap(px(0.0))
                 .child(Orbit { letter, variant, width: 15.0, ember: true, ..Default::default() }.draw(cx).mb(r(1.25)))
-                .child(div().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("env.history.empty.title")))
+                .child(div().flex().justify_center().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.history.empty.title"), -0.02)))
                 .child(div().max_w(r(26.0)).pt(r(0.5)).text_size(r(0.875)).line_height(relative(1.5)).text_color(c("txt2")).child(t("env.history.empty.text")))
                 .into_any_element(),
         };
@@ -270,7 +270,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
 /// The value of a change: dots until the eye is pressed, then the old one struck through and the new.
 fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value) -> Div {
     let shown = matches!(v, Value::Shown { .. });
-    let masked = |n: usize| div().id(ElementId::Name(format!("history-mask-{i}-{n}").into())).role(Role::Label).aria_label(t("env.history.masked")).flex_none().font_family(mono()).text_size(r(0.625)).text_color(c("txt3")).child("\u{2022}".repeat(10)).into_any_element();
+    let masked = |n: usize| div().id(ElementId::Name(format!("history-mask-{i}-{n}").into())).role(Role::Label).aria_label(t("env.history.masked")).flex_none().font_family(mono()).text_size(r(0.625)).text_color(c("txt3")).child(crate::track::tight("\u{2022}".repeat(10), 0.3)).into_any_element();
     let word = |v: &Option<String>, old: bool| match v {
         Some(v) => one_line(v.replace(['\n', '\r'], "\u{21b5}"))
             .max_w(r(13.0))

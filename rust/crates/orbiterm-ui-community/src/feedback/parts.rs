@@ -105,7 +105,10 @@ pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &
         .gap(px(9.0))
         .h(px(34.0))
         .px(px(14.0))
+        .relative()
         .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.0), 1.0)))
+        // `repeating-linear-gradient(90deg, glow .07 0 1px, transparent 1px 18px)`.
+        .child(ui::chrome::title_grid())
         .child(
             div()
                 .flex()
@@ -123,5 +126,5 @@ pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &
                 .child(light(0x28c840)),
         )
         .child(ui::icon(icon, 1.3, c("accent")))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(crate::common::upper(&name)))
+        .child(ui::shape::spaced(&crate::common::upper(&name), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
 }

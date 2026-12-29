@@ -1607,6 +1607,11 @@ fn file_open_dialog(
             let prompt: &str = &prompt;
             folder_dialog.SetOkButtonLabel(&HSTRING::from(prompt))?;
         }
+        // ORBITERM: the dialog's title (a message is a title here).
+        if let Some(title) = options.title.or(options.message) {
+            let title: &str = &title;
+            folder_dialog.SetTitle(&HSTRING::from(title))?;
+        }
 
         if let Err(error) = folder_dialog.Show(window) {
             if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {

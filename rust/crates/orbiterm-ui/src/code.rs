@@ -388,13 +388,21 @@ pub fn mini_jump(state: Entity<EditorState>) -> Jump {
 /// Whether `query` is in `text` as letters in order (any case), and how well: higher is better; with the places of the letters.
 pub fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
     let mut places = vec![];
-    let mut want = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).peekable();
+    let want: Vec<char> = query.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let mut at = 0;
     let (mut score, mut last) = (0, None::<usize>);
     let mut prev = ' ';
     for (i, ch) in text.char_indices() {
-        let Some(&w) = want.peek() else { break };
-        if ch.to_lowercase().next() == Some(w) {
-            want.next();
+        let Some(&w) = want.get(at) else { break };
+        // A capital can lower to more than a letter ("İ" is "i" and a dot above): what was typed may have both.
+        let lower: Vec<char> = ch.to_lowercase().collect();
+        if lower.first() == Some(&w) {
+            at += 1;
+            for extra in &lower[1..] {
+                if want.get(at) == Some(extra) {
+                    at += 1;
+                }
+            }
             // At the start of a word, or right after the letter before it, counts more than far apart.
             score += if !prev.is_alphanumeric() { 8 } else if last.is_some_and(|l| l + prev.len_utf8() == i) { 5 } else { 1 };
             if places.is_empty() {
@@ -405,7 +413,7 @@ pub fn fuzzy(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
         }
         prev = ch;
     }
-    want.peek().is_none().then_some((score, places))
+    (at >= want.len()).then_some((score, places))
 }
 
 // ---------- the command palette ----------
@@ -570,7 +578,7 @@ impl Render for Palette {
 
 // ---------- the words under the cursor ----------
 
-const SUGGEST_ROWS: usize = 12;
+pub const SUGGEST_ROWS: usize = 12;
 
 /// The words of the text, once each, and how far from `near` the nearest one is; not the one being typed (`own`), and none under
 /// three letters or only digits.

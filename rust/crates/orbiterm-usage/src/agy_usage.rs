@@ -16,7 +16,8 @@ pub fn read() -> Option<Value> {
     let mut cmd = if cfg!(windows) {
         // The CLI is a .cmd there, found by the shell as the Electron app finds it.
         let mut c = Command::new("cmd");
-        c.args(["/d", "/s", "/c", "agy -p \"/usage\" --output-format json --log-file NUL"]);
+        // No quotes inside: they would reach agy as part of the prompt, which is then a turn of the AI and no command.
+        c.args(["/d", "/s", "/c", "agy -p /usage --output-format json --log-file NUL"]);
         c
     } else {
         let mut c = Command::new(executable()?);

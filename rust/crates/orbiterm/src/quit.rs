@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 static MAY_GO: AtomicBool = AtomicBool::new(false);
 /// A quit is being asked about or carried out.
 static LEAVING: AtomicBool = AtomicBool::new(false);
+/// The windows are gone, what runs is being ended.
+static GOING: AtomicBool = AtomicBool::new(false);
 /// This quit ends the session host's terminals too (Quit and End All Sessions).
 static ENDING_ALL: AtomicBool = AtomicBool::new(false);
 static ASKED: OnceLock<async_channel::Sender<()>> = OnceLock::new();
@@ -49,6 +51,11 @@ pub fn init(cx: &mut App) {
 /// Whether a quit ends every terminal: asked for, or always (Settings), or nothing but the app keeps them.
 fn ends_all() -> bool {
     ENDING_ALL.load(Ordering::Relaxed) || end_on_quit() || !host::persistent()
+}
+
+/// The app is on its way out, for sure.
+pub fn going() -> bool {
+    GOING.load(Ordering::Relaxed)
 }
 
 /// Settings' "end the background sessions when the app closes".
@@ -146,15 +153,18 @@ async fn agreed(for_update: bool, cx: &mut AsyncApp) -> bool {
         } else {
             return false;
         };
-        window.activate_window();
-        let buttons = vec![(t("common.cancel"), Kind::Plain), (yes, Kind::Danger)];
-        ask::ask(title, text, buttons, window, cx, move |answer, _, _| _ = tx.try_send(answer == Some(1)));
+        window::come_up(window, false, cx);
+        let buttons = vec![(yes, Kind::Danger), (t("common.cancel"), Kind::Plain)];
+        // Windows' own box takes Cancel on Enter, the Mac's takes the first button.
+        let enter = if cfg!(windows) { 1 } else { 0 };
+        ask::ask_picking(title, text, buttons, enter, window, cx, move |answer, _, _| _ = tx.try_send(answer == Some(0)));
         true
     });
     if asked == Some(true) { answer.recv().await.unwrap_or(false) } else { true }
 }
 
 fn leave(for_update: bool, cx: &mut App) {
+    GOING.store(true, Ordering::Relaxed);
     let back = match (for_update, ends_all()) {
         (true, _) => Back::AfterUpdate,
         (_, false) => Back::Attached,

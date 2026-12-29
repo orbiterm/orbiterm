@@ -1,29 +1,37 @@
-//! The windows with terminals: the main one, and those a tab or a terminal was moved to.
+//! The windows with terminals. Each chat or terminal that is opened has one of its own, above the dashboard; the first place is the
+//! dashboard's, where the terminals of closed windows wait, running, until they are brought back.
 
-use crate::ui::{self, ask, c, ca, em, mono, one_line};
-use crate::window::{BiggerText, DefaultText, SmallerText, window_title_bar};
-use crate::workspace::{Cargo, Side, Workspace, WorkspaceEvent};
+use crate::ui::{self, ask, c, ca, em, mono};
+use crate::window::{BiggerText, DefaultText, SmallerText};
+use crate::workspace::{Cargo, Contents, Side, Workspace, WorkspaceEvent};
 use crate::window_options;
-use crate::{look, native};
+use crate::{look, native, pin, ride};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_model::session::Restored;
 use orbiterm_term::terminal::{SeeThrough, TerminalView};
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 struct Place {
     window: AnyWindowHandle,
     workspace: Entity<Workspace>,
-    /// Where it was last, for the next launch.
-    bounds: Bounds<Pixels>,
+    /// It is on its way out; whether something in it was opened again meanwhile (then it comes back).
+    going: Option<bool>,
     _events: Subscription,
 }
 
 #[derive(Default)]
 pub struct Desk {
-    /// The main window's first.
+    /// The dashboard's first, with the terminals of closed windows; then a window for each chat or terminal.
     places: Vec<Place>,
+    /// The terminal window that had the keys last.
+    last: Option<AnyWindowHandle>,
+    /// The one that has the keys now.
+    keys: Option<AnyWindowHandle>,
+    /// How many windows had no place of their own so far: the next one goes a step further.
+    cascade: usize,
 }
 
 pub enum DeskEvent {
@@ -55,10 +63,23 @@ impl Desk {
         desk
     }
 
+    pub fn try_global(cx: &App) -> Option<Entity<Desk>> {
+        Some(cx.try_global::<Global_>()?.0.clone())
+    }
+
+    /// The windows with terminals, not the dashboard, and their places.
+    pub fn terminal_windows(&self) -> Vec<(AnyWindowHandle, EntityId)> {
+        self.places.iter().skip(1).map(|p| (p.window, p.workspace.entity_id())).collect()
+    }
+
+    /// The windows of terminals with their tabs.
+    pub fn clone_places(&self, _: &App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+        self.places.iter().skip(1).map(|p| (p.window, p.workspace.clone())).collect()
+    }
+
     pub fn add(&mut self, workspace: &Entity<Workspace>, window: &Window, cx: &mut Context<Self>) {
         let events = cx.subscribe(workspace, |desk, workspace, event: &WorkspaceEvent, cx| match event {
             WorkspaceEvent::Changed | WorkspaceEvent::Front => {
-                desk.look_at_bounds(cx);
                 cx.emit(DeskEvent::Changed);
                 if desk.places.iter().skip(1).any(|p| p.workspace == workspace) && workspace.read(cx).tabs.is_empty() {
                     cx.defer(move |cx| close(&workspace, cx));
@@ -66,49 +87,52 @@ impl Desk {
             }
             WorkspaceEvent::OpenFile(path, line) => cx.emit(DeskEvent::OpenFile(path.clone(), *line)),
         });
-        self.places.push(Place { window: window.window_handle(), workspace: workspace.clone(), bounds: native::place(window), _events: events });
+        self.places.push(Place { window: window.window_handle(), workspace: workspace.clone(), going: None, _events: events });
     }
 
     pub fn workspaces(&self) -> Vec<Entity<Workspace>> {
         self.places.iter().map(|p| p.workspace.clone()).collect()
     }
 
-    /// The terminals of the window in front; the main one's when none of ours is.
+    /// The terminals of the window in front; else of the one that had the keys last.
     pub fn front(&self, cx: &App) -> Option<Entity<Workspace>> {
         let active = cx.active_window();
-        self.places.iter().find(|p| Some(p.window) == active).or(self.places.first()).map(|p| p.workspace.clone())
+        let mine = |h: Option<AnyWindowHandle>| self.places.iter().skip(1).find(|p| h.is_some() && Some(p.window) == h);
+        mine(active).or_else(|| mine(self.last)).or_else(|| self.places.get(1)).or(self.places.first()).map(|p| p.workspace.clone())
     }
 
-    /// The terminals in this window, if it is one of ours.
+    /// The terminals of the window that has the keys, only when it is one of the terminals' (the Mac's `NSApp.keyWindow`, which the
+    /// menus' items ask: with the dashboard or anything else in front there is none).
+    pub fn keyed(&self, cx: &App) -> Option<Entity<Workspace>> {
+        let active = self.in_front(cx)?;
+        self.places.iter().skip(1).find(|p| p.window == active).map(|p| p.workspace.clone())
+    }
+
+    /// The tabs of this window, if it is the dashboard or a window of terminals.
     pub fn in_window(&self, window: AnyWindowHandle) -> Option<Entity<Workspace>> {
         self.places.iter().find(|p| p.window == window).map(|p| p.workspace.clone())
     }
 
-    fn look_at_bounds(&mut self, cx: &mut App) {
-        for p in self.places.iter_mut().skip(1) {
-            if let Ok(b) = p.window.update(cx, |_, window, _| native::kept_place(window).get_bounds()) {
-                p.bounds = b;
-            }
+    /// This window of terminals got the keys, or lost them.
+    pub fn keys_in(&mut self, window: AnyWindowHandle, got: bool) {
+        if got {
+            (self.last, self.keys) = (Some(window), Some(window));
+        } else if self.keys == Some(window) {
+            self.keys = None;
         }
     }
 
-    /// Every window's tabs as they stand, for the next launch.
+    /// The window that has the keys: the app's in front, or a pinned one of terminals over another app.
+    pub fn in_front(&self, cx: &App) -> Option<AnyWindowHandle> {
+        cx.active_window().or(self.keys)
+    }
+
+    /// Every window's tabs as they stand, for the next launch. Not where it is: as in main, a window opens in a new place then.
     pub fn layout(&self, cx: &App) -> Value {
-        let Some(main) = self.places.first() else { return Value::Null };
-        let mut out = main.workspace.read(cx).layout(cx);
-        let others: Vec<Value> = self
-            .places
-            .iter()
-            .skip(1)
-            .map(|p| {
-                let mut one = p.workspace.read(cx).layout(cx);
-                one["bounds"] = numbers(p.bounds);
-                one
-            })
-            .collect();
-        if !others.is_empty() {
-            out["windows"] = json!(others);
-        }
+        let Some(keeper) = self.places.first() else { return Value::Null };
+        let mut out = keeper.workspace.read(cx).layout(cx);
+        out["tabs"] = json!([]);
+        out["windows"] = self.places.iter().skip(1).map(|p| p.workspace.read(cx).layout(cx)).collect();
         out
     }
 
@@ -120,7 +144,7 @@ impl Desk {
     pub fn under(&self, at: Point<Pixels>, from: &Window, cx: &mut App) -> Option<(Entity<Workspace>, Point<Pixels>)> {
         let seen = native::below(from, at)?;
         let (not, scale) = (from.window_handle(), from.scale_factor());
-        self.places.iter().filter(|p| p.window != not).find_map(|p| {
+        self.places.iter().skip(1).filter(|p| p.window != not && p.going.is_none()).find_map(|p| {
             let inside = p.window.update(cx, |_, window, _| {
                 // On Windows a place is in the points of the window it is told by.
                 let by = if cfg!(windows) { scale / window.scale_factor() } else { 1.0 };
@@ -142,11 +166,20 @@ pub fn with(name: &str, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut W
     place.update(cx, |_, window, cx| workspace.update(cx, |w, cx| f(w, id, window, cx))).is_ok()
 }
 
-/// The windows with terminals, as the Window menu lists them: the main one is Orbiterm.
-pub fn titles(cx: &mut App) -> Vec<(String, AnyWindowHandle)> {
+/// A window in Windows' Window menu: one on the screen, or a closed one, by a session that runs on in it.
+#[derive(Clone)]
+pub enum Listed {
+    Window(AnyWindowHandle),
+    Closed(String),
+}
+
+/// The windows with terminals, as Windows' Window menu lists them: the dashboard first, the closed ones last.
+pub fn titles(cx: &mut App) -> Vec<(String, Listed)> {
     let desk = Desk::global(cx);
     let desk = desk.read(cx);
-    desk.places.iter().enumerate().map(|(i, p)| (if i == 0 { "Orbiterm".to_owned() } else { p.workspace.read(cx).front_title(cx) }, p.window)).collect()
+    let open = desk.places.iter().enumerate().map(|(i, p)| (if i == 0 { orbiterm_base::t("menu.dashboard") } else { p.workspace.read(cx).front_title(cx) }, Listed::Window(p.window)));
+    let closed = desk.places.iter().flat_map(|p| p.workspace.read(cx).closed(cx)).map(|(name, session)| (name, Listed::Closed(session)));
+    open.chain(closed).collect()
 }
 
 /// The window the terminal of this session is in.
@@ -168,16 +201,48 @@ pub fn view_of(name: &str, cx: &mut App) -> Option<Entity<TerminalView>> {
     })
 }
 
+/// No window of terminals is open and nothing runs in a closed one.
+pub fn idle(cx: &mut App) -> bool {
+    let desk = Desk::global(cx);
+    let places = &desk.read(cx).places;
+    places.len() < 2 && places.iter().all(|p| p.workspace.read(cx).parked.iter().all(|p| p.view.read(cx).session().finished()))
+}
+
 /// Brings the terminal of this session to the front, from wherever it is.
 pub fn show(name: &str, window: &mut Window, cx: &mut App) -> bool {
-    let here = window.window_handle();
-    let name = name.to_owned();
-    with(&name.clone(), window, cx, move |w, _, window, cx| {
-        w.show(&name, window, cx);
-        if window.window_handle() != here {
-            window.activate_window();
+    let desk = Desk::global(cx);
+    // Asked for while its window goes: it comes back once that is gone, as main's does.
+    let going = desk.update(cx, |d, cx| {
+        let place = d.places.iter_mut().find(|p| p.going.is_some() && p.workspace.read(cx).by_session(name, cx).is_some())?;
+        place.going = Some(true);
+        Some(())
+    });
+    if going.is_some() {
+        return true;
+    }
+    let owned = name.to_owned();
+    with(name, window, cx, move |w, _, window, cx| {
+        w.show(&owned, window, cx);
+        if !w.dashboard {
+            native::to_front(window, !pin::is(cx.entity_id(), cx), cx);
         }
     })
+}
+
+/// ⇧⌘T: the window or terminal that was closed last comes back where it was. With nothing left it beeps.
+pub fn undo_close(cx: &mut App) {
+    let desk = Desk::global(cx);
+    if let Some(place) = desk.update(cx, |d, _| d.places.iter_mut().find(|p| p.going.is_some()).map(|p| p.going = Some(true))) {
+        return place;
+    }
+    let last = desk.read(cx).places.iter().filter_map(|p| Some((p.workspace.read(cx).last_shut()?, p.window, p.workspace.clone()))).max_by_key(|l| l.0);
+    let Some((at, window, workspace)) = last else { return native::beep() };
+    let _ = window.update(cx, |_, window, cx| {
+        workspace.update(cx, |w, cx| w.undo_close(at, window, cx));
+        if !workspace.read(cx).dashboard {
+            native::to_front(window, !pin::is(workspace.entity_id(), cx), cx);
+        }
+    });
 }
 
 /// Puts what was taken out of one window into another.
@@ -188,23 +253,22 @@ pub fn hand_over(cargo: Cargo, to: &Entity<Workspace>, spot: Spot, cx: &mut App)
     cx.defer(move |cx| {
         let _ = window.update(cx, |_, window, cx| {
             to.update(cx, |w, cx| w.load(cargo, spot, window, cx));
-            window.activate_window();
+            native::to_front(window, false, cx);
         });
     });
 }
 
-/// Brings a terminal that was handed over to the front of the window it is in now.
-pub fn bring(id: EntityId, to: &Entity<Workspace>, cx: &mut App) {
-    let Some(window) = Desk::global(cx).read(cx).of(to) else { return };
+/// Every tab of a window joins those of another one; the one in front here is the one in front there.
+pub fn pour(from: &Entity<Workspace>, to: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    let front = from.read(cx).front().map(|p| p.view.entity_id());
+    for cargo in from.update(cx, |w, cx| w.unload_all(window, cx)) {
+        hand_over(cargo, to, Spot::Tab(None), cx);
+    }
+    let (Some(front), Some(window)) = (front, Desk::global(cx).read(cx).of(to)) else { return };
     let to = to.clone();
     cx.defer(move |cx| {
-        let _ = window.update(cx, |_, window, cx| to.update(cx, |w, cx| w.focus_pane(id, window, cx)));
+        let _ = window.update(cx, |_, window, cx| to.update(cx, |w, cx| w.focus_pane(front, window, cx)));
     });
-}
-
-/// A window of its own for what was taken out of another.
-pub fn open(cargo: Cargo, bounds: Bounds<Pixels>, cx: &mut App) {
-    open_with(bounds, cx, move |w, window, cx| w.load(cargo, Spot::Tab(None), window, cx));
 }
 
 pub fn numbers(b: Bounds<Pixels>) -> Value {
@@ -215,92 +279,241 @@ pub fn numbers(b: Bounds<Pixels>) -> Value {
 pub fn placed(saved: &Value, cx: &App) -> Option<Bounds<Pixels>> {
     let n: Vec<f32> = saved.as_array()?.iter().filter_map(|v| v.as_f64().map(|v| v as f32)).collect();
     let [x, y, w, h] = n[..] else { return None };
-    let seen = native::screens(cx).iter().any(|d| d.contains(&point(px(x + w / 2.0), px(y + 20.0))));
-    (seen && w > 200.0 && h > 150.0).then(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h)))).filter(|b| w > 200.0 && h > 150.0 && on_a_screen(b, cx))
 }
 
-/// A closed window comes back with the tabs it had.
-pub fn open_all(cargos: Vec<Cargo>, bounds: Bounds<Pixels>, cx: &mut App) {
-    cx.defer(move |cx| {
-        open_with(bounds, cx, move |w, window, cx| {
-            for cargo in cargos {
-                w.load(cargo, Spot::Tab(None), window, cx);
-            }
-        });
+fn on_a_screen(b: &Bounds<Pixels>, cx: &App) -> bool {
+    native::screens(cx).iter().any(|d| d.0.contains(&point(b.center().x, b.origin.y + px(20.0))))
+}
+
+/// `b` moved whole onto the display `at` is on, clear of the menu bar, the Dock and the taskbar.
+pub fn whole_near(b: Bounds<Pixels>, at: Point<Pixels>, cx: &App) -> Bounds<Pixels> {
+    native::screens(cx).iter().find(|d| d.0.contains(&at)).map_or(b, |d| whole(b, d.1))
+}
+
+/// A window for what was taken out of another one or was closed, in the place it had there; else where a new one goes.
+pub fn open(contents: Contents, cx: &mut App) {
+    let pinned = contents.folded.pinned;
+    let place = contents.folded.place.filter(|p| on_a_screen(&p.get_bounds(), cx)).unwrap_or_else(|| WindowBounds::Windowed(next_place(cx)));
+    let contents = Rc::new(Cell::new(Some(contents)));
+    let given = contents.clone();
+    open_with(place, pinned, cx, move |w, window, cx| {
+        if let Some(contents) = given.take() {
+            w.unpack(contents, window, cx);
+        }
     });
+    // No window was to be had: they wait with the closed ones.
+    if let Some(left) = contents.take() {
+        keep(left, cx);
+    }
 }
 
-/// A window of the last run, with the terminals that were in it.
-pub fn reopen(restored: Vec<Restored>, layout: Value, cx: &mut App) {
-    let bounds = placed(&layout["bounds"], cx).unwrap_or_else(|| Bounds::centered(None, size(px(900.0), px(600.0)), cx));
-    open_with(bounds, cx, move |w, window, cx| w.restore(restored, Some(layout), window, cx));
+/// What a closed window had waits in the dashboard's.
+fn keep(contents: Contents, cx: &mut App) {
+    let Some((window, main)) = Desk::global(cx).read(cx).places.first().map(|p| (p.window, p.workspace.clone())) else { return };
+    let _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.keep(contents, window, cx)));
 }
 
-fn open_with(bounds: Bounds<Pixels>, cx: &mut App, fill: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
-    let mut options = window_options(bounds);
-    options.window_min_size = Some(size(px(360.0), px(220.0)));
-    // See-through on the Mac only, as today's apps are.
+fn open_with(place: WindowBounds, pinned: bool, cx: &mut App, fill: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
+    let mut options = window_options(place.get_bounds());
+    options.window_bounds = Some(place);
+    options.display_id = ui::display::at(&place.get_bounds(), cx);
+    options.window_min_size = Some(if cfg!(windows) { size(px(560.0), px(360.0)) } else { size(px(640.0), px(420.0)) });
+    // See-through on the Mac only, as today's apps are; and a panel there, which the pin needs.
     if cfg!(target_os = "macos") {
+        options.kind = WindowKind::Floating;
         options.window_background = WindowBackgroundAppearance::Transparent;
     }
-    // What is torn off a pinned window is pinned too.
-    let pinned = cx.active_window().and_then(|a| Desk::global(cx).read(cx).in_window(a)).is_some_and(|w| crate::pin::is(w.entity_id(), cx));
     let opened = cx.open_window(options, |window, cx| {
         if cfg!(target_os = "macos") {
             cx.default_global::<SeeThrough>().0.insert(window.window_handle().window_id());
         }
+        native::terminal(window);
         let workspace = cx.new(Workspace::new);
-        if pinned {
-            crate::pin::set(workspace.entity_id(), true, window, cx);
-        }
+        // An unpinned one is told too: the Mac then shows it over a dashboard that fills the screen, and never full screen itself.
+        pin::set(workspace.entity_id(), pinned, window, cx);
         workspace.update(cx, |w, cx| fill(w, window, cx));
         Desk::global(cx).update(cx, |d, cx| {
             d.add(&workspace, window, cx);
             cx.emit(DeskEvent::Changed);
         });
-        let own = workspace.clone();
+        let own = workspace.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
             let own = own.clone();
-            cx.defer(move |cx| close(&own, cx));
+            cx.defer(move |cx| _ = own.upgrade().map(|own| close(&own, cx)));
             false
         });
-        let view = cx.new(|cx| {
-            let looked = cx.observe_window_activation(window, |_, _, cx| crate::joins::looked_at(cx));
-            let lost = cx.on_focus_lost(window, |this: &mut TabsWindow, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx)));
-            let moved = cx.observe_window_bounds(window, |this: &mut TabsWindow, window, cx| {
-                let was = std::mem::replace(&mut this.place, native::place(window));
-                if was.origin != this.place.origin && was.size == this.place.size {
-                    crate::windrag::moved(&this.workspace, was, window, cx);
-                }
-            });
-            TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), workspace }
-        });
+        let view = cx.new(|cx| TabsWindow::new(workspace, window, cx));
         cx.new(|cx| gpui_base::Root::new(view, window, cx))
     });
-    if let Err(e) = opened {
-        tracing::error!("cannot open a window: {e:#}");
+    match opened {
+        Ok(handle) => {
+            if !pinned {
+                let _ = handle.update(cx, |_, window, cx| native::to_front(window, true, cx));
+            }
+            ride::opened(handle.into(), cx);
+            power(handle.into(), true, cx);
+        }
+        Err(e) => tracing::error!("cannot open a window: {e:#}"),
     }
 }
 
-/// Closes one of the other windows. What runs in it goes on: its terminals wait with the ones closed with ⌘W.
-fn close(workspace: &Entity<Workspace>, cx: &mut App) {
-    let desk = Desk::global(cx);
-    let Some(at) = desk.read(cx).places.iter().position(|p| p.workspace == *workspace).filter(|at| *at > 0) else { return };
-    let own = desk.read(cx).places[at].window;
-    if own.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.holds_env(window, cx))).unwrap_or(false) {
+/// The old TV's switch as a window shows or goes (the Mac's): 0.7 s on, 0.55 s off. On Windows, as in main, there is none.
+const POWER_ON: std::time::Duration = std::time::Duration::from_millis(700);
+const POWER_OFF: std::time::Duration = std::time::Duration::from_millis(550);
+
+/// Whether a window of the app moves so at all.
+fn squeezes(cx: &App) -> bool {
+    cfg!(target_os = "macos") && !cx.reduce_motion()
+}
+
+fn power(handle: AnyWindowHandle, on: bool, cx: &mut App) {
+    if !squeezes(cx) {
         return;
     }
-    crate::pin::forget(workspace.entity_id(), cx);
-    let place = desk.update(cx, |d, _| d.places.remove(at));
-    let bounds = own.update(cx, |_, window, _| native::place(window)).unwrap_or_default();
-    let (shape, panes) = workspace.update(cx, |w, _| (w.shape(bounds), w.empty()));
-    let main = desk.read(cx).places.first().map(|p| (p.window, p.workspace.clone()));
-    if let Some((window, main)) = main {
-        let _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.keep(panes, shape, window, cx)));
+    let rgb = |token: &str| {
+        let c = c(token).to_rgb();
+        [c.r as f64, c.g as f64, c.b as f64]
+    };
+    let glow = [rgb("accent"), rgb("accent-pale"), rgb("accent-soft")];
+    // After the window has its first frame.
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| native::crt(window, on, glow));
+        if on {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(POWER_ON).await;
+                cx.update(|cx| {
+                    // Closed meanwhile: the picture that goes is not made whole again.
+                    if Desk::global(cx).read(cx).places.iter().any(|p| p.window == handle && p.going.is_none()) {
+                        let _ = handle.update(cx, |_, window, _| native::crt_over(window));
+                    }
+                });
+            })
+            .detach();
+        }
+    });
+}
+
+/// Where the next window of a chat or terminal goes: the size and the cascade of today's apps.
+fn next_place(cx: &mut App) -> Bounds<Pixels> {
+    let desk = Desk::global(cx);
+    let n = desk.update(cx, |d, _| {
+        d.cascade += 1;
+        d.cascade - 1
+    }) % 6;
+    if cfg!(windows) {
+        let area = home_area(cx);
+        let step = px(28.0 * n as f32);
+        return whole(Bounds::new(area.origin + point(px(120.0) + step, px(80.0) + step), size(px(960.0), px(640.0))), area);
     }
-    let _ = place.window.update(cx, |_, window, _| window.remove_window());
+    // On the dashboard, also while that is hidden.
+    let main = desk.read(cx).places.first().map(|p| p.window);
+    let main = main.and_then(|m| m.update(cx, |_, window, _| native::place(window)).ok()).unwrap_or(Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))));
+    let (width, height) = ((main.size.width * 0.62).clamp(px(860.0), px(1100.0)), (main.size.height * 0.72).clamp(px(560.0), px(760.0)));
+    let k = n as f32 - 2.5;
+    Bounds::new(main.center() - point(width / 2.0, height / 2.0) + point(px(k * 28.0), px(k * 24.0)), size(width, height))
+}
+
+/// Windows: the display a terminal window comes up on, without the taskbar: the dashboard's while that shows, else the one the
+/// pointer is on.
+fn home_area(cx: &mut App) -> Bounds<Pixels> {
+    let main = Desk::global(cx).read(cx).places.first().map(|p| p.window);
+    let on = main.and_then(|m| m.update(cx, |_, window, cx| (window.is_visible() && !native::minimized(window)).then(|| window.display(cx)).flatten()).ok().flatten());
+    let area = on.or_else(|| native::pointer_display(cx)).or_else(|| cx.primary_display()).map(|d| d.visible_bounds());
+    area.unwrap_or(Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0))))
+}
+
+/// Windows: a window that shows again comes up whole on that display.
+pub fn brought_home(place: WindowBounds, cx: &mut App) -> WindowBounds {
+    if !cfg!(windows) {
+        return place;
+    }
+    let area = home_area(cx);
+    match place {
+        WindowBounds::Windowed(b) => WindowBounds::Windowed(whole(b, area)),
+        WindowBounds::Maximized(b) => WindowBounds::Maximized(whole(b, area)),
+        WindowBounds::Fullscreen(b) => WindowBounds::Fullscreen(whole(b, area)),
+    }
+}
+
+/// `b` moved in from the edges of `area`, cut only where that is smaller.
+fn whole(b: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
+    let size = b.size.min(&area.size);
+    let last = area.bottom_right() - point(size.width, size.height);
+    Bounds::new(b.origin.max(&area.origin).min(&last), size)
+}
+
+/// A terminal in a window of its own, above the dashboard: the name of the session it runs.
+pub fn start(launch: orbiterm_term::session::Launch, cx: &mut App) -> Option<String> {
+    let name = Rc::new(Cell::new(None));
+    let given = name.clone();
+    let place = WindowBounds::Windowed(next_place(cx));
+    open_with(place, false, cx, move |w, window, cx| {
+        let id = w.open(launch, false, window, cx);
+        given.set(id.and_then(|id| Some(w.pane(id)?.view.read(cx).session().name())));
+    });
+    name.take()
+}
+
+/// Closes one of the other windows: on the Mac its picture squeezes to a dot first, with everything still in it.
+fn close(workspace: &Entity<Workspace>, cx: &mut App) {
+    let desk = Desk::global(cx);
+    let Some((window, going)) = desk.read(cx).places.iter().skip(1).find(|p| p.workspace == *workspace).map(|p| (p.window, p.going.is_some())) else { return };
+    if going || window.update(cx, |_, window, cx| workspace.update(cx, |w, cx| w.holds_env(window, cx))).unwrap_or(false) {
+        return;
+    }
+    // One whose tabs went to another window goes at once.
+    if !squeezes(cx) || workspace.read(cx).tabs.is_empty() {
+        return close_now(workspace, cx);
+    }
+    desk.update(cx, |d, _| d.places.iter_mut().filter(|p| p.workspace == *workspace).for_each(|p| p.going = Some(false)));
+    power(window, false, cx);
+    let workspace = workspace.clone();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(POWER_OFF).await;
+        cx.update(|cx| close_now(&workspace, cx));
+    })
+    .detach();
+}
+
+/// Closes one of the other windows. What runs in it goes on: its terminals wait with the ones closed with ⌘W.
+fn close_now(workspace: &Entity<Workspace>, cx: &mut App) {
+    let desk = Desk::global(cx);
+    let Some(at) = desk.read(cx).places.iter().position(|p| p.workspace == *workspace).filter(|at| *at > 0) else { return };
+    let place = desk.update(cx, |d, _| d.places.remove(at));
+    let pinned = pin::is(workspace.entity_id(), cx);
+    pin::forget(workspace.entity_id(), cx);
+    // One in the Dock is where it was before, and in no full screen any more.
+    let was = place.window.update(cx, |_, window, _| native::kept_place(window)).ok();
+    let was = was.map(|p| if let WindowBounds::Fullscreen(b) = p { WindowBounds::Windowed(b) } else { p });
+    let contents = workspace.update(cx, |w, cx| w.fold(was, pinned, cx));
+    keep(contents, cx);
+    let had_keys = place.window.update(cx, |_, window, cx| {
+        let active = window.is_window_active();
+        ride::gone(window, cx);
+        window.remove_window();
+        active
+    });
     cx.default_global::<SeeThrough>().0.remove(&place.window.window_id());
+    if cfg!(windows) && had_keys.unwrap_or(false) {
+        hand_keys_on(cx);
+    }
     desk.update(cx, |_, cx| cx.emit(DeskEvent::Changed));
+    if place.going == Some(true) {
+        undo_close(cx);
+    }
+}
+
+/// Windows leaves the keys with a window that went: the dashboard takes them when it shows, and with nothing else of the app on the
+/// screen it comes back to take them. The Mac hands them on itself and has its Dock icon.
+fn hand_keys_on(cx: &mut App) {
+    let on_screen = |w: AnyWindowHandle, cx: &mut App| w.update(cx, |_, window, _| window.is_visible() && !native::minimized(window)).unwrap_or(false);
+    let mut all: Vec<AnyWindowHandle> = Desk::global(cx).read(cx).places.iter().map(|p| p.window).collect();
+    let main = all.first().copied();
+    all.extend(cx.windows().into_iter().filter(|w| orbiterm_ui_messages::chat_window::is(*w, cx)));
+    if main.is_some_and(|m| on_screen(m, cx)) || !all.into_iter().any(|w| on_screen(w, cx)) {
+        crate::window::show_main(cx);
+    }
 }
 
 /// ⇧⌘W: this window goes from the screen, the terminals in it go on.
@@ -319,18 +532,31 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Every tab of the other windows joins the main one.
-pub fn merge_all(cx: &mut App) {
-    let desk = Desk::global(cx);
-    let places: Vec<_> = desk.read(cx).places.iter().map(|p| (p.window, p.workspace.clone())).collect();
-    let Some((_, main)) = places.first().cloned() else { return };
-    for (window, workspace) in places.into_iter().skip(1) {
-        let cargos = window.update(cx, |_, window, cx| {
-            workspace.update(cx, |w, cx| w.unload_all(window, cx))
-        });
-        for cargo in cargos.unwrap_or_default() {
-            hand_over(cargo, &main, Spot::Tab(None), cx);
-        }
+/// The windows Merge All Windows takes into `into`: the others on the screen that can give up all their tabs, on the Mac left to right
+/// and top to bottom.
+pub fn mergeable(into: &Entity<Workspace>, cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+    let others: Vec<_> = Desk::global(cx).read(cx).places.iter().skip(1).filter(|p| p.workspace != *into && p.going.is_none()).map(|p| (p.window, p.workspace.clone())).collect();
+    let mut others: Vec<_> = others
+        .into_iter()
+        .filter_map(|(window, w)| {
+            let at = window.update(cx, |_, window, cx| (!native::minimized(window) && w.read(cx).can_dissolve(cx)).then(|| native::place(window).origin));
+            Some((at.ok()??, (window, w)))
+        })
+        .collect();
+    if cfg!(target_os = "macos") {
+        others.sort_by_key(|(at, _)| ((f32::from(at.x) / 24.0) as i32, f32::from(at.y) as i32));
+    }
+    others.into_iter().map(|o| o.1).collect()
+}
+
+/// Every tab of the other windows joins those of `into`.
+pub fn merge_all(into: &Entity<Workspace>, cx: &mut App) {
+    let others = mergeable(into, cx);
+    if others.is_empty() {
+        return native::beep();
+    }
+    for (window, from) in others {
+        let _ = window.update(cx, |_, window, cx| pour(&from, into, window, cx));
     }
 }
 
@@ -341,6 +567,28 @@ struct TabsWindow {
     _subs: [Subscription; 4],
 }
 
+impl TabsWindow {
+    fn new(workspace: Entity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let looked = cx.observe_window_activation(window, |_, window, cx| {
+            crate::joins::looked_at(cx);
+            // With the keys it is the one in front of the others that ride, and the one the menus act on.
+            let (handle, active) = (window.window_handle(), window.is_window_active());
+            Desk::global(cx).update(cx, |d, _| d.keys_in(handle, active));
+            if active {
+                ride::keyed(handle, cx);
+            }
+        });
+        let lost = cx.on_focus_lost(window, |this, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx)));
+        let moved = cx.observe_window_bounds(window, |this, window, cx| {
+            let was = std::mem::replace(&mut this.place, native::place(window));
+            if was.origin != this.place.origin && was.size == this.place.size {
+                crate::windrag::moved(&this.workspace, was, window, cx);
+            }
+        });
+        TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), workspace }
+    }
+}
+
 impl Render for TabsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
@@ -349,7 +597,7 @@ impl Render for TabsWindow {
         let root = div()
             .key_context("Tabs")
             .capture_key_down(|ev, window, cx| {
-                if ev.keystroke.key == "escape" && crate::windrag::escape(window.window_handle(), cx) {
+                if ev.keystroke.key == "escape" && crate::windrag::escape(window.window_handle(), cx) || native::tile(ev, window, cx) {
                     cx.stop_propagation();
                 }
             })
@@ -365,17 +613,9 @@ impl Render for TabsWindow {
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())
-            .child(
-                ui::caption::with_buttons(
-                    window_title_bar("tabs-top", window).child(one_line(title).flex_1().text_center().text_color(c("txt3"))).child(div().w(px(64.0)).flex_none()),
-                    ui::caption::Controls::ALL,
-                    window,
-                    cx,
-                )
-                .h(px(36.0))
-                .flex_none(),
-            )
             .child(div().flex_1().min_h_0().child(self.workspace.clone()))
+            // Windows: the window's own buttons lie over the header's right end, and hide it from the system, or a press on them drags.
+            .children(ui::caption::buttons(ui::caption::Controls::ALL, window, cx).map(|b| div().absolute().top_0().right_0().occlude().child(b)))
             .children(ui::layer::layers(window, cx))
             .children(ask::layer(window, cx));
         crate::menubar::attach(root, window, cx)

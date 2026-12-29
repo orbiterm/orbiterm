@@ -8,6 +8,14 @@ use gpui::*;
 use orbiterm_ui::{c, ca, em, icon, icons, mono, pictures};
 use std::time::Duration;
 
+/// The developer's avatar: the app's logo in a dark round tile (`.nf-ic-dev`). `img` is the logo's side in em.
+pub fn dev_avatar(size: f32, img_side: f32, cx: &mut App) -> Div {
+    tile(size, size / 2.0, rgb(0x3a1d08).into(), rgb(0x140a03).into())
+        .border_1()
+        .border_color(ca("accent", 0.45))
+        .children(crate::chrome::logo(cx).map(|l| img(l).size(em(img_side)).flex_none()))
+}
+
 /// A tile with a gradient of one colour: the avatars, the level, the version.
 pub fn tile(size: f32, round: f32, from: Hsla, to: Hsla) -> Div {
     div()
@@ -63,30 +71,62 @@ pub fn art(id: &str, tier: i64, side: f32, cx: &mut App) -> AnyElement {
     }
 }
 
-/// A pill button: the loud one is filled with the accent, the other one is glass.
+/// A pill button: the loud one is filled with the accent, the other one is glass. notes.css's `.nf-btn` comes after the inbox's
+/// and wins its font size (0.9 of the dashboard's em), padding, border and corners; the inbox keeps the height, the weight,
+/// the fills and the shadows.
 pub fn pill_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
+    let label = label.into();
+    let z = orbiterm_ui::scope::zoom();
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(5.0 * z))
+        .h(em(2.25))
+        .min_w(px(28.0 * z))
+        .px(px(10.0 * z))
+        .rounded(px(6.0 * z))
+        .border_1()
+        .border_color(ca("accent", 0.32))
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .font_weight(FontWeight(650.0))
+        .aria_label(label.clone())
+        .map(|d| {
+            if primary {
+                d.bg(linear_gradient(180.0, linear_color_stop(Hsla::from(rgb(0xff9a2a)), 0.0), linear_color_stop(c("accent"), 1.0)))
+                    .text_color(c("ink"))
+                    .shadow(vec![BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(6.0 * z)), blur_radius: px(16.0 * z), spread_radius: px(0.0), inset: false }])
+                    .hover(|s| s.opacity(0.92))
+            } else {
+                d.bg(ca("glass-top", 0.55)).text_color(c("txt")).hover(|s| s.bg(ca("glass-top", 0.8)).text_color(c("hi")).border_color(ca("accent", 0.6)))
+            }
+        })
+        .child(orbiterm_ui::scope::fs(div().text_size(em(0.9)).child(label)))
+}
+
+/// The "N new" pill over the list (`.nf-fresh`).
+pub fn fresh_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
     div()
         .id(id)
         .flex()
         .flex_none()
         .items_center()
-        .gap(em(0.5))
-        .h(em(2.25))
-        .px(em(1.125))
+        .gap(em(0.375))
+        .h(em(1.75))
+        .px(em(0.875))
         .rounded_full()
         .cursor_pointer()
         .whitespace_nowrap()
-        .text_size(em(0.875))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(em(0.75))
+        .font_weight(FontWeight::BOLD)
         .aria_label(label.clone())
-        .map(|d| {
-            if primary {
-                d.bg(linear_gradient(180.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0))).text_color(c("ink")).hover(|s| s.opacity(0.9))
-            } else {
-                d.bg(ca("glass-top", 0.55)).border_1().border_color(ca("accent", 0.14)).text_color(c("txt")).hover(|s| s.bg(ca("glass-top", 0.8)).text_color(c("hi")))
-            }
-        })
+        .bg(linear_gradient(180.0, linear_color_stop(Hsla::from(rgb(0xff9a2a)), 0.0), linear_color_stop(c("accent"), 1.0)))
+        .text_color(c("ink"))
+        .hover(|s| s.opacity(0.92))
         .child(label)
 }
 

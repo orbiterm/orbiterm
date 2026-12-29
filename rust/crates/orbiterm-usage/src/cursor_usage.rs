@@ -66,29 +66,9 @@ fn token() -> Option<String> {
     let w = read(&auth.with_file_name("auth.dpapi"))?;
     let b64 = w.get("dpapi").and_then(Value::as_str).filter(|s| s.len() <= 65_536)?;
     let blob = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-    let plain = unprotect(&blob)?;
+    let plain = orbiterm_base::dpapi::unprotect(&blob)?;
     let inner: Value = serde_json::from_slice(&plain).ok()?;
     clean(inner.get("accessToken").and_then(Value::as_str)?)
-}
-
-/// Windows' DPAPI for this user.
-#[cfg(windows)]
-fn unprotect(blob: &[u8]) -> Option<Vec<u8>> {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
-    let input = CRYPT_INTEGER_BLOB { cbData: u32::try_from(blob.len()).ok()?, pbData: blob.as_ptr().cast_mut() };
-    let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-    // SAFETY: `input` points at the caller's bytes for the call, and the call fills `out` with memory it allocated.
-    let ok = unsafe { CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, &mut out) };
-    if ok == 0 || out.pbData.is_null() {
-        return None;
-    }
-    // SAFETY: on success `out` holds `cbData` bytes at `pbData`, freed with LocalFree once copied.
-    unsafe {
-        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-        LocalFree(out.pbData.cast());
-        Some(bytes)
-    }
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]

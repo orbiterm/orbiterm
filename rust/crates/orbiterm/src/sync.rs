@@ -142,7 +142,7 @@ impl Here {
                 ("uiScale", json!(prefs::number("uiScale").unwrap_or(1.0))),
                 ("sound", json!(sound::pings())),
                 ("language", json!(i18n::setting())),
-                ("mascot.enabled", on("mascotEnabled", false)),
+                ("mascot.enabled", json!(orbiterm_mascot::stored_enabled())),
                 (ESC, json!(Shortcuts::esc_closes())),
                 (RING, if MAC { json!(Shortcuts::ring_fingers()) } else { json!(Shortcuts::ring_mouse()) }),
                 (KEYS, Shortcuts::new(Platform::current()).list().into_iter().filter(|r| r.changed).map(|r| (r.id, json!(r.combo))).collect::<Map<_, _>>().into()),
@@ -176,12 +176,12 @@ impl Here {
 
     /// The rest, off the main thread: files, and the savers' own programs.
     fn read_slow(&self) {
-        let mut s = SLOW.lock();
-        let ai = *s.ai_colors.get_or_insert_with(aicolors::is_on);
-        let mut v = self.values.lock();
-        v.insert("aiColors".into(), json!(ai));
-        // The savers are the installed app's as long as this one is a trial beside it.
+        // The AIs' settings (their colours, the savers) are the installed app's as long as this one is a trial beside it.
         if !TRIAL {
+            let mut s = SLOW.lock();
+            let ai = *s.ai_colors.get_or_insert_with(aicolors::is_on);
+            let mut v = self.values.lock();
+            v.insert("aiColors".into(), json!(ai));
             let state = s.savers.get_or_insert_with(|| joins::savers().state());
             for which in ["rtk", "caveman"] {
                 if state[which]["available"] == true && state[which]["other"].is_null() {
@@ -214,7 +214,7 @@ impl SyncHost for Here {
             "language" => text == "system" || i18n::LANGUAGES.iter().any(|l| l.code == text),
             "mascot.mischief" => whole(0, 3),
             "layout.dashboard" => value.is_object() || value.is_null(),
-            "rtk" | "caveman" => value.is_boolean() && !TRIAL && self.read(key).is_some(),
+            "aiColors" | "rtk" | "caveman" => value.is_boolean() && !TRIAL && self.read(key).is_some(),
             // Who may read the notes is the user's call on each computer: another one can turn it down, never up.
             "notes.ai" => {
                 let (now, wanted) = (rank(&json!(ai::mode().name())), rank(value));
@@ -317,12 +317,13 @@ fn set(key: &str, value: &Value, cx: &mut App) {
             for (name, pref, usual) in *fields {
                 match value[name].as_str() {
                     Some(v) if v == *usual => prefs::remove(pref),
-                    // The two sizes are numbers here.
+                    // The two sizes are numbers here, the switches true or false.
                     Some(v) if name.ends_with("Width") || name.ends_with("Height") => {
                         if let Ok(n) = v.parse::<f64>() {
                             prefs::set(pref, n);
                         }
                     }
+                    Some(v) if ["collapse", "ignoreTrim", "inline"].contains(name) => prefs::set(pref, v == "1"),
                     Some(v) => prefs::set(pref, v),
                     None => {}
                 }
@@ -385,8 +386,9 @@ struct Following {
 }
 impl Global for Following {}
 
+/// Not while the older app's settings aren't all here: what is missing would go to the account as if it were set so.
 pub fn enabled() -> bool {
-    prefs::string("sync.on").as_deref() != Some("0")
+    prefs::string("sync.on").as_deref() != Some("0") && orbiterm_model::import::done() && orbiterm_model::webstore::done()
 }
 
 fn send(job: Job, cx: &App) {

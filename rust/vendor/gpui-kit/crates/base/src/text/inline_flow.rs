@@ -1095,12 +1095,15 @@ fn layout_measured_flow(
     // those two conventions through `TextSystem::baseline_offset`.
     let body_runs = text_runs(1, text_style, &[]);
     let body_line = shape_line(" ".into(), font_size, &body_runs, window);
-    let body_baseline = centered_baseline(&body_line, line_height);
+    // ORBITERM: in whole device pixels, as they are painted, or code and text on one line stand a pixel apart.
+    let pixel_scale = window.scale_factor();
+    let (body_ascent, body_descent) = body_line.whole_metrics(pixel_scale);
+    let body_baseline = body_line.baseline(line_height, pixel_scale);
     // Like a plain text line, the body line box is the line height even
     // when the font's glyphs are taller; runs may overflow it as far as
     // body glyphs do.
-    let body_overflow_above = (body_line.ascent - body_baseline).max(Pixels::ZERO);
-    let body_overflow_below = (body_line.descent - (line_height - body_baseline)).max(Pixels::ZERO);
+    let body_overflow_above = (body_ascent - body_baseline).max(Pixels::ZERO);
+    let body_overflow_below = (body_descent - (line_height - body_baseline)).max(Pixels::ZERO);
 
     for line_range in line_ranges {
         let mut line_fragments = Vec::new();
@@ -1148,11 +1151,9 @@ fn layout_measured_flow(
                         // its line taller than a plain one. Positioning grows the
                         // box back to the line. The compact code background is
                         // painted independently.
-                        let glyph_size = size(
-                            width,
-                            shaped_line.ascent + shaped_line.descent + insets.top + insets.bottom,
-                        );
-                        let baseline = shaped_line.ascent + insets.top;
+                        let (ascent, descent) = shaped_line.whole_metrics(pixel_scale);
+                        let glyph_size = size(width, ascent + descent + insets.top + insets.bottom);
+                        let baseline = ascent + insets.top;
                         let code_background = is_code
                             .then(|| {
                                 code_background(
@@ -2255,14 +2256,6 @@ fn plain_line_height(text_style: &TextStyle, rem_size: Pixels, window: &Window) 
             .line_height
             .to_pixels(text_style.font_size, rem_size),
     )
-}
-
-/// Returns where GPUI text painting puts the baseline of `shaped_line` in a
-/// box `line_height` tall: centered, even when the glyphs overflow the box.
-/// `ShapedLine::descent` is positive; do not substitute the signed
-/// `FontMetrics::descent` exposed by `TextSystem::baseline_offset` here.
-fn centered_baseline(shaped_line: &ShapedLine, line_height: Pixels) -> Pixels {
-    (line_height - shaped_line.ascent - shaped_line.descent) / 2. + shaped_line.ascent
 }
 
 pub(super) fn slice_ranges<T, U>(

@@ -141,7 +141,7 @@ impl FeedbackWindow {
         }
         self.picking = true;
         cx.notify();
-        let answer = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("attach.pick.add").into()) });
+        let answer = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("attach.pick.add").into()), title: None, message: Some(t("cloud.feedback.pick").into()) });
         cx.spawn(async move |this, cx| {
             let paths = answer.await.ok().and_then(Result::ok).flatten().unwrap_or_default();
             let _ = this.update(cx, |this, cx| {

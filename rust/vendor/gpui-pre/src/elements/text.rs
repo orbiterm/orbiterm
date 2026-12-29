@@ -1,9 +1,9 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
-    TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
-    WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size,
+    TRUNCATE_SLACK, TextOverflow, TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window,
+    WrappedLine, WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -608,11 +608,12 @@ impl TextLayout {
     ) -> LayoutId {
         let text_style = window.text_style();
         let font_size = text_style.font_size.to_pixels(window.rem_size());
-        let line_height = window.pixel_snap(
-            text_style
-                .line_height
-                .to_pixels(font_size.into(), window.rem_size()),
-        );
+        // ORBITERM: on the Mac as everywhere else, whole pixels.
+        let line_height = if cfg!(target_os = "macos") {
+            text_style.line_height_in_pixels(window.rem_size())
+        } else {
+            window.pixel_snap(text_style.line_height.to_pixels(font_size.into(), window.rem_size()))
+        };
 
         let runs = if let Some(runs) = runs {
             runs
@@ -684,29 +685,49 @@ impl TextLayout {
                             &runs,
                             truncate_from,
                         )
-                    } else if let Some(unclipped) = window
-                        .text_system()
-                        .shape_text(text.clone(), font_size, &runs, None, None)
-                        .log_err()
-                        && unclipped
-                            .iter()
-                            .all(|line| line.size(line_height).width <= truncate_width)
-                    {
+                    } else {
                         // The truncation decision below sums per-character advances,
                         // which overestimates the shaped width (no kerning), truncating
                         // text that fits exactly in its measured width. Skip truncation
                         // whenever the honestly-shaped text fits; the shaping result
                         // comes from the line layout cache when the same text was
                         // already measured untruncated this frame.
-                        (text.clone(), Cow::Borrowed(&*runs))
-                    } else {
-                        line_wrapper.truncate_line(
-                            text.clone(),
-                            truncate_width,
-                            &truncation_affix,
-                            &runs,
-                            truncate_from,
-                        )
+                        let unclipped = window
+                            .text_system()
+                            .shape_text(text.clone(), font_size, &runs, None, None)
+                            .log_err()
+                            .unwrap_or_default();
+                        let fits = |line: &WrappedLine| {
+                            line.size(line_height).width <= truncate_width + TRUNCATE_SLACK
+                        };
+                        // ORBITERM: one line cut at its end is cut by its shaped widths too.
+                        let shaped = match unclipped.as_slice() {
+                            [line] if truncate_from == TruncateFrom::End => {
+                                Some(&line.unwrapped_layout)
+                            }
+                            _ => None,
+                        };
+                        if !unclipped.is_empty() && unclipped.iter().all(fits) {
+                            (text.clone(), Cow::Borrowed(&*runs))
+                        } else if let Some(cut) = shaped.and_then(|shaped| {
+                            line_wrapper.truncate_shaped_line(
+                                &text,
+                                shaped,
+                                truncate_width,
+                                &truncation_affix,
+                                &runs,
+                            )
+                        }) {
+                            cut
+                        } else {
+                            line_wrapper.truncate_line(
+                                text.clone(),
+                                truncate_width,
+                                &truncation_affix,
+                                &runs,
+                                truncate_from,
+                            )
+                        }
                     }
                 } else {
                     (text.clone(), Cow::Borrowed(&*runs))

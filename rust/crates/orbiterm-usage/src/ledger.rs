@@ -78,6 +78,8 @@ pub struct Ledger {
     provisional: Days,
     /// The transcripts are being read for the days not frozen yet (the first time: all of them).
     reading: bool,
+    /// The book is there and can't be read now: nothing is frozen in this run, a new one would take its place.
+    held: bool,
 }
 
 impl Default for Ledger {
@@ -93,17 +95,21 @@ impl Ledger {
     pub fn new() -> Self {
         let file = paths::data().join("ledger.json");
         let mut ledger = Self::open(file.clone());
-        if !file.exists()
-            && let Some(book) = support::installed_data().and_then(|d| read_book(&d.join("ledger.json"))) {
-                tracing::info!("ledger: going on from the installed app's, {} days", book.days.len());
-                ledger.book = book;
-            }
+        if !file.exists() && let Some(old) = support::installed_data() {
+            ledger = Ledger { file, ..Self::open(old.join("ledger.json")) };
+            tracing::info!("ledger: going on from the installed app's, {} days", ledger.book.days.len());
+        }
         ledger
     }
 
-    pub fn open(file: PathBuf) -> Self {
-        let book = read_book(&file).unwrap_or_default();
-        Ledger { book, file, provisional: Days::new(), reading: false }
+    fn open(file: PathBuf) -> Self {
+        let bytes = std::fs::read(&file);
+        let held = bytes.as_ref().is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        if held {
+            tracing::error!("ledger: {} can't be read, no day is frozen until the next start", file.display());
+        }
+        let book = bytes.ok().and_then(|b| serde_json::from_slice::<Book>(&b).ok()).filter(|b| b.version == 1).unwrap_or_default();
+        Ledger { book, file, provisional: Days::new(), reading: false, held }
     }
 
     /// The transcripts are being read for the days not frozen yet.
@@ -116,7 +122,7 @@ impl Ledger {
     /// Starts reading the days not frozen yet, up to today's start `day0` (ms): the time span to read from the transcripts
     /// (`scan`), then `freeze` what it found. None when every day before today is frozen, or a reading is under way.
     pub fn begin_reading(&mut self, day0: f64) -> Option<(f64, f64)> {
-        if self.reading {
+        if self.reading || self.held {
             return None;
         }
         // The first time, everything the transcripts still have.
@@ -438,11 +444,6 @@ impl Ledger {
             "projects": list, "models": models, "since": since, "reading": self.reading,
         })
     }
-}
-
-fn read_book(file: &Path) -> Option<Book> {
-    let bytes = std::fs::read(file).ok()?;
-    serde_json::from_slice::<Book>(&bytes).ok().filter(|b| b.version == 1)
 }
 
 fn system_ms(t: std::time::SystemTime) -> f64 {

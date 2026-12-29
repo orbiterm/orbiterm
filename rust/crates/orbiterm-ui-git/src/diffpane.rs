@@ -580,6 +580,8 @@ impl DiffPane {
         let on = self.drag == Some(id);
         let (rest, strong) = if changes { (0.18, 0.26) } else { (0.22, 0.38) };
         let rows = r.flat.len().max(1) as f32;
+        // A short diff doesn't fill the strip: its marks sit where its rows are.
+        let span = if total > view + 1.0 { 1.0 } else { (rows * self.line_h / total).min(1.0) };
         // Painted, not laid out: a big diff has thousands of them. Those that touch are one.
         let marks = changes.then(|| r.marks.clone()).map(|marks| {
             canvas(
@@ -593,8 +595,8 @@ impl DiffPane {
                     for side in ['a', 'b'] {
                         let mut run: Option<(f32, f32)> = None;
                         for m in marks.iter().filter(|m| m.side == side) {
-                            let y = m.from as f32 / rows * high;
-                            let end = (m.to as f32 / rows * high).max(y + 2.0);
+                            let y = m.from as f32 / rows * high * span;
+                            let end = (m.to as f32 / rows * high * span).max(y + 2.0);
                             match &mut run {
                                 Some((_, last)) if y <= *last => *last = last.max(end),
                                 _ => {

@@ -489,7 +489,7 @@ impl EnvEditor {
                     .text_size(r(0.75))
                     .text_color(c("txt3"))
                     .tooltip(tip(t("env.band.theirs.peek.help")))
-                    .child(tp("env.band.theirs.peek", &[("tail", tail)]))
+                    .child(crate::track::tight(tp("env.band.theirs.peek", &[("tail", tail)]), 0.1))
                     .into_any_element(),
             );
         }

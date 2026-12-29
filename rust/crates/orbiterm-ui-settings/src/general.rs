@@ -86,17 +86,6 @@ fn status(s: &Cloud) -> Option<(String, Hsla)> {
     s.checked_at.map(|at| (tp("cloud.info.upToDate", &[("when", &fmt::since(at))]), c("dim")))
 }
 
-/// What this system calls its battery saver.
-fn saver() -> &'static str {
-    if cfg!(target_os = "macos") {
-        return "Low Power Mode";
-    }
-    // "Windows 11 Pro (10.0.26100)": it has a new name since that build.
-    static BUILD: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    let build = *BUILD.get_or_init(|| orbiterm_cloud::platform::os_version().trim_end_matches(')').rsplit('.').next().and_then(|n| n.parse().ok()).unwrap_or(0));
-    if build >= 26100 { "Energy Saver" } else { "Battery Saver" }
-}
-
 impl SettingsPage {
     pub(crate) fn general(&mut self, cx: &mut Context<Self>) -> Vec<(i32, AnyElement)> {
         let machine = crate::claude::MACHINE;
@@ -108,7 +97,7 @@ impl SettingsPage {
             kit::group(
                 t("settings.g.battery"),
                 vec![
-                    kit::line(t("settings.power"), tp("settings.power.hint", &[("threshold", "20"), ("saver", saver())]), kit::pref("powerSaveAuto", true, true, t("settings.power.tip")))
+                    kit::line(t("settings.power"), tp("settings.power.hint", &[("threshold", "20"), ("saver", orbiterm_cloud::platform::saver())]), kit::pref("powerSaveAuto", true, true, t("settings.power.tip")))
                         .into_any_element(),
                 ],
             )

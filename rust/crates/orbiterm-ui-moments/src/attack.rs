@@ -273,7 +273,20 @@ pub struct Run {
     pub name: String,
     pub admin: bool,
     pub(crate) seq: u64,
+    /// The lock-on is held back while the live show is made ready (at most `LIVE_WAIT_MS`): nothing of it shows yet.
+    pub held: bool,
 }
+
+/// The live 3D show of one attack: being made ready, ready to draw, or given up on (the still pictures stand in).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Live {
+    Pending,
+    Ready,
+    Skipped,
+}
+
+/// The lock-on waits this long at most for the live show.
+pub const LIVE_WAIT_MS: u64 = 1500;
 
 #[derive(Clone, Debug)]
 pub struct Danger {
@@ -313,6 +326,8 @@ pub struct Flight {
 pub struct Attacks {
     queue: VecDeque<Incoming>,
     pub run: Option<Run>,
+    /// The live show of the run with this `seq`.
+    pub live: Option<(u64, Live)>,
     pub danger: Option<Danger>,
     pub plate: Option<Plate>,
     window_on: bool,
@@ -341,7 +356,7 @@ impl Attacks {
 
     /// Where the show is: milliseconds on its clock, negative while the lock-on runs.
     pub fn clock(&self) -> Option<f32> {
-        let r = self.run.as_ref()?;
+        let r = self.run.as_ref().filter(|r| !r.held)?;
         let ms = r.t0.elapsed().as_secs_f32() * 1000.0;
         Some(match r.stage {
             Stage::Show => ms,
@@ -702,6 +717,7 @@ impl Moments {
         self.attacks.queue.retain(|q| q.from.id != id);
         if let Some(r) = self.attacks.run.as_mut().filter(|r| r.id == id && r.stage == Stage::Lock) {
             r.stage = Stage::Lost;
+            r.held = false;
             r.t0 = Instant::now();
             cx.notify();
             self.later(LOST_MS, cx, |m, cx| m.end_run(cx));
@@ -717,10 +733,38 @@ impl Moments {
         let now = Instant::now();
         let name = inc.nick.filter(|n| !n.is_empty()).unwrap_or(inc.from.name);
         let name: String = if name.is_empty() { t("attack.aFriend") } else { name.chars().take(40).collect() };
-        self.attacks.run = Some(Run { stage: Stage::Lock, began: now, t0: now, id: inc.from.id, name, admin: inc.from.admin, seq: self.attacks.seq });
+        // The live show is a Mac thing, and not for reduced motion; the lock-on waits for it to be made ready.
+        let live = cfg!(not(windows)) && !cx.reduce_motion();
+        let seq = self.attacks.seq;
+        self.attacks.run = Some(Run { stage: Stage::Lock, began: now, t0: now, id: inc.from.id, name, admin: inc.from.admin, seq, held: live });
+        self.attacks.live = live.then_some((seq, Live::Pending));
         self.attacks.plate = None;
-        crate::play("lockon");
         self.attack_window(cx);
+        if live {
+            self.in_run(LIVE_WAIT_MS, cx, move |m, cx| m.live_done(seq, false, cx));
+        } else {
+            self.lock_on(cx);
+        }
+    }
+
+    /// The live show is ready (or could not be made): the held lock-on goes.
+    pub fn live_done(&mut self, seq: u64, ok: bool, cx: &mut Context<Self>) {
+        let Some(slot) = self.attacks.live.as_mut().filter(|l| l.0 == seq && l.1 == Live::Pending) else { return };
+        slot.1 = if ok { Live::Ready } else { Live::Skipped };
+        if self.attacks.run.as_ref().is_some_and(|r| r.seq == seq && r.held) {
+            self.lock_on(cx);
+        }
+    }
+
+    /// The lock-on itself: the warning strip, its sound, and after it the show.
+    fn lock_on(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let Some(r) = self.attacks.run.as_mut() else { return };
+        r.held = false;
+        r.began = now;
+        r.t0 = now;
+        crate::play("lockon");
+        cx.notify();
         // Held a moment past the lock for a cancel sent at its last instant.
         self.in_run(LOCK_MS + HOLD_MS, cx, |m, cx| {
             if m.attacks.run.as_ref().is_some_and(|r| r.stage == Stage::Lock) {
@@ -735,11 +779,16 @@ impl Moments {
         let Some(r) = self.attacks.run.as_mut() else { return };
         r.stage = Stage::Show;
         r.t0 = Instant::now();
+        // A live show that is not ready by now stays out.
+        if let Some(l) = self.attacks.live.as_mut().filter(|l| l.1 == Live::Pending) {
+            l.1 = Live::Skipped;
+        }
         cx.notify();
         let calm = cx.reduce_motion();
         let mut sounds = vec![(HITS[2], "attack-boom", 1.0), (SEAL, "attack-rebuild", 0.7)];
         if !calm {
-            sounds.extend([(0.0, "attack-flyby", 0.8), (FLYBY, "attack-flyby", 0.4)]);
+            // The silent one wakes the computer's audio, which rests between sounds: the first shot would come late.
+            sounds.extend([(0.0, "attack-flyby", 0.8), (SHOTS[0] - 400.0, "attack-crack", 0.0), (FLYBY, "attack-flyby", 0.4)]);
             sounds.extend(SHOTS.into_iter().zip([0.85, 0.85, 0.95]).map(|(at, v)| (at, "attack-shot", v)));
             sounds.extend(HITS.into_iter().zip([1.0, 1.0, 0.9]).map(|(at, v)| (at, "attack-crack", v)));
         }
@@ -758,6 +807,7 @@ impl Moments {
     /// Nothing of this one is left on the screen; the next one comes after a moment.
     fn end_run(&mut self, cx: &mut Context<Self>) {
         self.attacks.run = None;
+        self.attacks.live = None;
         self.attack_window(cx);
         if std::mem::take(&mut self.attacks.card_waits) {
             self.attacks.danger_end = crate::now_ms();

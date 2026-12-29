@@ -19,6 +19,7 @@ use orbiterm_cloud::account::{self, AccountInfo, Device, Pending};
 use orbiterm_cloud::xp;
 use orbiterm_ui::controls::{self, Look};
 use orbiterm_ui::online::{self, Online};
+use orbiterm_ui::backdrop::{BackdropExt, MENU};
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{self as ui, c, ca, icon, layer, mono, one_line, tip};
 use orbiterm_ui_messages::{parts, store::Messages};
@@ -1303,7 +1304,7 @@ impl AccountMenu {
         self.spot(pick, label.clone(), cx).px(u(10.0)).py(u(8.0)).child(icon(mark, 1.28, c("accent-soft"))).child(div().flex_1().min_w_0().child(label)).children(end.map(|e| div().flex_none().text_color(c("dim")).child(e)))
     }
 
-    fn statuses(&self, now: &str, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn statuses(&self, now: &str, font: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let at = self.sub.flatten();
         let rows = orbiterm_cloud::leaderboard::STATUSES.iter().enumerate().map(|(i, st)| {
             let label = t(&format!("social.presence.{st}"));
@@ -1322,7 +1323,7 @@ impl AccountMenu {
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .when(on || at == Some(i), |d| d.bg(ca("accent", if at == Some(i) { 0.24 } else { 0.16 })))
                 .child(parts::dot(st, 9.0, c("panel")))
-                .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(label)).child(div().text_color(c("dim")).text_size(u(11.5)).child(t(&format!("social.presence.{st}.hint")))))
+                .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(label)).child(div().text_color(c("dim")).text_size(font * 0.88).child(t(&format!("social.presence.{st}.hint")))))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.sub = Some(Some(i));
@@ -1332,12 +1333,21 @@ impl AccountMenu {
                 .on_click(cx.listener(move |this, _, window, cx| this.set_status(i, window, cx)))
         });
         let seen = self.sub_at.clone();
-        frame(280.0).id("statuses").role(Role::Menu).aria_label(t("cloud.status.yours")).child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0()).children(rows)
+        frame(280.0, true)
+            .id("statuses")
+            .role(Role::Menu)
+            .aria_label(t("cloud.status.yours"))
+            .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
+            .children(rows)
+            .backdrop(MENU.0, MENU.1, u(8.0))
     }
 }
 
 /// A small floating panel, `width` CSS pixels wide.
-fn frame(width: f32) -> Div {
+/// The menu's box: `.acct-menu` (nearly opaque, a soft glow) or the status list `.mn-pick` (glass, a deeper shadow).
+fn frame(width: f32, glass: bool) -> Div {
+    let (alpha, down, glow) = if glass { (0.8, 16.0, 0.25) } else { (0.96, 14.0, 0.18) };
+    let (border, shadow) = if glass { (0.45, 0.6) } else { (0.55, 0.6) };
     div()
         .relative()
         .occlude()
@@ -1347,9 +1357,12 @@ fn frame(width: f32) -> Div {
         .p(u(6.0))
         .rounded(u(8.0))
         .border_1()
-        .border_color(ca("accent", 0.55))
-        .bg(c("panel"))
-        .shadow(vec![BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(14.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false }])
+        .border_color(ca("accent", border))
+        .bg(ca("surface", alpha))
+        .shadow(vec![
+            BoxShadow { color: black().opacity(shadow), offset: point(px(0.0), px(down)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: ca("accent", glow), offset: point(px(0.0), px(0.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false },
+        ])
 }
 
 impl Focusable for AccountMenu {
@@ -1361,6 +1374,8 @@ impl Focusable for AccountMenu {
 impl Render for AccountMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let a = self.a.clone();
+        // `font-size: 1.05em` of the page's text, which the menu hangs off.
+        let font = ui::scope::em_size(window.viewport_size().width) * 1.05;
         let name = a.name.clone().unwrap_or_default();
         let about = if a.signed_in {
             let mut who = a.github.as_ref().map_or_else(|| a.email.clone().unwrap_or_default(), |g| format!("GitHub · {g}"));
@@ -1394,7 +1409,7 @@ impl Render for AccountMenu {
             .min_w_0()
             .gap(u(3.0))
             .child(div().flex().min_w_0().child(one_line(name).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(xp::tag_text(a.tag))))
-            .child(about.text_color(c("dim")).text_size(u(11.0)).line_height(relative(1.35)));
+            .child(about.text_color(c("dim")).text_size(font / 1.2).line_height(relative(1.35)));
         let head = div()
             .flex()
             .items_center()
@@ -1419,10 +1434,10 @@ impl Render for AccountMenu {
                 .child(div().text_color(c("dim")).child("▸"));
             // Beside the row, or over the menu's right part where the window ends.
             let room = window.viewport_size().width - self.at.x > u(300.0 + 11.0 + 280.0 + 8.0).to_pixels(window.rem_size());
-            let sub = self.sub.is_some().then(|| div().absolute().top(u(if room { -7.0 } else { 34.0 })).left(u(if room { 300.0 } else { 10.0 })).child(self.statuses(&now, cx)));
+            let sub = self.sub.is_some().then(|| div().absolute().top(u(if room { -7.0 } else { 34.0 })).left(u(if room { 300.0 } else { 10.0 })).child(self.statuses(&now, font, cx)));
             div().relative().child(row).children(sub.map(|s| deferred(s).with_priority(3)))
         });
-        let mut list = frame(300.0).child(head);
+        let mut list = frame(300.0, false).child(head);
         if let Some(status) = status {
             list = list.child(status).child(rule());
         }
@@ -1444,7 +1459,7 @@ impl Render for AccountMenu {
             .key_context("Menu")
             .text_color(c("txt"))
             .font_family(mono())
-            .text_size(u(13.0))
+            .text_size(font)
             .line_height(relative(1.35))
             .on_key_down(cx.listener(|this, ev, window, cx| this.key(ev, window, cx)))
             .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, window, cx| {

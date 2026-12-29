@@ -911,6 +911,7 @@ pub struct Shadow {
     pub color: Hsla,
     pub shape_bounds: Bounds<ScaledPixels>,
     pub shape_corner_radii: Corners<ScaledPixels>,
+    pub element_bounds: Bounds<ScaledPixels>, // ORBITERM: as in gpui-pre
     pub inset: PaddedBool32,
     pub pad: u32, // align to 8 bytes
 }

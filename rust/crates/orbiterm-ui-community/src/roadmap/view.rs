@@ -200,17 +200,25 @@ impl Roadmap {
                 .when(it.mine, |d| d.child(icon(CHECK, (if small { 12.0 } else { 15.0 }) / orbiterm_ui::TEXT, c("ink"))));
             let title = div().text_color(c("hi")).text_size(p(tsz)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)).child(it.title.clone());
             let why = (!it.why.is_empty() || it.by.is_some()).then(|| {
-                let mut text = it.why.clone();
-                let mut marks = Vec::new();
-                if let Some(by) = &it.by {
-                    if !text.is_empty() {
-                        text.push(' ');
-                    }
-                    let from = text.len();
-                    text.push_str(&format!("· {}", tp("roadmap.opt.by", &[("name", &by.handle())])));
-                    marks.push((from..text.len(), HighlightStyle { color: Some(c("dim")), ..Default::default() }));
+                let lh = if small { 1.4 } else { 1.5 };
+                let by = it.by.as_ref().map(|by| tp("roadmap.opt.by", &[("name", &by.handle())]));
+                if let Some(by) = by {
+                    // Two sizes in one run of text: the words flow, the byline (smaller, one unit) follows the last one.
+                    let words = it.why.split_whitespace().map(|w| w.to_owned()).collect::<Vec<_>>();
+                    div()
+                        .max_w(p(64.0 * 8.0))
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x(p(wsz * 0.27))
+                        .text_color(c("txt2"))
+                        .text_size(p(wsz))
+                        .line_height(relative(lh))
+                        .children(words.into_iter().map(|w| div().child(w)))
+                        .child(div().text_color(c("dim")).text_size(p(bsz)).whitespace_nowrap().child(format!("· {by}")))
+                } else {
+                    div().max_w(p(64.0 * 8.0)).text_color(c("txt2")).text_size(p(wsz)).line_height(relative(lh)).child(it.why.clone())
                 }
-                div().max_w(p(64.0 * 8.0)).text_color(c("txt2")).text_size(p(wsz)).line_height(relative(1.5)).child(StyledText::new(text).with_highlights(marks))
             });
             let meter = poll.revealed.then(|| {
                 div().h(p(if small { 6.0 } else { 8.0 })).w_full().rounded(p(4.0)).overflow_hidden().bg(ca("accent", 0.12)).child({
@@ -223,7 +231,7 @@ impl Roadmap {
                 })
             });
             let num = poll.revealed.then(|| {
-                let pct = div().text_color(c("hi")).font_family(orbiterm_ui::mono()).text_size(p(if small { 14.0 } else { 17.0 })).child(fmt::percent(share, 0));
+                let pct = div().text_color(c("hi")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::EXTRA_BOLD).text_size(p(if small { 14.0 } else { 17.0 })).child(fmt::percent(share, 0));
                 let tail = if top {
                     div().px(p(if small { 6.0 } else { 7.0 })).py(px(1.0)).rounded(p(5.0)).bg(ca("amber", 0.16)).text_color(c("amber")).font_family(orbiterm_ui::mono()).text_size(p(if small { 11.0 } else { 12.0 })).font_weight(FontWeight::EXTRA_BOLD).child(format!("#{rank}"))
                 } else {
@@ -406,8 +414,8 @@ impl Roadmap {
                 .child(t("build.codeOnGithub"))
                 .on_click(|_, _, cx| crate::common::open_url(REPO, cx)),
         );
-        let left = div().child(div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(t("build.head.title"))).child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(t("build.head.sub")));
-        div().mt(p(if width <= 900.0 { 16.0 } else { 20.0 })).mb(p(16.0)).flex().gap(p(16.0)).map(|d| if width <= 900.0 { d.flex_col().items_start() } else { d.items_center().justify_between() }).child(left).child(side)
+        let left = div().min_w_0().flex_shrink(1.0).child(div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(t("build.head.title"))).child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(t("build.head.sub")));
+        div().mt(p(if width <= 900.0 { 16.0 } else { 20.0 })).mb(p(16.0)).w_full().min_w_0().flex().gap(p(16.0)).map(|d| if width <= 900.0 { d.flex_col().items_start() } else { d.items_center().justify_between() }).child(left).child(side)
     }
 
     /// The people on it: who builds now, or who shipped.
@@ -483,7 +491,7 @@ impl Roadmap {
                 .hover(|s| s.bg(ca("accent", 0.07)).border_color(ca("accent", 0.45)))
                 .child(stack)
                 .child(div().flex().flex_col().child(div().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD).child(line)).child(div().mt(px(2.0)).text_color(c("txt2")).text_size(p(13.0)).child(sub)))
-                .child(div().ml(p(4.0)).child(icon(GO, 12.0 / orbiterm_ui::TEXT, c("txt3"))))
+                .child(div().ml(p(4.0)).child(icon(GO, 12.0 / orbiterm_ui::TEXT, c("txt3")).w(p(7.0)).h(p(12.0))))
                 .on_click(cx.listener(move |this, _, _, cx| this.jump(go, cx)))
                 .into_any_element(),
         )

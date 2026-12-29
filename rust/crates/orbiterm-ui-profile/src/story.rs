@@ -43,7 +43,7 @@ pub fn available() -> bool {
     cfg!(not(windows)) || wry::webview_version().is_ok()
 }
 
-/// The folder of the pages' files, as orbiterm-web finds it: beside the program, or the source tree's.
+/// The folder of the pages' files, as the page loader finds it: beside the program, or the source tree's.
 fn web_folder() -> PathBuf {
     if let Some(dir) = std::env::var_os("ORBITERM_WEB_DIR").filter(|d| !d.is_empty()) {
         return dir.into();

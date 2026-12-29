@@ -4,7 +4,7 @@
 use crate::panel::{self, Native, Spot};
 use crate::ui::{c, em, mono};
 use crate::watch::{Watch, WatchEvent};
-use crate::window::in_main;
+use crate::window::{in_main, quietly};
 use crate::{joins, look, ui};
 use gpui::prelude::*;
 use gpui::*;
@@ -117,7 +117,8 @@ impl Corner {
                 NoticeEvent::Chat(id) if crate::window::show_outside(id, cx) => {}
                 NoticeEvent::Chat(id) => {
                     let id = id.clone();
-                    in_main(cx, move |window, cx| ui::pages::open_chat(&id, window, cx));
+                    // The chat's own window comes up, not the dashboard.
+                    quietly(cx, move |window, cx| ui::pages::open_chat(&id, window, cx));
                 }
                 _ => {}
             }),

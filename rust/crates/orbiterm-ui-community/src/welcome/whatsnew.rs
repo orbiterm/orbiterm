@@ -112,13 +112,13 @@ fn note_line(id: (&'static str, usize), l: &Line) -> Div {
 }
 
 impl Render for WhatsNewDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let r = &self.release;
         let at = iso_ms(&r.published_at);
         let fallback = [Line { text: t("cloud.update.fixes"), voted: false }];
         let top: &[Line] = if self.top.is_empty() { &fallback } else { &self.top };
         let count = self.top.len() + self.more.len();
-        pk(36.0)
+        pk(36.8)
             .id("whatsnew")
             .track_focus(&self.focus)
             .role(Role::Dialog)
@@ -130,7 +130,7 @@ impl Render for WhatsNewDialog {
                     .child(
                         div()
                             .id("wn-notes")
-                            .max_h(px(330.0))
+                            .max_h(px(f32::from(window.viewport_size().height) * 0.42))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .flex()
@@ -194,8 +194,8 @@ impl Focusable for TipsDialog {
 }
 
 impl Render for TipsDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        pk(36.0)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        pk(36.8)
             .id("tips")
             .track_focus(&self.focus)
             .role(Role::Dialog)
@@ -204,7 +204,7 @@ impl Render for TipsDialog {
             .child(
                 pk_body()
                     .child(div().mb(px(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(em(0.82)).child(t("cloud.tips.head")))
-                    .child(div().flex().flex_col().children(self.tips.iter().map(|(title, text)| {
+                    .child(div().id("tips-list").max_h(px(f32::from(window.viewport_size().height) * 0.42)).overflow_y_scroll().flex().flex_col().children(self.tips.iter().map(|(title, text)| {
                         div()
                             .relative()
                             .mb(px(7.0))

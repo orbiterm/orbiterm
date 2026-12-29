@@ -459,7 +459,8 @@ impl Render for Ring {
                 let r = px(R1 * s);
                 let around = Bounds::from_corners(center - point(r, r), center + point(r, r));
                 let glow = |color: Hsla, dy: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
-                window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * shown), 18.0, 40.0), glow(ca("accent", 0.35 * shown), 0.0, 22.0)]);
+                // `filter: drop-shadow` of 40 and 22 px: its blur is twice as wide as a box-shadow's.
+                window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * shown), 18.0, 80.0), glow(ca("accent", 0.35 * shown), 0.0, 44.0)]);
                 // The dotted ring round the wheel.
                 stroke(window, 1.0, Some([3.0 * s, 7.0 * s]), ca("accent", 0.25 * shown), |b| circle(b, center, (R1 + 12.0) * s, dots));
                 for p in &pieces {

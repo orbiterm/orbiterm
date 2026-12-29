@@ -5,6 +5,7 @@ use crate::{c, ca, glyph, pt, state, window};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::{icons, shape};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -451,6 +452,7 @@ impl NotePanel {
             .child(div().flex().flex_col().gap(pt(7.0)).children(rows.into_iter().map(|(svg, text)| {
                 div().flex().items_start().gap(pt(9.0)).child(div().pt(pt(2.0)).child(svg_icon(svg, 14.0, c("accent-soft")))).child(div().flex_1().min_w_0().child(text))
             })))
+            .backdrop(18.0, 1.5, pt(12.0))
             .into_any_element()
     }
 
@@ -483,7 +485,7 @@ impl NotePanel {
             });
             let id = id.clone();
             out.push(
-                self.mini("note-eye", if hidden { glyph::EYE_OFF } else { glyph::EYE }, tip, hidden)
+                self.mini_code("note-eye", if hidden { '\u{eae7}' } else { '\u{ea70}' }, tip, hidden)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if let Some(lib) = state::library(cx) {
                             lib.set_ai_hidden(&id, !hidden);
@@ -495,6 +497,7 @@ impl NotePanel {
         if !own {
             out.push(
                 self.mini("note-pop", glyph::WINDOW, t("notes.pop.open"), false)
+                    .aria_label(SharedString::from(t("notes.pop.openAria")))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let id = id.clone();
                         cx.defer(move |cx| window::show(&id, cx));
@@ -506,14 +509,14 @@ impl NotePanel {
         let top = window::on_top(&id, cx);
         let key = id.clone();
         out.push(
-            self.mini("note-top", icons::PIN, t(if top { "notes.top.off" } else { "notes.top.on" }), top)
+            self.mini_code("note-top", if top { '\u{eba0}' } else { '\u{eb2b}' }, t(if top { "notes.top.off" } else { "notes.top.on" }), top)
                 .on_click(cx.listener(move |_, _, _, cx| {
                     let id = key.clone();
                     cx.defer(move |cx| window::set_on_top(&id, !top, cx));
                 }))
                 .into_any_element(),
         );
-        out.push(self.mini("note-delete", glyph::TRASH, t("notes.delete.tip"), false).on_click(cx.listener(|this, _, window, cx| this.ask_delete(window, cx))).into_any_element());
+        out.push(self.mini_code("note-delete", '\u{ea81}', t("notes.delete.tip"), false).on_click(cx.listener(|this, _, window, cx| this.ask_delete(window, cx))).into_any_element());
         out.push(
             self.mini("note-close", icons::CLOSE, t("notes.win.closeTip"), false)
                 .aria_label(t("notes.win.closeAria"))
@@ -561,8 +564,11 @@ pub(crate) fn popover() -> Div {
         .occlude()
         .border_1()
         .border_color(ca("accent-soft", 0.32))
-        .bg(ca("glass-top", 0.97))
-        .shadow(vec![BoxShadow { color: black().opacity(0.55), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false }])
+        .bg(ca("glass-top", 0.9))
+        .shadow(vec![
+            BoxShadow { color: black().opacity(0.55), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
+            BoxShadow { color: ca("accent", 0.12), offset: point(px(0.0), px(0.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false },
+        ])
         .text_size(pt(12.0))
         .line_height(pt(17.0))
         .text_color(c("txt2"))

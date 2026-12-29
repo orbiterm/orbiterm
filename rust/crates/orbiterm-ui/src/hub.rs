@@ -3,7 +3,7 @@
 use crate::modes::{self, ModesChanged};
 use gpui::*;
 use orbiterm_base::proc::{self, Pid};
-use orbiterm_base::{now_ms, prefs};
+use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_engine::view::{Event, NativeEvent, SessionBrief, SessionView, StateView};
 use orbiterm_engine::{ClaudeAccountInfo, Engine, EngineEvent, Host};
 use orbiterm_model::accounts::ClaudeAccounts;
@@ -25,6 +25,8 @@ pub enum HubEvent {
     State,
     /// New lines of the log.
     Events,
+    /// A session began to wait for the user.
+    Needs,
     /// The chats list changed.
     Chats,
     /// A chat got a new name by hand.
@@ -109,6 +111,8 @@ pub struct Hub {
     show_ticks: u64,
     shells: Vec<Shell>,
     colors: RefCell<HashMap<String, usize>>,
+    /// Every session's name as last seen: the log still names one that is gone.
+    names: HashMap<String, String>,
     /// Each live session's last calls and lines, with when they came (`calls_of`).
     calls: HashMap<String, VecDeque<(f64, NativeEvent)>>,
 }
@@ -174,6 +178,7 @@ impl Hub {
                 show_ticks: 0,
                 shells: Vec::new(),
                 colors: RefCell::default(),
+                names: HashMap::new(),
                 calls: HashMap::new(),
             }
         });
@@ -181,24 +186,30 @@ impl Hub {
     }
 
     fn take(&mut self, batch: Vec<EngineEvent>, cx: &mut Context<Self>) {
-        let (mut state, mut events, mut chats) = (false, false, false);
+        let (mut state, mut events, mut chats, mut needs) = (false, false, false, false);
         for e in batch {
             match e {
-                EngineEvent::Init { state: s, log, .. } => {
+                EngineEvent::Init { state: s, log } => {
                     modes::learn(&s);
                     self.raw = Some(s);
                     self.raw_log = log.into_iter().filter(Event::is_logged).collect();
                     self.log = self.raw_log.clone();
                     (state, events) = (true, true);
                 }
-                EngineEvent::State { state: s, briefs, .. } => {
+                EngineEvent::State { state: s, briefs } => {
                     modes::learn(&s);
-                    self.raw = Some(s);
+                    let before = self.raw.replace(s.clone());
+                    for line in before.iter().flat_map(|b| turns(b, &s)) {
+                        needs |= line.err == Some(true);
+                        self.raw_log.push_back(line.clone());
+                        self.log.push_back(line);
+                        events = true;
+                    }
                     self.calls.retain(|id, _| briefs.iter().any(|b| b.live && b.id == *id));
                     self.chats.set_briefs(briefs.into_iter().map(|b| (b.id.clone(), b)).collect());
                     (state, chats) = (true, true);
                 }
-                EngineEvent::Events { events: new, .. } => {
+                EngineEvent::Events { events: new } => {
                     for e in &new {
                         self.log_event(e);
                     }
@@ -238,6 +249,9 @@ impl Hub {
         if events {
             cx.emit(HubEvent::Events);
         }
+        if needs {
+            cx.emit(HubEvent::Needs);
+        }
         cx.notify();
     }
 
@@ -272,6 +286,11 @@ impl Hub {
             (Some(raw), Some(show)) => Some(Arc::new(party::view(raw, show))),
             (raw, _) => raw.clone(),
         };
+        for s in self.state.iter().flat_map(|s| &s.sessions) {
+            if self.names.get(&s.id) != Some(&s.name) {
+                self.names.insert(s.id.clone(), s.name.clone());
+            }
+        }
     }
 
     /// A mode was switched: the show starts or stops at once, and what is shown is made again.
@@ -285,6 +304,7 @@ impl Hub {
             (false, true) => {
                 // Its lines in the log go with it.
                 self.show = None;
+                self.names.retain(|id, _| !party::is_show(id));
                 self.log = self.raw_log.clone();
             }
             _ => {}
@@ -468,21 +488,57 @@ impl Hub {
     }
 
     pub fn session_name(&self, id: &str) -> String {
-        self.sessions().iter().find(|s| s.id == id).map_or_else(|| id.chars().take(8).collect(), |s| s.name.clone())
+        self.names.get(id).cloned().unwrap_or_else(|| id.chars().take(6).collect())
     }
 
     /// A session's colour, given in the order they are first seen.
     pub fn hue(&self, id: &str) -> Hsla {
         const HUES: [&str; 10] = ["hue0", "hue1", "hue2", "hue3", "hue4", "hue5", "hue6", "hue7", "hue8", "hue9"];
+        crate::c(HUES[self.number(id) % HUES.len()])
+    }
+
+    /// A session's number, in the order they were first seen: its colour is by it, here and on the map.
+    pub fn number(&self, id: &str) -> usize {
         let mut colors = self.colors.borrow_mut();
         let next = colors.len();
-        crate::c(HUES[*colors.entry(id.to_owned()).or_insert(next) % HUES.len()])
+        *colors.entry(id.to_owned()).or_insert(next)
     }
 
     /// How long a session has had its status.
     pub fn since(s: &SessionView) -> f64 {
         now_ms() - if s.status_since > 0.0 { s.status_since } else { s.last_ts }
     }
+}
+
+/// The log's own lines: a session came, needs you, is done, went on or ended.
+fn turns(before: &StateView, now: &StateView) -> Vec<Event> {
+    let line = |id: &str, text: String, needs: bool| Event { err: needs.then_some(true), ..Event::new("state", now_ms(), id, None).label(text) };
+    let mut out = Vec::new();
+    for s in &now.sessions {
+        let Some(b) = before.sessions.iter().find(|b| b.id == s.id) else {
+            out.push(line(&s.id, tp("app.log.online", &[("cwd", &s.cwd)]), false));
+            continue;
+        };
+        if b.status != s.status {
+            match s.status.as_str() {
+                "waiting" => {
+                    let what = s.waiting_for.as_deref().filter(|w| !w.is_empty()).map_or_else(|| t("app.log.needs.default"), party::wait_shown);
+                    out.push(line(&s.id, tp("app.log.needs", &[("what", &what)]), true));
+                }
+                "idle" => out.push(line(&s.id, t("app.log.finished"), false)),
+                "ended" => out.push(line(&s.id, t("app.log.ended"), false)),
+                "busy" if b.status == "waiting" => out.push(line(&s.id, t("app.log.unblocked"), false)),
+                _ => {}
+            }
+        } else if s.status == "idle" && s.prompts > b.prompts {
+            // A turn so quick that it began and ended between two states.
+            out.push(line(&s.id, t("app.log.finished"), false));
+        }
+    }
+    for b in before.sessions.iter().filter(|b| b.status != "ended" && !now.sessions.iter().any(|s| s.id == b.id)) {
+        out.push(line(&b.id, t("app.log.ended"), false));
+    }
+    out
 }
 
 fn rows_of(shells: Vec<Shell>) -> Vec<TermRow> {

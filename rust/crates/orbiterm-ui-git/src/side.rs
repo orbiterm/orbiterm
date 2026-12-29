@@ -219,10 +219,10 @@ impl SourceControl {
             }
         });
         match row {
-            CRow::Repo(ri) => self.repo_row(ri, ix, tree_row(("row", ix), selected, focused, 1), cx).on_click(click).into_any_element(),
+            CRow::Repo(ri) => self.repo_row(ri, ix, tree_row(("row", ix), selected, focused, 1).pl(u(7.5)), cx).on_click(click).into_any_element(),
             CRow::Input(ri) => self.input_row(ri, depth, cx),
             CRow::Button(ri) => self.button_row(ri, depth, cx),
-            CRow::Group(ri, gi) => self.group_row(ri, gi, acts, tree_row(("row", ix), selected, focused, depth), cx).on_hover(over).on_click(click).into_any_element(),
+            CRow::Group(ri, gi) => self.group_row(ri, gi, acts, tree_row(("row", ix), selected, focused, depth).pl(u(7.5 + (depth - 1) as f32 * 8.0)), cx).on_hover(over).on_click(click).into_any_element(),
             CRow::File(ri, gi, fi) => self.file_row([ri, gi, fi], [selected, acts], tree_row(("row", ix), selected, focused, depth + 1), cx).on_hover(over).on_click(click).into_any_element(),
         }
     }
@@ -315,8 +315,7 @@ impl SourceControl {
         let root = repo.root.clone();
         div()
             .w_full()
-            .py(u(1.0))
-            .pl(u(depth as f32 * 8.0 + 3.0))
+            .pl(u(depth as f32 * 8.0 + 10.5))
             .pr(u(4.0))
             .child(
                 div()
@@ -324,7 +323,7 @@ impl SourceControl {
                     .relative()
                     .w_full()
                     .px(u(6.0))
-                    .py(u(1.0))
+                    .py(u(2.0))
                     .rounded(u(4.0))
                     .border_1()
                     .border_color(hair())
@@ -338,7 +337,7 @@ impl SourceControl {
                         }
                     }))
                     .child(FocusRing { focus: on })
-                    .children(hint.map(|h| one_line(h).absolute().top(u(1.0)).left(u(6.0)).right(u(6.0)).text_color(c("faint"))))
+                    .children(hint.map(|h| div().child(h).overflow_hidden().whitespace_nowrap().absolute().top(u(2.0)).left(u(6.0)).right(u(6.0)).text_color(c("faint"))))
                     .child(Textarea::new(state)),
             )
             .into_any_element()
@@ -347,7 +346,7 @@ impl SourceControl {
     fn button_row(&self, ri: usize, depth: usize, cx: &mut Context<Self>) -> AnyElement {
         let rc = &self.view.repos[ri];
         let ink = || c("ink");
-        let icon = |name: &str| ci(name, ink()).mr(u(3.0));
+        let icon = |name: &str| ci(name, ink()).mx(u(2.4));
         let small = |name: &str| ci_sized(name, 13.0, ink()).mr(u(4.0));
         let (what, off, label) = match &rc.button {
             ActionButton::Commit { disabled, label } => ("commit", *disabled, vec![icon("check"), div().child(label.clone())]),
@@ -364,26 +363,26 @@ impl SourceControl {
         };
         let more = what == "commit";
         let (r1, r2) = (rc.repo.root.clone(), rc.repo.root.clone());
-        let part = |id: &'static str| div().id(id).flex().items_center().justify_center().bg(c("accent")).text_color(ink()).when(!off, |d| d.cursor_pointer().hover(|s| s.bg(c("accent-soft"))));
+        let part = |id: &'static str, left: bool| div().id(id).flex().items_center().justify_center().bg(c("accent")).map(|d| if left { d.rounded_l(u(4.0)) } else { d.rounded_r(u(4.0)) }).text_color(ink()).when(!off, |d| d.cursor_pointer().hover(|s| s.bg(c("accent-soft"))));
         div()
             .id(("button", ri))
             .w_full()
             .h(u(28.0))
             .flex()
             .items_center()
-            .pl(u(depth as f32 * 8.0 + 3.0))
+            .pl(u(depth as f32 * 8.0 + 10.5))
             .pr(u(4.0))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .h(u(24.0))
+                    .h(u(26.0))
                     .overflow_hidden()
                     .rounded(u(4.0))
                     .when(off, |d| d.opacity(0.4))
                     .child(
-                        part("main")
+                        part("main", true)
                             .flex_1()
                             .min_w_0()
                             .px(u(8.0))
@@ -406,7 +405,7 @@ impl SourceControl {
                     )
                     .when(more, |d| {
                         d.child(div().flex_none().py(u(4.0)).bg(c("accent")).child(div().w(px(1.0)).h_full().bg(ca("ink", 0.35)))).child(
-                            part("more").flex_none().px(u(4.0)).aria_label(t("git.moreActions")).child(ci("chevron-down", ink())).when(!off, |d| {
+                            part("more", false).flex_none().px(u(4.0)).aria_label(t("git.moreActions")).child(ci("chevron-down", ink())).when(!off, |d| {
                                 d.act(cx, move |this, ev, window, cx| {
                                     this.use_repo(&r2, window, cx);
                                     let items = Self::commit_items(&r2, cx);
@@ -479,7 +478,7 @@ impl SourceControl {
                 .min_w_0()
                 .items_center()
                 .h_full()
-                .pl(u(6.0))
+                .pl(u(4.0))
                 .pr(u(4.0))
                 .child(file_icon(&f.change.path))
                 .child(name_and(f.name.clone(), f.dir.clone(), f.strike, selected))
@@ -513,7 +512,7 @@ impl SourceControl {
                 .flex_shrink_1()
                 .min_w(u(20.0))
                 .child(hot(ci(icon, look::icon_color())))
-                .child(one_line(text).ml(u(2.0)).max_w(u(96.0)).text_size(u(12.0)).text_color(look::icon_color()).group_hover("al", |s| s.text_color(look::icon_hi())))
+                .child(one_line(text).ml(u(2.0)).max_w(u(96.0)).text_size(u(11.0)).text_color(c("txt")))
         };
         let shown = self.fits(window, &if many { vec![repo.as_deref().unwrap_or(""), refs.as_str()] } else { vec![refs.as_str()] });
         let mut buttons = vec![];

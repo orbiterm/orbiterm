@@ -569,72 +569,20 @@ fn week_part(s: &mut Svg, k: &Palette, d: &CardData, hours: i64, y: f64) {
 /// One moment of the fire along the lower edge of a `w`x`h` picture: fire.js's shader, run here once for every pixel. It fades
 /// out towards the top. `moment`: seconds into its burning.
 fn still(w: u32, h: u32, blue: bool, moment: f32) -> RgbaImage {
-    fn hash(x: f32, y: f32) -> f32 {
-        let (x, y) = ((x * 123.34).rem_euclid(1.0), (y * 456.21).rem_euclid(1.0));
-        let d = x * (x + 45.32) + y * (y + 45.32);
-        ((x + d) * (y + d)).rem_euclid(1.0)
-    }
-    fn noise(x: f32, y: f32) -> f32 {
-        let (ix, iy) = (x.floor(), y.floor());
-        let ease = |f: f32| f * f * (3.0 - 2.0 * f);
-        let (ux, uy) = (ease(x - ix), ease(y - iy));
-        let row = |y: f32| hash(ix, y) + (hash(ix + 1.0, y) - hash(ix, y)) * ux;
-        row(iy) + (row(iy + 1.0) - row(iy)) * uy
-    }
-    fn fbm(mut x: f32, mut y: f32) -> f32 {
-        let (mut v, mut a) = (0.0, 0.5);
-        for _ in 0..3 {
-            v += a * noise(x, y);
-            (x, y, a) = (x * 2.1 + 13.1, y * 2.1 + 13.1, a * 0.5);
-        }
-        v
-    }
-    let step = |a: f32, b: f32, x: f32| {
-        let p = ((x - a) / (b - a)).clamp(0.0, 1.0);
-        p * p * (3.0 - 2.0 * p)
-    };
-    let blend = |a: [f32; 3], b: [f32; 3], k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-    let (pal, share): ([[f32; 3]; 6], f32) = if blue {
-        ([[0.16, 0.48, 1.0], [0.42, 0.72, 1.0], [0.66, 0.86, 1.0], [0.95, 0.98, 1.0], [0.78, 0.9, 1.0], [0.82, 0.93, 1.0]], 0.22)
-    } else {
-        ([[0.92, 0.14, 0.0], [1.0, 0.47, 0.02], [1.0, 0.64, 0.06], [1.0, 0.96, 0.74], [1.0, 0.82, 0.4], [1.0, 0.85, 0.45]], 0.12)
-    };
     const REACH: f32 = 360.0;
     const SCALE: f32 = 44.0;
-    let tongues = |x: f32, y: f32, d: f32, speed: f32| {
-        let (x, y) = (x + (y * 0.8 - moment * 6.0).sin() * 0.1, y * 0.42 - moment * speed);
-        fbm(x + fbm(x * 0.7 + moment * 0.5, y * 0.7 + moment * 0.5) * 0.9, y) * 1.5 - d - 0.05
-    };
+    let look = orbiterm_flame::look(blue);
     RgbaImage::from_fn(w, h, |x, row| {
         // The shader counts from the foot.
         let (x, y) = (x as f32 + 0.5, (h - row) as f32 - 0.5);
-        let d = y / REACH;
-        if d > 1.5 {
+        let d = orbiterm_flame::maths::distance([REACH, 0.0, 0.0], 0.0, (w as f32, h as f32), x, y);
+        let v = orbiterm_flame::maths::pixel(look, x, y, d, 1.0, moment, SCALE);
+        if v[3] <= 0.0 {
             return image::Rgba([0; 4]);
-        }
-        let (qx, qy) = (x / SCALE, y / SCALE);
-        let back = tongues(qx, qy, d, 2.7);
-        let front = tongues(qx * 1.3 + 7.3, qy * 1.3 + 7.3, d * 1.5, 3.5);
-        let (a_back, a_front) = (step(0.0, 0.06, back), step(0.0, 0.06, front));
-        let mut c = blend(pal[0], pal[1], step(0.0, 0.45, back));
-        c = blend(c, blend(pal[2], pal[3], step(0.05, 0.5, front)), a_front);
-        let mut a = (a_back * 0.9).max(a_front);
-        // A hot line along the burning edge, then embers rising past the flames.
-        let hot = 1.0 - step(0.0, 0.22, d);
-        c = blend(c, pal[4], hot * (1.0 - a_front) * 0.6);
-        a = a.max(hot * 0.75);
-        let (ex, ey) = (x / (SCALE * 0.85), (y - moment * SCALE * 2.4) / (SCALE * 0.85));
-        let (ix, iy) = (ex.floor(), ey.floor());
-        if hash(ix, iy) >= 1.0 - share {
-            let (ox, oy) = (hash(ix + 3.1, iy + 3.1) - 0.5, hash(ix + 7.7, iy + 7.7) - 0.5);
-            let far = (ex - ix - 0.5 + ox * 0.6).hypot(ey - iy - 0.5 + oy * 0.6);
-            let ember = (1.0 - step(0.0, 0.13, far)) * (1.5 - d).clamp(0.0, 1.0);
-            c = blend(c, pal[5], ember);
-            a = a.max(ember);
         }
         let fade = ((row as f32 + 0.5) / (h as f32 * 0.45)).min(1.0) * 0.9;
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-        image::Rgba([byte(c[0]), byte(c[1]), byte(c[2]), byte(a * fade)])
+        image::Rgba([byte(v[0] / v[3]), byte(v[1] / v[3]), byte(v[2] / v[3]), byte(v[3] * fade)])
     })
 }
 

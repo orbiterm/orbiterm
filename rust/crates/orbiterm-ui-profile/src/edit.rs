@@ -14,6 +14,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::Outcome;
 use orbiterm_cloud::{badges, profile as api};
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::controls::{Look, off};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::pointer;
@@ -521,7 +522,7 @@ impl Edit {
         if self.d.busy {
             return;
         }
-        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let paths = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None, title: None, message: None });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = paths.await
                 && let Some(path) = paths.into_iter().next()
@@ -587,7 +588,7 @@ impl Edit {
                 this.changed(cx);
             }
         }));
-        layer::sheet(crop, window, cx);
+        layer::sheet_veiled(crop, (0.6, 6.0), window, cx);
     }
 
     // ---------- save ----------
@@ -810,7 +811,7 @@ impl Focusable for Edit {
 // ---------- drawing the panel ----------
 
 fn section_head(text: String) -> Div {
-    orbiterm_ui::shape::spaced(&common::upper(&text), 0.14, u(11.0)).mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0))
+    orbiterm_ui::shape::spaced(&common::upper(&text), 0.16, u(11.0)).mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0))
 }
 
 fn hint(text: String) -> Div {
@@ -1179,8 +1180,8 @@ impl Render for Edit {
                         .border_1()
                         .border_color(line())
                         .bg(c("panel"))
-                        .shadow_lg()
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).child(t("profile.edit.discard.title")))
+                        .shadow(vec![BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), orbiterm_ui::scope::cpx(16.0)), blur_radius: orbiterm_ui::scope::cpx(40.0), spread_radius: px(0.0), inset: false }])
+                        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(t("profile.edit.discard.title")))
                         .child(div().mt(u(6.0)).mb(u(16.0)).text_color(c("txt2")).child(t("profile.edit.discard.body")))
                         .child(
                             div()
@@ -1194,6 +1195,7 @@ impl Render for Edit {
                                 }))),
                         ),
                 )
+                .backdrop(4.0, 1.0, px(0.0))
         });
         div()
             .id("pe")
@@ -1284,7 +1286,8 @@ pub fn pic_square(drawn: Option<Arc<RenderImage>>, url: Option<&str>, name: &str
         .rounded(u(2.0))
         .overflow_hidden()
         .shadow(vec![BoxShadow { color: rc.opacity(0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }])
-        .bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.6), 0.0), linear_color_stop(rc.opacity(0.2), 1.0)))
+        .bg(c("panel"))
+        .child(div().absolute().inset_0().bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.6), 0.0), linear_color_stop(rc.opacity(0.2), 1.0))))
         .child(div().absolute().inset_0().flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(size_css * 0.45)).child(letter))
         .when_some(picture, |d, p| d.child(img(p).absolute().inset_0().size_full().object_fit(ObjectFit::Cover)))
 }

@@ -3,7 +3,7 @@
 //! `--name=value` works too. Started again while it runs, the second one hands them over and goes.
 
 use crate::hub::Hub;
-use crate::window::{self, in_main};
+use crate::window::{self, in_main, quietly};
 use crate::server;
 use gpui::*;
 use orbiterm_base::paths;
@@ -46,17 +46,19 @@ fn wishes(args: impl Iterator<Item = String>, cwd: &Path) -> Vec<Wish> {
     out
 }
 
-/// The app runs already: it gets what this one was started with.
+/// The app runs already: it gets what this one was started with, and with nothing its main window comes to the front.
 pub fn hand_over() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        return;
-    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let text = json!({ "args": args, "cwd": cwd }).to_string();
     if let Err(e) = paths::write_private(&handed(), text.as_bytes()) {
         tracing::warn!("cannot hand the arguments over: {e}");
     }
+}
+
+/// The one that runs has read it.
+pub fn taken() -> bool {
+    !handed().exists()
 }
 
 pub fn init(cx: &mut App) {
@@ -80,13 +82,19 @@ pub fn init(cx: &mut App) {
         }
         loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
+            if crate::quit::going() {
+                return;
+            }
             let Ok(text) = std::fs::read_to_string(handed()) else { continue };
             let _ = std::fs::remove_file(handed());
             let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
             let args = v["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned));
             let wishes = wishes(args, Path::new(v["cwd"].as_str().unwrap_or_default()));
             cx.update(|cx| {
-                window::show_main(cx);
+                // What opens a window of its own leaves the dashboard where it is.
+                if !wishes.iter().any(|w| matches!(w, Wish::Terminal(_) | Wish::Session(_))) {
+                    window::show_main(cx);
+                }
                 wishes.into_iter().for_each(|w| act(w, cx));
             });
         }
@@ -103,11 +111,11 @@ fn act(wish: Wish, cx: &mut App) {
             if cfg!(windows) && dir.starts_with(['\\', '/']) {
                 return;
             }
-            in_main(cx, move |window, cx| {
+            quietly(cx, move |window, cx| {
                 window::with_main(window, cx, move |w, window, cx| _ = w.start(&dir, None, &orbiterm_model::launch::AccountPick::Rule, window, cx));
             });
         }
-        Wish::Session(id) => in_main(cx, move |window, cx| crate::pages::open_chat(&id, window, cx)),
+        Wish::Session(id) => quietly(cx, move |window, cx| crate::pages::open_chat(&id, window, cx)),
         Wish::Shortcuts => in_main(cx, |window, cx| {
             let view = window.viewport_size();
             orbiterm_ui_overlay::open_ring(point(view.width / 2.0, view.height / 2.0), window, cx);

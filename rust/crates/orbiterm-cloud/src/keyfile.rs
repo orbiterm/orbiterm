@@ -6,6 +6,8 @@
 
 use anyhow::{Context, Result};
 use orbiterm_base::paths;
+#[cfg(windows)]
+use orbiterm_base::dpapi;
 use std::path::{Path, PathBuf};
 
 /// `<data>/Keys`
@@ -19,11 +21,7 @@ pub fn path(name: &str) -> PathBuf {
 
 /// What the file holds, or None when there is none or Windows can't open it for this user.
 pub fn load(name: &str) -> Option<Vec<u8>> {
-    load_from(&path(name))
-}
-
-pub fn load_from(file: &Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(file).ok()?;
+    let bytes = std::fs::read(path(name)).ok()?;
     #[cfg(windows)]
     {
         dpapi::unprotect(&bytes)
@@ -36,11 +34,7 @@ pub fn load_from(file: &Path) -> Option<Vec<u8>> {
 
 /// Deleted for good (the old message keys, once nothing is left that they open). True when it was there.
 pub fn remove(name: &str) -> bool {
-    remove_at(&path(name))
-}
-
-pub fn remove_at(file: &Path) -> bool {
-    std::fs::remove_file(file).is_ok()
+    std::fs::remove_file(path(name)).is_ok()
 }
 
 /// Written whole or not at all (a file beside it, moved onto its name), and never readable by anyone else on the way.
@@ -83,38 +77,4 @@ fn write_new(file: &Path, data: &[u8]) -> Result<()> {
     f.write_all(data)?;
     f.sync_all()?;
     Ok(())
-}
-
-#[cfg(windows)]
-pub(crate) mod dpapi {
-    use windows_sys::Win32::Foundation::LocalFree;
-    use windows_sys::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptProtectData, CryptUnprotectData};
-
-    fn run(input: &[u8], seal: bool) -> Option<Vec<u8>> {
-        let blob = CRYPT_INTEGER_BLOB { cbData: u32::try_from(input.len()).ok()?, pbData: input.as_ptr().cast_mut() };
-        let mut out = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
-        // SAFETY: the in blob borrows `input` for the call; the out blob is Windows' own allocation, copied and freed.
-        unsafe {
-            let ok = if seal {
-                CryptProtectData(&blob, std::ptr::null(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, &mut out)
-            } else {
-                CryptUnprotectData(&blob, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0, &mut out)
-            };
-            if ok == 0 || out.pbData.is_null() {
-                return None;
-            }
-            let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-            LocalFree(out.pbData.cast());
-            Some(bytes)
-        }
-    }
-
-    /// Sealed for the current Windows user.
-    pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
-        run(data, true)
-    }
-
-    pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
-        run(data, false)
-    }
 }

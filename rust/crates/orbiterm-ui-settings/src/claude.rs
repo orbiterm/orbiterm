@@ -10,8 +10,10 @@ use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_model::accounts::{ClaudeAccounts, HUES};
 use orbiterm_notes::mcp::{self, connect};
-use orbiterm_ui::menu::{self, Menu};
-use orbiterm_ui::{ask, c, ca, one_line, shape};
+use crate::acct_menu::{AcctMenu, Row as AcctRow};
+use std::{cell::RefCell, rc::Rc};
+use orbiterm_ui::{ask, c, ca, icon, one_line, shape};
+use crate::icons as mine;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -44,7 +46,9 @@ pub struct State {
     name: Entity<InputState>,
     hue: &'static str,
     rename: Option<Rename>,
-    menu: Option<(Entity<Menu>, Subscription)>,
+    menu: Option<(Entity<AcctMenu>, Subscription)>,
+    /// Where each account's "..." button is, for its menu to hang under.
+    more_at: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// What went wrong with the accounts, and with a connection.
     pub error: Option<String>,
     mcp_error: Option<String>,
@@ -74,6 +78,7 @@ impl State {
             hue: HUES[0],
             rename: None,
             menu: None,
+            more_at: Default::default(),
             error: None,
             mcp_error: None,
             busy: false,
@@ -263,28 +268,31 @@ impl SettingsPage {
     }
 
     /// Rename, the four colours, and taking it out (never Claude Code's own account).
-    fn account_menu(&mut self, a: &Value, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn account_menu(&mut self, a: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let id = a["id"].as_str().unwrap_or_default().to_owned();
         let label = a["label"].as_str().unwrap_or_default().to_owned();
+        let Some(button) = self.acct.more_at.borrow().get(&id).copied() else { return };
         let this = cx.weak_entity();
-        let mut items = vec![{
+        let mut rows = vec![{
             let (this, id, label) = (this.clone(), id.clone(), label.clone());
-            menu::Item::new(t("accounts.menu.rename"), move |window, cx| {
+            AcctRow { label: t("accounts.menu.rename"), swatch: None, bad: false, act: Rc::new(move |window, cx| {
                 let _ = this.update(cx, |p, cx| p.start_rename(id.clone(), label.clone(), window, cx));
-            })
+            }) }
         }];
-        items.push(menu::Item::Separator);
+        let initial = a["initial"].as_str().unwrap_or("?").to_owned();
         for (n, hue) in HUES.into_iter().enumerate() {
             let id = id.clone();
-            let name = tp("accounts.colour.n", &[("n", &(n + 1).to_string())]);
-            items.push(menu::Item::choice(name, "", a["hue"].as_str() == Some(hue), move |_, cx| {
+            let mut name = tp("accounts.colour.n", &[("n", &(n + 1).to_string())]);
+            if a["hue"].as_str() == Some(hue) {
+                name.push_str(" \u{2713}");
+            }
+            rows.push(AcctRow { label: name, swatch: Some(AcctRow::swatch(a, hue, &initial)), bad: false, act: Rc::new(move |_, cx| {
                 ClaudeAccounts::update(&id, |a| a.hue = hue.to_owned());
                 crate::changed(Changed::Pref("claudeAccounts"), cx);
-            }));
+            }) });
         }
         if a["isDefault"].as_bool() != Some(true) {
-            items.push(menu::Item::Separator);
-            items.push(menu::Item::danger(t("accounts.menu.remove"), move |window, cx| {
+            rows.push(AcctRow { label: t("accounts.menu.remove"), swatch: None, bad: true, act: Rc::new(move |window, cx| {
                 let (this, id) = (this.clone(), id.clone());
                 let text = t(if cfg!(target_os = "macos") { "accounts.remove.text.mac" } else { "accounts.remove.text.win" });
                 ask::confirm(tp("accounts.remove.title", &[("name", &label)]), text, t("accounts.remove.ok"), window, cx, move |_, cx| {
@@ -297,9 +305,9 @@ impl SettingsPage {
                     let _ = this.update(cx, |p, _| p.acct.error = error);
                     crate::changed(Changed::Pref("claudeAccounts"), cx);
                 });
-            }));
+            }) });
         }
-        let menu = Menu::open(items, at, window, cx);
+        let menu = AcctMenu::open(rows, point(button.right(), button.bottom() + px(2.0)), window, cx);
         let gone = cx.subscribe(&menu, |p, _, _: &DismissEvent, cx| {
             p.acct.menu = None;
             cx.notify();
@@ -340,7 +348,7 @@ impl SettingsPage {
     fn account_row(&self, a: &Value, several: bool, cx: &mut Context<Self>) -> Div {
         let id = a["id"].as_str().unwrap_or_default().to_owned();
         let name = a["label"].as_str().unwrap_or_default().to_owned();
-        let row = div().flex().items_center().gap(u(12.0)).min_h(u(52.0)).py(u(10.0)).child(badge(a, 28.0));
+        let row = div().flex().items_center().gap(u(12.0)).min_h(u(52.0)).py(u(10.0)).child(badge(a, 28.0, 13.0));
         let button = |key: &str, text: &str| (SharedString::from(format!("{key}-{id}")), t(text));
 
         if let Some(r) = self.acct.rename.as_ref().filter(|r| r.id == id) {
@@ -354,7 +362,7 @@ impl SettingsPage {
             let cancel = button("cancel", "accounts.cancel");
             return row
                 .child(
-                    kit::label(name, "").child(div().text_color(c("amber")).text_size(u(12.5)).child(t("accounts.signingIn"))),
+                    kit::label(name, "").child(self.waiting(cx)),
                 )
                 .child(kit::button(cancel.0, cancel.1, Look::Plain, true, move |_, _, cx| {
                     stop_waiting(&id, cx);
@@ -370,7 +378,10 @@ impl SettingsPage {
         let again = id.clone();
         let (again_id, again_text) = button("signin", "accounts.signIn");
         let of = a.clone();
-        let more = kit::button(SharedString::from(format!("more-{id}")), "\u{2022}\u{2022}\u{2022}", Look::Plain, true, cx.listener(move |p, ev: &ClickEvent, window, cx| p.account_menu(&of, ev.position(), window, cx)))
+        let (seen, key) = (self.acct.more_at.clone(), id.clone());
+        let more = kit::button(SharedString::from(format!("more-{id}")), "\u{2022}\u{2022}\u{2022}", Look::Plain, true, cx.listener(move |p, _: &ClickEvent, window, cx| p.account_menu(&of, window, cx)))
+            .relative()
+            .child(canvas(move |b, _, _| seen.borrow_mut().insert(key.clone(), b), |_, _, _, _| {}).absolute().inset_0())
             .w(u(28.0))
             .px_0()
             .aria_label(tp("accounts.more.aria", &[("name", &name)]));
@@ -385,18 +396,39 @@ impl SettingsPage {
             .child(more)
     }
 
+    /// The amber line while Claude's own sign-in runs: a ring with a quarter that turns, and the words.
+    fn waiting(&self, cx: &App) -> Div {
+        let quarter = icon(mine::QUARTER, 10.0 / orbiterm_ui::TEXT, c("amber"));
+        let quarter = if cx.reduce_motion() {
+            quarter.into_any_element()
+        } else {
+            quarter.with_animation("signing-in", Animation::new(Duration::from_millis(800)).repeat(), |s, d| s.with_transformation(Transformation::rotate(percentage(d)))).into_any_element()
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(u(8.0))
+            .text_color(c("amber"))
+            .font_family(sans())
+            .text_size(u(12.5))
+            .child(div().relative().flex_none().size(u(10.0)).child(icon(mine::RING, 10.0 / orbiterm_ui::TEXT, ca("amber", 0.3)).absolute().inset_0()).child(div().absolute().inset_0().child(quarter)))
+            .child(t("accounts.signingIn"))
+    }
+
     /// The form for one more account, on its own ground at the foot of the box.
     fn form(&self, cx: &mut Context<Self>) -> Div {
         let taken = |hue: &str| self.acct.accounts().iter().any(|a| a["hue"].as_str() == Some(hue));
         let (free, used): (Vec<_>, Vec<_>) = HUES.into_iter().enumerate().partition(|(_, h)| !taken(h));
-        let colours = div().flex().flex_none().gap(u(10.0)).children(free.into_iter().chain(used).map(|(n, hue)| {
+        let colours = div().flex().flex_none().gap(u(6.0)).children(free.into_iter().chain(used).map(|(n, hue)| {
             let on = hue == self.acct.hue;
             div()
                 .id(("hue", n))
                 .size(u(26.0))
+                .mx(u(-4.0))
                 .p(u(2.0))
                 .rounded_full()
                 .border_2()
+                .when(on, |d| d.bg(c("bg")))
                 .border_color(if on { accounts_pop::hue_color(hue) } else { transparent_black() })
                 .cursor(shape::pointer())
                 .tab_index(0)
@@ -419,8 +451,8 @@ impl SettingsPage {
             .bg(ca("accent", 0.06))
             .flex()
             .flex_col()
-            .child(div().mb(u(4.0)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(t("accounts.new.title")))
-            .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).text_size(u(12.5)).child(t("accounts.new.text")))
+            .child(div().mb(u(4.0)).text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).child(t("accounts.new.title")))
+            .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).font_family(sans()).text_size(u(12.5)).line_height(relative(1.45)).child(t("accounts.new.text")))
             .child(
                 div()
                     .mb(u(12.0))
@@ -428,6 +460,7 @@ impl SettingsPage {
                     .items_center()
                     .gap(u(10.0))
                     .text_color(c("txt2"))
+                    .font_family(sans())
                     .text_size(u(13.0))
                     .child(t("accounts.new.name"))
                     .child(div().w(u(224.0)).child(text_box(&self.acct.name, t("accounts.rename.aria"))))
@@ -489,9 +522,13 @@ impl SettingsPage {
         self.acct.mcp_error = None;
         cx.notify();
         let version = host(cx).app_version();
+        let names = [config.server_name(), config.notes_name()];
         let (tx, rx) = async_channel::bounded(1);
         match way {
             Way::Code => connect::connect_code(&config, move |ok| {
+                if ok {
+                    ClaudeAccounts::sync_mcp(&[&names[0], &names[1]]);
+                }
                 let _ = tx.send_blocking(if ok { Ok(None) } else { Err("code_refused") });
             }),
             _ => cx
@@ -586,7 +623,7 @@ impl SettingsPage {
 }
 
 fn error(text: String) -> Div {
-    div().mt(u(8.0)).mx(u(2.0)).text_color(c("red-soft")).text_size(u(12.5)).child(text)
+    div().mt(u(8.0)).text_color(c("red-soft")).font_family(sans()).text_size(u(12.5)).child(text)
 }
 
 /// A name's field.
@@ -603,6 +640,8 @@ fn text_box(input: &Entity<InputState>, label: String) -> Stateful<Div> {
         .border_1()
         .border_color(ca("accent", 0.55))
         .bg(black().opacity(0.35))
+        // `outline: 2px solid accent .35`, always on in main.
+        .shadow(vec![BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(2.0), inset: false }])
         .text_color(c("hi"))
         .font_family(sans())
         .text_size(u(13.0))

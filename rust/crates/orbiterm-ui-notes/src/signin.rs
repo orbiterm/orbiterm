@@ -10,7 +10,7 @@ use orbiterm_ui::online::ask;
 use orbiterm_ui::shape;
 use std::time::Instant;
 
-pub(crate) struct SignedIn;
+pub struct SignedIn;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
@@ -19,7 +19,9 @@ enum Step {
     Code,
 }
 
-pub(crate) struct SignIn {
+pub struct SignIn {
+    /// Why it asks: the key of its first line (a shared note to open, or to share).
+    why: &'static str,
     step: Step,
     email: String,
     input: Option<(Entity<InputState>, Subscription)>,
@@ -38,8 +40,8 @@ fn error(code: &str, other: &str) -> String {
 }
 
 impl SignIn {
-    pub fn new() -> Self {
-        SignIn { step: Step::Choose, email: String::new(), input: None, said: None, busy: false, poll: None }
+    pub fn new(why: &'static str) -> Self {
+        SignIn { why, step: Step::Choose, email: String::new(), input: None, said: None, busy: false, poll: None }
     }
 
     fn say(&mut self, text: String, bad: bool, cx: &mut Context<Self>) {
@@ -198,7 +200,7 @@ impl Render for SignIn {
             .flex()
             .flex_col()
             .gap(pt(10.0))
-            .child(div().text_color(c("txt2")).child(t("notes.si.text.share")))
+            .child(div().text_color(c("txt2")).child(t(self.why)))
             .child(body)
             .children(self.said.clone().map(|(text, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).text_size(pt(11.0)).text_color(c(if bad { "red" } else { "dim" })).child(text)))
     }

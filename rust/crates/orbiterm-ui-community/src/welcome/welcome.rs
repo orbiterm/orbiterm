@@ -12,6 +12,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::{Outcome, State};
 use orbiterm_cloud::{ApiResult, Client};
+use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::{self as ui, c, ca, em, layer, mono};
 use std::ops::Range;
@@ -587,7 +588,7 @@ impl Welcome {
             .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.15)).shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(16.0), spread_radius: px(0.0), inset: false }]))
             .on_click(cx.listener(move |this, _, window, cx| go(this, window, cx)))
             .child(div().flex_none().w(px(18.0)).flex().justify_center().text_color(c("accent")).child(glyph))
-            .child(div().flex().flex_col().gap(px(3.0)).min_w_0().child(div().text_color(c("hi")).text_size(em(1.15)).child(title)).child(div().text_color(c("dim")).text_size(em(0.95)).child(sub)))
+            .child(div().flex().flex_col().gap(px(3.0)).min_w_0().child(div().text_color(c("hi")).text_size(em(1.15)).font_weight(FontWeight::BOLD).child(title)).child(div().text_color(c("dim")).text_size(em(0.95)).child(sub)))
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -614,10 +615,10 @@ impl Welcome {
                     pk_body()
                         .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c("dim"), 250.0))
                         .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c("accent-soft"), 950.0))
-                        .child(div().flex().flex_col().gap(px(8.0)).mt(px(14.0)).mb(px(6.0)).child(a).child(e).child(n))
+                        .child(div().flex().flex_col().gap(px(8.0)).mt(px(11.0)).mb(px(6.0)).child(a).child(e).child(n))
                         .child(self.say_line(cx))
                         .child(self.hint(t("cloud.welcome.haveAccount"), false))
-                        .child(div().mt(px(6.0)).text_color(c("dim")).text_size(em(0.9)).child(terms)),
+                        .child(div().mt(px(10.0)).text_color(c("dim")).text_size(em(0.9)).child(terms)),
                     pk_foot().child(div().flex_1().text_color(c("dim")).child(t("cloud.welcome.footPick"))),
                 )
             }
@@ -640,7 +641,8 @@ impl Welcome {
                     body = body.child(heading(t("cloud.welcome.nameHead")));
                 }
                 if let Some(i) = &input {
-                    let field = self.field("$", i, count, window, cx);
+                    // `.hk-h + .hk-field` has no top margin; after a paragraph the 12 px collapses with its 8 px bottom margin.
+                    let field = self.field("$", i, count, window, cx).mt(px(if new { 4.0 } else { 0.0 }));
                     // It shakes once for every refusal (hk-shake: 5 px each way, 0.32 s).
                     body = body.child(if self.shakes > 0 && !cx.reduce_motion() {
                         field.relative().with_animation(("hk-shake", self.shakes), Animation::new(Duration::from_millis(320)), |d, k| d.left(px(shake_at(k)))).into_any_element()
@@ -774,7 +776,8 @@ impl Focusable for Welcome {
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (body, foot) = self.body(window, cx);
-        div()
+        // `.pk` sets its own 12 px; `#cloudui.first` blurs what is behind by 8.
+        orbiterm_ui::scope::dialog(div()
             .id("welcome")
             .track_focus(&self.focus)
             .key_context("Welcome")
@@ -801,7 +804,9 @@ impl Render for Welcome {
                     .aria_label("ORBITERM")
                     .child(pk_title("ORBITERM", t("cloud.welcome.for"), None, cx))
                     .child(body)
-                    .child(foot),
+                    .child(foot)
+                    .backdrop(DIALOG.0, DIALOG.1, px(12.0)),
             )
+            .backdrop(8.0, 1.0, px(0.0)))
     }
 }

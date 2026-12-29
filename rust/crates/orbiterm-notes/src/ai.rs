@@ -5,6 +5,7 @@
 //! The page (or screen) can't turn it on by itself: the app asks the user first, with the texts `notewin.ai.read.*` and
 //! `notewin.ai.write.*`.
 
+use crate::servers;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -160,40 +161,9 @@ pub fn codex_command(name: &str) -> Option<String> {
     if inside || text.contains(&format!("[mcp_servers.{name}]")) { Some(String::new()) } else { None }
 }
 
-/// Puts our server into Cursor's mcp.json (`mcpServers.<name>` = `{"command": launcher}`), or takes it out (`launcher` None), the
-/// user's own servers and every other key left as they are. A file that isn't JSON is left alone.
+/// Our server in Cursor's mcp.json, or out of it (`launcher` None).
 pub fn cursor_set(name: &str, launcher: Option<&str>) -> bool {
-    let mut file = cursor_home().join("mcp.json");
-    // A link (dotfiles) is written through: its target changes, the link stays.
-    if let Ok(real) = std::fs::canonicalize(&file) {
-        file = real;
-    }
-    let mut root = Map::new();
-    match std::fs::read(&file) {
-        Ok(data) => match serde_json::from_slice::<Value>(&data).ok().and_then(|v| v.as_object().cloned()) {
-            Some(o) => root = o,
-            None => return false,
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && launcher.is_none() => return true,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        // One that can't be read isn't written over.
-        Err(_) => return false,
-    }
-    let mut servers = root.get("mcpServers").and_then(Value::as_object).cloned().unwrap_or_default();
-    match launcher {
-        Some(l) => {
-            servers.insert(name.to_owned(), json!({ "command": l }));
-        }
-        None => {
-            servers.remove(name);
-        }
-    }
-    root.insert("mcpServers".into(), Value::Object(servers));
-    let written = serde_json::to_vec_pretty(&Value::Object(root)).map_err(std::io::Error::from).and_then(|out| crate::store::atomic_write(&file, &out));
-    if let Err(e) = &written {
-        tracing::warn!("cursor mcp.json not written: {e}");
-    }
-    written.is_ok()
+    servers::set(&cursor_home().join("mcp.json"), name, launcher.map(|l| json!({ "command": l })))
 }
 
 /// One of a tool's own commands, from the user's login shell (where the tool is on the PATH). True when it worked.
@@ -283,7 +253,8 @@ pub fn sync(name: String, launcher: Option<PathBuf>, done: impl FnOnce() + Send 
                 if on && now.as_deref().is_some_and(|n| same_path(n, &launcher)) {
                     continue;
                 }
-                if now.is_some() {
+                // (Cursor's gets the new launcher in its place.)
+                if now.is_some() && !(on && tool == Tool::Cursor) {
                     tool.remove(&name);
                 }
                 if on && !tool.add(&name, &launcher) {

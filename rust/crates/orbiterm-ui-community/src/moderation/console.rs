@@ -2,6 +2,11 @@
 //! moderation mode is on. Every action goes to the API as soon as it is confirmed; the heavy one (a 7 day rocket ban) needs a
 //! one second press-and-hold (the keyboard, and a click without a pointer, asks once instead).
 
+mod rows;
+
+mod form;
+
+use form::*;
 use super::mode::{Mode, ModeEvent};
 use super::parts::*;
 use super::words::{self, text, tp};
@@ -13,7 +18,7 @@ use orbiterm_base::now_ms;
 use orbiterm_cloud::cloud::Link;
 use orbiterm_cloud::social;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
-use orbiterm_ui::{icon, layer, tip};
+use orbiterm_ui::{icon, layer, mono, shape, tip};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -387,7 +392,7 @@ fn iso_now() -> String {
 // ---------- drawing ----------
 
 fn heading(s: String) -> Div {
-    div().mb(rem(0.6)).text_color(orange()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).child(upper(&s))
+    div().mb(rem(0.625)).text_color(orange()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&s), 0.16, fs(11.0)))
 }
 
 fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stateful<Div> {
@@ -564,7 +569,7 @@ impl Console {
             _ => rgb(0x7d7468),
         };
         let cell = |first: bool, label: String, value: AnyElement| {
-            div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).px(rem(0.875)).py(rem(0.58)).when(!first, |d| if tiny { d.border_t_1() } else { d.border_l_1() }.border_color(hair())).child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).whitespace_nowrap().child(upper(&label))).child(value)
+            div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).px(rem(0.875)).py(rem(0.58)).when(!first, |d| if tiny { d.border_t_1() } else { d.border_l_1() }.border_color(hair())).child(div().text_color(txt3()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&label), 0.16, fs(10.0)))).child(value)
         };
         let number = |n: i64, word: String| div().flex().gap(rem(0.375)).line_height(rem(1.375)).text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).text_size(fs(17.0)).child(n.to_string()).child(orbiterm_ui::one_line(word).mt(px(1.5)).text_color(txt2()).font_weight(FontWeight::MEDIUM).text_size(fs(13.0))).into_any_element();
         let status = div()
@@ -690,7 +695,7 @@ impl Console {
                 .gap(rem(0.375))
                 .min_w_0()
                 .map(|d| if first { d } else if narrow { d.pt(rem(0.875)).border_t_1().border_color(line()) } else { d.flex_1().pl(rem(1.5)).border_l_1().border_color(line()) })
-                .child(div().text_color(txt3()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).child(upper(&label)))
+                .child(div().text_color(txt3()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&label), 0.16, fs(10.0))))
                 .child(div().flex().flex_wrap().gap(rem(0.5)).children(tiles))
         };
         let protect = vec![tile(Kind::Shield, cx)];
@@ -723,399 +728,4 @@ impl Console {
             .child(if off { text("admin.foot.offline") } else { text("admin.foot") });
         div().flex().flex_col().child(top).child(act).child(foot).into_any_element()
     }
-
-    fn curb_row_plain(&self, kind: Kind, title: String, sub: String) -> Div {
-        div()
-            .flex()
-            .gap(rem(0.75))
-            .items_center()
-            .px(rem(0.625))
-            .py(rem(0.6))
-            .rounded(rem(0.5))
-            .bg(raise())
-            .border_1()
-            .border_color(hair())
-            .child(kind_box(kind))
-            .child(div().min_w_0().child(div().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(title)).child(div().text_color(txt3()).text_size(fs(12.0)).child(sub)))
-    }
-
-    fn curb_row(&self, k: Kind, view: &Value, locked: bool, cx: &mut Context<Self>) -> AnyElement {
-        let c = self.curb(k).cloned().unwrap_or(Value::Null);
-        let now = now_ms();
-        let ends = c.get("endsAt").and_then(words::ms_of).unwrap_or(now);
-        let created = c.get("createdAt").and_then(words::ms_of);
-        let total = (ends - created.unwrap_or(now)).max(1.0);
-        let pct = ((ends - now) / total).clamp(0.0, 1.0) as f32;
-        let by = view
-            .get("log")
-            .and_then(Value::as_array)
-            .and_then(|l| l.iter().find(|x| x.get("action").and_then(Value::as_str) == Some(&format!("attack_{}", k.id())) && x.pointer("/by/name").and_then(Value::as_str).is_some_and(|n| !n.is_empty())))
-            .and_then(|l| l.pointer("/by/name").and_then(Value::as_str))
-            .map(str::to_owned);
-        let reason = c.get("reason").and_then(Value::as_str).filter(|r| !r.is_empty()).map(|r| format!("“{r}”"));
-        let sub: Vec<String> = [reason, by.map(|n| tp("admin.gaveBy", &[("name", &n)])), created.map(words::when_text)].into_iter().flatten().collect();
-        let cool = c.get("cooldownMin").and_then(Value::as_i64).filter(|n| *n > 0);
-        let until = tp("admin.until", &[("when", &words::full(ends))]);
-        let left = tp("admin.left", &[("time", &words::left_text(ends - now))]);
-        let what = words::kind_name(k);
-        let fresh = self.fresh == Fresh::Curb(k);
-        let lift = |cx: &mut Context<Self>| {
-            let b = small_button(("lift", k as usize), text("admin.lift"), locked).aria_label(tp("admin.lift.aria", &[("what", &what)]));
-            if locked { b } else { b.on_click(cx.listener(move |this, _, window, cx| {
-                this.touch(cx);
-                this.form = None;
-                this.send(Job::Lift(k), window, cx);
-            })) }
-        };
-        let tiny = self.tier > 1;
-        let row = div()
-            .relative()
-            .flex()
-            .items_start()
-            .gap(rem(0.75))
-            .px(rem(0.625))
-            .pt(rem(0.56))
-            .pb(rem(0.69))
-            .overflow_hidden()
-            .rounded(rem(0.5))
-            .border_1()
-            .border_color(hair())
-            .bg(raise())
-            .child(kind_box(k))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_baseline()
-                            .gap_x(rem(0.5))
-                            .text_color(cream(1.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(what.clone())
-                            .when_some(cool, |d, n| d.child(div().text_color(txt2()).font_weight(FontWeight::MEDIUM).child(tp("admin.every", &[("n", &n.to_string())]))))
-                            .child(div().id(("until", k as usize)).ml_auto().whitespace_nowrap().tooltip(tip(until)).child(left)),
-                    )
-                    .child(div().text_color(txt3()).text_size(fs(12.0)).line_clamp(2).child(sub.join(" · ")))
-                    .when(tiny, |d| d.child(div().flex().mt(rem(0.375)).child(lift(cx)))),
-            )
-            .when(!tiny, |d| d.child(div().flex_none().self_center().child(lift(cx))))
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(2.0)).bg(k.tint(0.14)).child(div().h_full().w(relative(pct)).bg(k.lit(0.7))));
-        if !fresh {
-            return row.into_any_element();
-        }
-        row.with_animation(("curb-new", k as usize), Animation::new(Duration::from_millis(1200)).with_easing(ease_out_quint()), move |d, t| d.bg(k.tint(0.045 + 0.215 * (1.0 - t)))).into_any_element()
-    }
-
-    fn log_item(&self, i: usize, l: &Value) -> Stateful<Div> {
-        let (line_text, mark) = words::log_line(l);
-        let at = l.get("at").and_then(words::ms_of);
-        let note = l.get("note").and_then(Value::as_str).filter(|n| !n.is_empty()).map(|n| format!("“{n}”"));
-        let fresh = self.fresh == Fresh::Log && l.get("fresh").and_then(Value::as_bool) == Some(true);
-        let marks = mark.map(|r| vec![(r, HighlightStyle { color: Some(cream(1.0)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })]).unwrap_or_default();
-        div()
-            .id(("log", i))
-            .flex()
-            .gap(rem(0.75))
-            .py(rem(0.44))
-            .when(i > 0, |d| d.border_t_1().border_color(hair()))
-            .child(div().id("at").flex_none().w(rem(4.75)).text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(12.0)).when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(if fresh { orange() } else { txt2() })
-                    .child(StyledText::new(line_text).with_highlights(marks))
-                    .when_some(note, |d, n| d.child(orbiterm_ui::one_line(n).text_color(txt3()).text_size(fs(12.0)))),
-            )
-    }
-
-    fn form_view(&mut self, f: Form, cx: &mut Context<Self>) -> AnyElement {
-        let (narrow, tiny) = (self.tier > 0, self.tier > 1);
-        let name = self.name.clone();
-        let needs = f.act != Kind::Shield;
-        let reason = self.reason_text(cx);
-        let trimmed = reason.trim().to_owned();
-        let ok = !needs || !trimmed.is_empty();
-        let hv = heavy(f);
-        let running = self.curb(f.act).is_some();
-        let kind_text = text(&format!("admin.menu.{}", f.act.id()));
-        let dur_text = words::dur_name(f.dur);
-        let label = tp(&format!("admin.go.{}", f.act.id()), &[("dur", &dur_text)]);
-        let hold_label = tp("admin.hold", &[("what", &label)]);
-        let min = f.dur.minutes();
-        let dur_short = words::dur_short(min);
-        let n = f.cool.to_string();
-        let title = tp(&format!("admin.notice.title.{}", f.act.id()), &[("dur", &dur_short)]);
-        const MARK: &str = "\u{1}";
-        let body_t = tp(&format!("admin.notice.{}", f.act.id()), &[("dur", &dur_short), ("n", &n), ("reason", MARK)]);
-        let why = if trimmed.is_empty() { text("admin.notice.noReason") } else { trimmed.clone() };
-        let (body_text, mark) = match body_t.find(MARK) {
-            Some(at) => (body_t.replacen(MARK, &why, 1), Some(at..at + why.len())),
-            None => (body_t, None),
-        };
-        let mark_color = if trimmed.is_empty() { amber() } else { cream(1.0) };
-        let marks = mark.map(|r| vec![(r, HighlightStyle { color: Some(mark_color), ..Default::default() })]).unwrap_or_default();
-
-        // The length, and between two rockets for slow mode.
-        let durs: Vec<(Dur, SharedString)> = Dur::ALL.iter().map(|d| (*d, SharedString::from(words::dur_name(*d)))).collect();
-        let this = cx.weak_entity();
-        let t2 = this.clone();
-        let row = |label: String, control: Stateful<Div>| div().flex().map(|d| if tiny { d.flex_col().gap(rem(0.25)) } else { d.items_center().gap(rem(0.75)) }).child(div().flex_none().w(rem(6.75)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(label)).child(control);
-        let mut fields = div().flex().flex_col().gap(rem(0.75)).min_w_0().child(row(
-            text("admin.duration"),
-            choice("dur", text("admin.duration").into(), &f.dur, durs, hv, &self.durs, move |d, _, cx| {
-                let d = *d;
-                let _ = this.update(cx, |t, cx| {
-                    if let Some(f) = t.form.as_mut() {
-                        f.dur = d;
-                        f.kb = false;
-                    }
-                    t.touch(cx);
-                    cx.notify();
-                });
-            }),
-        ));
-        if f.act == Kind::Slow {
-            let cools: Vec<(u32, SharedString)> = COOLS.iter().map(|n| (*n, SharedString::from(tp("admin.cool.n", &[("n", &n.to_string())])))).collect();
-            fields = fields.child(row(
-                text("admin.cooldown"),
-                choice("cool", text("admin.cooldown").into(), &f.cool, cools, false, &self.cools, move |n, _, cx| {
-                    let n = *n;
-                    let _ = t2.update(cx, |t, cx| {
-                        if let Some(f) = t.form.as_mut() {
-                            f.cool = n;
-                            f.kb = false;
-                        }
-                        t.touch(cx);
-                        cx.notify();
-                    });
-                }),
-            ));
-        }
-        if needs {
-            let chips = [("spam", "admin.reason.spam"), ("harass", "admin.reason.harass"), ("cheat", "admin.reason.cheat")];
-            let chip_row = div().id("chips").flex().flex_wrap().gap(rem(0.375)).role(Role::Group).aria_label(text("admin.reason.chips")).children(chips.into_iter().enumerate().map(|(i, (_, key))| {
-                let label = text(key);
-                let l2 = label.clone();
-                div()
-                    .id(("chip", i))
-                    .flex()
-                    .items_center()
-                    .h(rem(1.5))
-                    .px(rem(0.625))
-                    .rounded_full()
-                    .bg(cream(0.06))
-                    .border_1()
-                    .border_color(line())
-                    .text_color(txt2())
-                    .text_size(fs(12.0))
-                    .cursor_pointer()
-                    .aria_label(label.clone())
-                    .hover(|s| s.border_color(cream(0.4)).text_color(cream(1.0)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.touch(cx);
-                        let v = l2.clone();
-                        this.reason.update(cx, |s, cx| {
-                            s.set_value(v, window, cx);
-                            s.focus(window, cx);
-                        });
-                        cx.notify();
-                    }))
-            }));
-            let input = div()
-                .relative()
-                .flex()
-                .items_center()
-                .h(rem(2.125))
-                .pl(rem(0.625))
-                .pr(rem(3.25))
-                .rounded(rem(0.375))
-                .bg(black().opacity(0.45))
-                .border_1()
-                .border_color(line())
-                .text_color(cream(1.0))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.reason)))
-                .child(div().absolute().right(rem(0.5)).text_color(txt3()).font_family(orbiterm_ui::mono()).text_size(fs(11.0)).child(format!("{}/{REASON_MAX}", reason.chars().count())));
-            let hint = div().text_size(fs(12.0)).text_color(if ok { txt3() } else { amber() }).child(tp(if ok { "admin.reason.hint" } else { "admin.reason.need" }, &[("name", &name)]));
-            fields = fields.child(
-                div()
-                    .flex()
-                    .map(|d| if tiny { d.flex_col().gap(rem(0.25)) } else { d.items_start().gap(rem(0.75)) })
-                    .child(div().flex_none().w(rem(6.75)).pt(rem(0.2)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(text("admin.reason")))
-                    .child(div().flex().flex_col().gap(rem(0.375)).flex_1().min_w_0().child(chip_row).child(input).child(hint)),
-            );
-        }
-
-        // What the person will read, and the buttons.
-        let preview = div()
-            .child(div().mb(rem(0.375)).text_color(txt2()).font_weight(FontWeight::SEMIBOLD).child(tp("admin.preview", &[("name", &name)])))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .gap(rem(0.625))
-                    .px(rem(0.625))
-                    .py(rem(0.625))
-                    .rounded(rem(0.5))
-                    .bg(cream(0.05))
-                    .border_1()
-                    .border_color(hair())
-                    .child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(f.act.lit(0.75)))
-                    .child(div().flex().flex_none().items_center().justify_center().size(rem(1.75)).rounded_full().bg(orange().opacity(0.14)).child(icon(BELL, 1.0, orange())))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                            .child(div().mt(px(1.0)).text_color(txt2()).text_size(fs(12.0)).child(StyledText::new(body_text).with_highlights(marks))),
-                    ),
-            );
-
-        let cancel = small_button("form-cancel", text("admin.cancel"), false).on_click(cx.listener(|this, _, window, cx| {
-            if let Some(f) = this.form.take() {
-                this.back(f.act, window, cx);
-            }
-            cx.notify();
-        }));
-        let asking = ok && hv && f.kb;
-        let go_base = || div().relative().flex().flex_none().items_center().justify_center().h(rem(2.25)).px(rem(1.125)).overflow_hidden().rounded_full().font_weight(FontWeight::BOLD).text_size(fs(13.0)).whitespace_nowrap().cursor_pointer();
-        let go: AnyElement = if !ok {
-            let text_ = if hv { hold_label.clone() } else { label.clone() };
-            go_base()
-                .id("go")
-                .when(hv, |d| d.min_w(rem(17.0)))
-                .bg(cream(0.05))
-                .border_1()
-                .border_color(line())
-                .text_color(txt3())
-                .cursor_not_allowed()
-                .aria_label(text_.clone())
-                .child(text_)
-                .on_click(cx.listener(|this, _, window, cx| this.reason.update(cx, |s, cx| s.focus(window, cx))))
-                .into_any_element()
-        } else if hv {
-            if f.kb {
-                let yes = go_base()
-                    .id("kb-yes")
-                    .bg(redc(0.16))
-                    .border_1()
-                    .border_color(redc(0.7))
-                    .text_color(rgb(0xffd0d0))
-                    .hover(|s| s.bg(redc(0.26)).text_color(white()))
-                    .aria_label(text("admin.sure.yes"))
-                    .child(text("admin.sure.yes"))
-                    .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)));
-                let no = small_button("kb-no", text("admin.cancel"), false).track_focus(&self.kb_no).on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(f) = this.form.as_mut() {
-                        f.kb = false;
-                    }
-                    // The question is gone: the keys go to the button it was about.
-                    window.focus(&this.go, cx);
-                    cx.notify();
-                }));
-                div()
-                    .id("sure")
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_end()
-                    .gap(rem(0.5))
-                    .role(Role::Group)
-                    .aria_label(text("admin.sure.aria"))
-                    .child(div().w_full().text_right().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(text("admin.sure")))
-                    .child(no)
-                    .child(yes)
-                    .into_any_element()
-            } else {
-                let p = self.progress;
-                go_base()
-                    .id("hold")
-                    .track_focus(&self.go)
-                    .min_w(rem(17.0))
-                    .bg(redc(0.16))
-                    .border_1()
-                    .border_color(redc(0.7))
-                    .text_color(if p > 0.0 { white() } else { rgb(0xffd0d0).into() })
-                    .hover(|s| s.bg(redc(0.26)))
-                    .aria_label(hold_label.clone())
-                    .child(div().absolute().left_0().top_0().bottom_0().w(relative(p)).bg(rgb(0xc8322d)))
-                    .child(div().relative().child(hold_label.clone()))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.hold_start(window, cx)))
-                    .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.hold_end(cx)))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.hold_end(cx)))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        // Sliding off the button lets go too.
-                        if !*hovered {
-                            this.hold_end(cx);
-                        }
-                    }))
-                    .on_click(cx.listener(|this, ev: &ClickEvent, window, cx| {
-                        // Pressed without a pointer (the keyboard, VoiceOver): ask once. A mouse click never gives.
-                        if ev.is_keyboard() {
-                            if let Some(f) = this.form.as_mut() {
-                                f.kb = true;
-                            }
-                            window.focus(&this.kb_no, cx);
-                            cx.notify();
-                        } else if !this.just_held {
-                            layer::toast(text("admin.hold.short"), cx);
-                        }
-                    }))
-                    .into_any_element()
-            }
-        } else {
-            let ok_look = f.act == Kind::Shield;
-            go_base()
-                .id("go")
-                .track_focus(&self.go)
-                .map(|d| if ok_look { d.bg(orange()).text_color(ink()).hover(|s| s.bg(rgb(0xffad4d))) } else { d.bg(redc(0.16)).border_1().border_color(redc(0.7)).text_color(rgb(0xffd0d0)).hover(|s| s.bg(redc(0.26)).text_color(white())) })
-                .aria_label(label.clone())
-                .child(label.clone())
-                .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
-                .into_any_element()
-        };
-        let hint = (ok && hv && !asking).then(|| div().w_full().text_right().text_color(txt3()).text_size(fs(12.0)).child(text("admin.hold.hint")));
-        let end = div().flex().flex_wrap().items_center().justify_end().gap(rem(0.5)).mt_auto().when_some(hint, |d, h| d.child(h)).when(!asking, |d| d.child(cancel)).child(go);
-        let side = div().flex().flex_col().gap(rem(0.75)).min_w_0().child(preview).child(end);
-
-        div()
-            .id("form")
-            .mt(rem(0.75))
-            .flex()
-            .gap(rem(1.5))
-            .when(narrow, |d| d.flex_col())
-            .px(rem(1.0))
-            .pt(rem(0.875))
-            .pb(rem(1.0))
-            .rounded(rem(0.625))
-            .bg(black().opacity(0.36))
-            .border_1()
-            .border_color(f.act.lit(0.38))
-            .role(Role::Form)
-            .aria_label(kind_text.clone())
-            .flex_wrap()
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_baseline()
-                    .gap(rem(0.5))
-                    .text_color(txt2())
-                    .child(div().flex_none().text_color(cream(1.0)).font_weight(FontWeight::SEMIBOLD).child(kind_text))
-                    .child(format!("{}{}", tp(&format!("admin.what.{}", f.act.id()), &[("name", &name)]), if running { format!(" {}", text("admin.replaces")) } else { String::new() })),
-            )
-            .child(div().flex_1().min_w(rem(18.0)).child(fields))
-            .child(div().flex_1().min_w(rem(18.0)).child(side))
-            .into_any_element()
-    }
-}
-
-fn kind_box(k: Kind) -> Div {
-    div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375)).bg(k.tint(0.14)).border_1().border_color(k.tint(0.32)).child(icon(k.icon(), 1.28, k.lit(1.0)))
 }

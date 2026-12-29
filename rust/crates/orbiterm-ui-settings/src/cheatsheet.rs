@@ -4,6 +4,7 @@ use crate::kit::{self, sans, u};
 use crate::{find, icons as mine};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::backdrop::BackdropExt;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
@@ -162,7 +163,7 @@ fn row(l: Line) -> Div {
 }
 
 impl Render for Cheatsheet {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let words = find::words(&self.query);
         let mut groups: Vec<(String, Vec<Line>)> = Vec::new();
         for (g, rows) in lines() {
@@ -254,10 +255,11 @@ impl Render for Cheatsheet {
             kit::sheet(u(1060.0))
                 .aria_label(t("cheatsheet.title"))
                 .max_h(px((f32::from(window.viewport_size().height) * 0.9).min(f32::from(u(780.0).to_pixels(window.rem_size())))))
-                .child(kit::sheet_title(t("cheatsheet.title")))
+                .child(kit::sheet_title(t("cheatsheet.title"), true, cx))
                 .child(div().flex_none().px(u(20.0)).pt(u(14.0)).pb(u(6.0)).child(filter))
                 .child(body)
                 .child(kit::sheet_foot(t("cheatsheet.foot.esc")).child(change)),
         )
+        .backdrop(6.0, 1.0, px(0.0))
     }
 }

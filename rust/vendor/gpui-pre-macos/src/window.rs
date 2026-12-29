@@ -1332,7 +1332,9 @@ impl MacWindow {
                     if kind == WindowKind::Floating {
                         // Let the window float keep above normal windows.
                         let _: () = msg_send![native_window, setLevel: NSFloatingWindowLevel];
-                        let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::YES];
+                        // ORBITERM: hover as in a normal window, without the keys too.
+                        let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::NO];
+                        add_mouse_tracking_area(tracking_view);
                     } else {
                         let _: () = msg_send![native_window, setLevel: NSNormalWindowLevel];
                         let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::NO];
@@ -1437,7 +1439,7 @@ impl MacWindow {
                 return None;
             }
 
-            if msg_send![main_window, isKindOfClass: WINDOW_CLASS] {
+            if is_app_window(main_window) {
                 let handle = get_window_state(&*main_window).lock().handle;
                 Some(handle)
             } else {
@@ -1455,7 +1457,7 @@ impl MacWindow {
             let mut window_handles = Vec::new();
             for i in 0..count {
                 let window: *mut AnyObject = msg_send![windows, objectAtIndex:i];
-                if msg_send![window, isKindOfClass: WINDOW_CLASS] {
+                if is_app_window(window) {
                     let handle = get_window_state(&*window).lock().handle;
                     window_handles.push(handle);
                 }
@@ -2731,6 +2733,17 @@ fn current_capslock() -> Capslock {
         Capslock {
             on: modifiers.contains(NSEventModifierFlags::CapsLock),
         }
+    }
+}
+
+/// ORBITERM: a window of the app's own: a normal one, or a floating panel (it has a close button, a pop-up has none).
+unsafe fn is_app_window(window: *mut AnyObject) -> bool {
+    unsafe {
+        if msg_send![window, isKindOfClass: WINDOW_CLASS] {
+            return true;
+        }
+        let panel: bool = msg_send![window, isKindOfClass: PANEL_CLASS];
+        panel && (&*window.cast::<NSWindow>()).styleMask().contains(NSWindowStyleMask::Closable)
     }
 }
 

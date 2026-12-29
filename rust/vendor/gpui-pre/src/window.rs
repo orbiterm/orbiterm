@@ -1097,6 +1097,8 @@ pub(crate) struct PaintIndex {
     mouse_observers_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
+    // ORBITERM: a cached view keeps its window control areas.
+    window_controls_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
@@ -1658,6 +1660,15 @@ fn default_bounds(
     window_bounds_ctor(Bounds::new(final_origin, base_size))
 }
 
+/// ORBITERM: a corner of a shadow that is this much larger than its box, as css rounds it: a sharp one stays sharp.
+fn spread_corner(radius: Pixels, spread: Pixels) -> Pixels {
+    if radius >= spread {
+        (radius + spread).max(Pixels::ZERO)
+    } else {
+        radius + spread * (1. + (radius / spread - 1.).powi(3))
+    }
+}
+
 impl Window {
     pub(crate) fn new(
         handle: AnyWindowHandle,
@@ -1993,8 +2004,12 @@ impl Window {
                     || request_frame_options.require_presentation
                     || needs_present.get()
                     || high_rate_input;
-                let has_frame_demand =
-                    has_demand_besides_animation || scene_animation_interval.get().is_some();
+                // ORBITERM: what moves by itself stands still while nothing of the window can be seen.
+                let scene_animates = scene_animation_interval.get().is_some()
+                    && !handle
+                        .update(&mut cx, |_, window, _| window.is_covered())
+                        .unwrap_or(true);
+                let has_frame_demand = has_demand_besides_animation || scene_animates;
 
                 let should_throttle = !request_frame_options.require_presentation;
                 let inactive_without_high_rate_input =
@@ -2079,7 +2094,7 @@ impl Window {
                 let should_draw = invalidator.is_dirty() || force_render;
                 let needs_present = request_frame_options.require_presentation
                     || needs_present.get()
-                    || scene_animation_interval.get().is_some()
+                    || scene_animates
                     || high_rate_input;
                 if should_draw {
                     measure("frame duration", || {
@@ -3433,6 +3448,12 @@ impl Window {
         self.active.get()
     }
 
+    /// ORBITERM: whether nothing of the window can be seen, under another one or on another virtual desktop. Windows only
+    /// (asked at most once a second) and nothing tells when it ends; the Mac stops the window's frames by itself.
+    pub fn is_covered(&self) -> bool {
+        self.platform_window.is_covered()
+    }
+
     /// Returns whether this window is considered to be the window
     /// that currently owns the mouse cursor.
     /// On mac, this is equivalent to `is_window_active`.
@@ -4618,6 +4639,7 @@ impl Window {
             mouse_observers_index: self.next_frame.mouse_observers.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
+            window_controls_index: self.next_frame.window_control_hitboxes.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
@@ -4636,6 +4658,12 @@ impl Window {
         self.next_frame.cursor_styles.extend(
             self.rendered_frame.cursor_styles
                 [range.start.cursor_styles_index..range.end.cursor_styles_index]
+                .iter()
+                .cloned(),
+        );
+        self.next_frame.window_control_hitboxes.extend(
+            self.rendered_frame.window_control_hitboxes
+                [range.start.window_controls_index..range.end.window_controls_index]
                 .iter()
                 .cloned(),
         );
@@ -5137,8 +5165,30 @@ impl Window {
     /// after the element's background so they layer on top of the fill.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
+    // ORBITERM: these are filled, a soft light. A box's own shadows come from `paint_box_shadows`.
     pub fn paint_drop_shadows(
         &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+    ) {
+        self.paint_shadows_around(Bounds::default(), bounds, corner_radii, shadows);
+    }
+
+    /// ORBITERM: the drop shadows of a box, left out where the box itself is, as in css: one that lets something through
+    /// doesn't show its own shadow.
+    pub fn paint_box_shadows(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        shadows: &[BoxShadow],
+    ) {
+        self.paint_shadows_around(self.snap_bounds(bounds), bounds, corner_radii, shadows);
+    }
+
+    fn paint_shadows_around(
+        &mut self,
+        element_bounds: Bounds<ScaledPixels>,
         bounds: Bounds<Pixels>,
         corner_radii: Corners<Pixels>,
         shadows: &[BoxShadow],
@@ -5157,17 +5207,21 @@ impl Window {
             if shape_bounds.is_empty() {
                 continue;
             }
-            let blur_radius = shadow.blur_radius.scale(scale_factor);
+            // ORBITERM: css's blur radius, twice the deviation.
+            let blur_radius = shadow.blur_radius.scale(scale_factor) * 0.5;
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
                 blur_radius,
                 // Leave room for the tail of the blur.
                 bounds: shape_bounds.dilate(blur_radius * 3.),
                 content_mask,
-                corner_radii: Corners::default(),
+                corner_radii: corner_radii.scale(scale_factor),
                 color: shadow.color.opacity(opacity),
                 shape_bounds,
-                shape_corner_radii: corner_radii.scale(scale_factor),
+                shape_corner_radii: corner_radii
+                    .map(|radius| spread_corner(*radius, shadow.spread_radius))
+                    .scale(scale_factor),
+                element_bounds,
                 inset: false.into(),
                 pad: 0,
             });
@@ -5206,13 +5260,14 @@ impl Window {
             };
             self.next_frame.scene.insert_primitive(Shadow {
                 order: 0,
-                blur_radius: shadow.blur_radius.scale(scale_factor),
+                blur_radius: shadow.blur_radius.scale(scale_factor) * 0.5, // ORBITERM: as above
                 bounds: element_bounds,
                 content_mask,
                 corner_radii: element_corner_radii,
                 color: shadow.color.opacity(opacity),
                 shape_bounds: self.cover_bounds(hole),
                 shape_corner_radii: hole_corner_radii.scale(scale_factor),
+                element_bounds,
                 inset: true.into(),
                 pad: 0,
             });
@@ -5877,6 +5932,100 @@ impl Window {
             bounds,
             content_mask,
             image_buffer,
+        });
+    }
+
+    /// ORBITERM: blur and saturate what was painted before inside `bounds`, then draw it back through the rounded
+    /// corners (css `backdrop-filter: blur(blur) saturate(saturation)`). `blur` is the standard deviation, as in css.
+    /// What is painted later lies on top. Where the renderer cannot do it, nothing is drawn.
+    pub fn paint_backdrop(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur: Pixels,
+        saturation: f32,
+    ) {
+        use crate::PaintBackdrop;
+
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = self.snap_bounds(bounds);
+        let opacity = self.element_opacity();
+        if bounds.is_empty() || opacity <= 0.0 || (blur.0 <= 0.0 && saturation == 1.0) {
+            return;
+        }
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintBackdrop {
+            order: 0,
+            bounds,
+            content_mask,
+            corner_radii: corner_radii.scale(scale_factor),
+            blur: blur.0.max(0.0) * scale_factor,
+            saturation,
+            opacity,
+        });
+    }
+
+    /// ORBITERM: an edge of `width` painted with a conic gradient through `colors` (two to four, evenly spread over
+    /// one turn, clockwise from the top turned by `turn`, 0 to 1), inside `bounds` with the corner `radius`. With
+    /// `seconds` above 0 it turns once in that time, all rings in step, and the window presents it again without
+    /// being drawn again, at most `max_fps` times a second.
+    pub fn paint_ring(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radius: Pixels,
+        width: Pixels,
+        colors: &[Hsla],
+        turn: f32,
+        seconds: f32,
+        max_fps: f32,
+    ) {
+        use crate::PaintRing;
+
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let bounds = self.snap_bounds(bounds);
+        if bounds.is_empty() || colors.len() < 2 {
+            return;
+        }
+        let opacity = self.element_opacity();
+        let mut premultiplied = [[0.0f32; 4]; 4];
+        for (slot, color) in premultiplied.iter_mut().zip(colors.iter().cycle()).take(4) {
+            let rgba = crate::Rgba::from(color.opacity(opacity));
+            *slot = [rgba.r * rgba.a, rgba.g * rgba.a, rgba.b * rgba.a, rgba.a];
+        }
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintRing {
+            order: 0,
+            bounds,
+            content_mask,
+            radius: radius.0 * scale_factor,
+            width: width.0 * scale_factor,
+            colors: premultiplied,
+            stops: colors.len().min(4) as u32,
+            turn: turn.rem_euclid(1.0),
+            period: seconds.max(0.0),
+            min_frame_interval: (max_fps.is_finite() && max_fps > 0.0)
+                .then(|| std::time::Duration::from_secs_f64(1.0 / max_fps as f64)),
+        });
+    }
+
+    /// ORBITERM: paint a texture shared by NT handle (Windows), drawn like a see-through picture.
+    #[cfg(target_os = "windows")]
+    pub fn paint_shared_surface(&mut self, bounds: Bounds<Pixels>, shared: crate::SharedSurface) {
+        use crate::PaintSurface;
+
+        self.invalidator.debug_assert_paint();
+
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            shared,
         });
     }
 

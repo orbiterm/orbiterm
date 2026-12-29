@@ -9,6 +9,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_notes::ai::{self, Mode, TOOLS};
+use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::{ask, icons, shape};
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -476,6 +477,7 @@ impl Render for AiCard {
             .when(last.is_some() || privacy.is_some(), |d| {
                 d.child(div().flex().items_center().gap(pt(12.0)).mt(pt(12.0)).pt(pt(10.0)).border_t_1().border_color(crate::hair()).text_size(pt(12.0)).children(last).children(privacy))
             })
+            .backdrop(16.0, 1.4, pt(10.0))
     }
 }
 

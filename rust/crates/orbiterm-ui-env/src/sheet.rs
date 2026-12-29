@@ -143,7 +143,7 @@ impl Sheet {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(one_line(t(if sharing { "env.share.sheet.sharing" } else { "env.share.sheet.title" })).text_size(r(1.375)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).text_color(c("hi")))
+                    .child(crate::track::tight(t(if sharing { "env.share.sheet.sharing" } else { "env.share.sheet.title" }), -0.02).text_size(r(1.375)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).text_color(c("hi")))
                     .child(
                         div()
                             .flex()
@@ -472,7 +472,7 @@ impl Sheet {
             .pt(r(1.5))
             .pb(r(1.5))
             .child(Orbit { letter: &ek::tile_letter(&st.title), seats: &seats, width: 19.0, lit: true, stamp: true, ember: true, ..Default::default() }.draw(cx).mb(r(0.75)))
-            .child(div().text_size(r(1.875)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")).child(t("env.share.sheet.shared")))
+            .child(div().flex().justify_center().text_size(r(1.875)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")).child(crate::track::tight(t("env.share.sheet.shared"), -0.025)))
             .child(div().max_w(r(30.0)).pt(r(0.625)).text_center().text_size(r(0.875)).line_height(relative(1.5)).text_color(c("txt2")).child(text))
             .child(
                 div()

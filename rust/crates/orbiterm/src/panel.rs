@@ -2,6 +2,7 @@
 //! where they stand, that they don't take the keyboard, and whether clicks pass through is told to the system here.
 
 use crate::ui::{self, c, em, mono};
+use crate::ui::scope::cpx;
 use crate::look;
 use gpui::prelude::*;
 use gpui::*;
@@ -24,7 +25,7 @@ const MARGIN: f64 = 12.0;
 /// A window for `place`: nothing around it, see-through, not shown yet.
 pub fn options(size: Size<Pixels>) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size))),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(cpx(0.0), cpx(0.0)), size))),
         titlebar: None,
         focus: false,
         show: false,
@@ -69,7 +70,7 @@ pub fn open(spot: Spot, size: (f32, f32), through: bool, cx: &mut App, make: imp
     }
 }
 
-/// Puts such a window in its place again, on the screen the main window is on.
+/// Puts such a window in its place again.
 pub fn stand(handle: AnyWindowHandle, spot: Spot, size: (f32, f32), through: bool, cx: &mut App) {
     let Some(native) = handle.update(cx, |_, window, _| Native::of(window)).ok().flatten() else { return };
     let main = beside(cx);
@@ -81,7 +82,7 @@ pub fn stand(handle: AnyWindowHandle, spot: Spot, size: (f32, f32), through: boo
 }
 
 fn points(size: (f32, f32)) -> Size<Pixels> {
-    let of = |v: f32| (rem() * v).ceil().max(px(1.0));
+    let of = |v: f32| (rem() * v).ceil().max(cpx(1.0));
     gpui::size(of(size.0), of(size.1))
 }
 
@@ -150,11 +151,12 @@ mod system {
             }
         }
 
-        /// Puts the window there and shows it, the keyboard staying where it is. `beside`: the main window, whose screen it is.
+        /// Puts the window there and shows it, the keyboard staying where it is: on the screen being worked on, but the feed (top
+        /// left) on that of `beside`, the main window, while it can be seen.
         pub fn place(&self, spot: Spot, size: Size<Pixels>, beside: Option<&Native>) {
             unsafe {
                 let mut screen: *mut AnyObject = std::ptr::null_mut();
-                if let Some(main) = beside {
+                if let Some(main) = beside.filter(|_| spot == Spot::TopLeft) {
                     let seen: bool = msg_send![&*main.0, isVisible];
                     if seen {
                         screen = msg_send![&*main.0, screen];
@@ -215,6 +217,7 @@ mod system {
             Some(Native(h.hwnd.get() as HWND))
         }
 
+        /// The same, on the monitor of `beside` for all of them; without it, on that of the window in front.
         pub fn place(&self, spot: Spot, size: Size<Pixels>, beside: Option<&Native>) {
             unsafe {
                 let near = beside.map(|m| m.0).filter(|h| IsWindowVisible(*h) != 0).unwrap_or_else(|| GetForegroundWindow());

@@ -94,7 +94,10 @@ impl Render for RequestBanner {
             .border(px(1.5))
             .border_color(c("accent"))
             .bg(linear_gradient(170.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("surface"), 0.55)))
-            .shadow(vec![BoxShadow { color: ca("accent", 0.4), offset: point(px(0.0), px(0.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }])
+            .shadow(vec![
+                BoxShadow { color: black().opacity(0.5), offset: point(px(0.0), px(18.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
+                BoxShadow { color: ca("accent", 0.4), offset: point(px(0.0), px(0.0)), blur_radius: px(34.0), spread_radius: px(0.0), inset: false },
+            ])
             .font_family(sans())
             .aria_label(t("cloud.friends.requestsTitle"))
             .child(portrait(p.avatar.as_deref(), &p.name, p.level, 44.0, Ring::Off, cx))

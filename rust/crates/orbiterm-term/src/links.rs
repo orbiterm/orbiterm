@@ -89,6 +89,10 @@ pub fn resolve(link: &str, cwd: Option<&Path>) -> Option<Target> {
         return None;
     }
     let full = expand_file(link, cwd)?;
+    // `~/\\host\share`, joined, is `\\host\share` alone.
+    if elsewhere(&full.to_string_lossy()) && !cwd.is_some_and(|c| full.starts_with(c)) && !full.starts_with(orbiterm_base::paths::home()) {
+        return None;
+    }
     // Windows ignores a trailing period when checking whether a path exists.
     if !(cfg!(windows) && full.extension().is_some_and(|ext| ext.is_empty())) && full.exists() {
         return Some(Target::File(full));

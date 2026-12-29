@@ -1,11 +1,11 @@
-//! The flames along the screen's edges: the pages' fire shader (fire.js), worked out on another thread for only the strips that
+//! The flames along the screen's edges: the pages' fire shader (fire.js, `orbiterm_flame::maths`), worked out on another thread for only the strips that
 //! can burn, at half the screen's points and 30 times a second while they do.
 
 use crate::levelup::Flames;
 use crate::model::FIRE_MS;
 use gpui::*;
 use smallvec::SmallVec;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 /// How long they take to catch, and to die down at the end.
 const CATCH_MS: f32 = 600.0;
@@ -15,54 +15,6 @@ const SCALE: f32 = 34.0;
 /// Points of the screen for one worked out, more on a very large screen.
 const COARSE: f32 = 2.0;
 const MOST: f32 = 110_000.0;
-
-type Rgb = [f32; 3];
-
-/// The back tongues' edge and inside, the front ones', the hot line, the embers; how much taller; the share of embers.
-struct Look {
-    pal: [Rgb; 6],
-    tall: f32,
-    embers: f32,
-}
-
-const ORANGE: Look = Look { pal: [[0.92, 0.14, 0.0], [1.0, 0.47, 0.02], [1.0, 0.64, 0.06], [1.0, 0.96, 0.74], [1.0, 0.82, 0.4], [1.0, 0.85, 0.45]], tall: 1.0, embers: 0.12 };
-const BLUE: Look = Look { pal: [[0.16, 0.48, 1.0], [0.42, 0.72, 1.0], [0.66, 0.86, 1.0], [0.95, 0.98, 1.0], [0.78, 0.9, 1.0], [0.82, 0.93, 1.0]], tall: 1.45, embers: 0.22 };
-
-/// The noise's random values, by the lowest eight bits of a place.
-static LATTICE: LazyLock<Vec<f32>> = LazyLock::new(|| (0..65536u64).map(|i| crate::screen::rnd(7, i, 3)).collect());
-
-fn at(x: i32, y: i32) -> f32 {
-    LATTICE[((y & 255) << 8 | (x & 255)) as usize]
-}
-
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
-    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
-fn mix(a: Rgb, b: Rgb, k: f32) -> Rgb {
-    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * k)
-}
-
-fn fbm(mut x: f32, mut y: f32) -> f32 {
-    let (mut v, mut a) = (0.0, 0.5);
-    for _ in 0..3 {
-        let (fx, fy) = (x.floor(), y.floor());
-        let (i, j) = (fx as i32, fy as i32);
-        let (u, w) = (x - fx, y - fy);
-        let (u, w) = (u * u * (3.0 - 2.0 * u), w * w * (3.0 - 2.0 * w));
-        let (low, high) = (at(i, j) + (at(i + 1, j) - at(i, j)) * u, at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * u);
-        v += a * (low + (high - low) * w);
-        (x, y, a) = (x * 2.1 + 13.1, y * 2.1 + 13.1, a * 0.5);
-    }
-    v
-}
-
-fn tongues(x: f32, y: f32, d: f32, speed: f32, t: f32) -> f32 {
-    let (px, py) = (x + (y * 0.8 - t * 6.0).sin() * 0.1, y * 0.42 - t * speed);
-    let bend = fbm(px * 0.7 + t * 0.5, py * 0.7 + t * 0.5) * 0.9;
-    fbm(px + bend, py) * 1.5 - d - 0.05
-}
 
 /// One strip: where it goes on the screen, and its picture with the edge that isn't shown.
 #[derive(Clone)]
@@ -80,7 +32,7 @@ impl Strip {
 
 /// The flames `ms` in, on a screen this large. `t`: the noise's own clock, in seconds.
 pub fn draw(hot: bool, screen: (f32, f32), ms: f32, t: f32) -> Vec<Strip> {
-    let look = if hot { &BLUE } else { &ORANGE };
+    let look = orbiterm_flame::look(hot);
     let (w, h) = screen;
     let k = (ms / CATCH_MS).min(1.0) * ((FIRE_MS as f32 - ms) / DIE_MS).clamp(0.0, 1.0);
     if k <= 0.0 {
@@ -119,31 +71,13 @@ pub fn draw(hot: bool, screen: (f32, f32), ms: f32, t: f32) -> Vec<Strip> {
 }
 
 /// One pixel, blue first.
-fn burn(look: &Look, x: f32, y: f32, d: f32, k: f32, t: f32, out: &mut [u8]) {
-    let pal = &look.pal;
-    let (qx, qy, fade) = (x / SCALE, y / SCALE, (1.0 - k) * 0.9);
-    let back = tongues(qx, qy, d, 2.7, t) - fade;
-    let front = tongues(qx * 1.3 + 7.3, qy * 1.3 + 7.3, d * 1.5, 3.5, t) - fade;
-    let (behind, before) = (smooth(0.0, 0.06, back), smooth(0.0, 0.06, front));
-    let mut color = mix(pal[0], pal[1], smooth(0.0, 0.45, back));
-    color = mix(color, mix(pal[2], pal[3], smooth(0.05, 0.5, front)), before);
-    let mut a = (behind * 0.9).max(before);
-    // The hot line along the burning edge.
-    let base = (1.0 - smooth(0.0, 0.22, d)) * k;
-    color = mix(color, pal[4], base * (1.0 - before) * 0.6);
-    a = a.max(base * 0.75);
-    // An ember in some of the cells that rise past the flames.
-    let (cx, cy) = (x / (SCALE * 0.85), (y - t * SCALE * 2.4) / (SCALE * 0.85));
-    let (i, j) = (cx.floor() as i32, cy.floor() as i32);
-    if at(i, j) >= 1.0 - look.embers {
-        let (ox, oy) = (at(i + 31, j + 57) - 0.5, at(i + 77, j + 13) - 0.5);
-        let far = (cx - cx.floor() - 0.5 + ox * 0.6).hypot(cy - cy.floor() - 0.5 + oy * 0.6);
-        let ember = (1.0 - smooth(0.0, 0.13, far)) * (1.5 - d).clamp(0.0, 1.0) * k;
-        color = mix(color, pal[5], ember);
-        a = a.max(ember);
+fn burn(look: &orbiterm_flame::Look, x: f32, y: f32, d: f32, k: f32, t: f32, out: &mut [u8]) {
+    let [r, g, b, a] = orbiterm_flame::maths::pixel(look, x, y, d, k, t, SCALE);
+    if a <= 0.0 {
+        return;
     }
-    for (o, v) in out.iter_mut().zip([color[2], color[1], color[0], a * k]) {
-        *o = (v * 255.0) as u8;
+    for (o, v) in out.iter_mut().zip([b / a, g / a, r / a, a]) {
+        *o = (v.clamp(0.0, 1.0) * 255.0) as u8;
     }
 }
 

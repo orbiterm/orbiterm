@@ -372,6 +372,7 @@ impl NoticeStack {
             }
         });
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
@@ -380,7 +381,17 @@ impl NoticeStack {
             .pr(u(6.0))
             .rounded_t(u(8.5))
             .when(!close, |d| d.rounded_b(u(8.5)))
-            .bg(linear_gradient(180.0, linear_color_stop(ca(color, 0.18), 0.0), linear_color_stop(ca(color, 0.02), 1.0)))
+            .bg(linear_gradient(180.0, linear_color_stop(ca(color, 0.16), 0.0), linear_color_stop(ca(color, 0.0), 1.0)))
+            .child(div().absolute().inset_0().child(canvas(|_, _, _| {}, move |b, _, window, cx| {
+                // `repeating-linear-gradient(90deg, rgba(glow, .07) 0 1px, transparent 1px 18px)`
+                let step = f32::from(u(18.0).to_pixels(window.rem_size()));
+                let mut x = 0.0;
+                while x < f32::from(b.size.width) {
+                    window.paint_quad(fill(Bounds { origin: b.origin + point(px(x), px(0.0)), size: size(px(1.0), b.size.height) }, ca(color, 0.07)));
+                    x += step;
+                }
+                let _ = cx;
+            }).size_full()))
             .child(
                 div()
                     .relative()
@@ -397,7 +408,7 @@ impl NoticeStack {
                     .child(div().relative().child(tag)),
             )
             .child(div().min_w_0().overflow_hidden().child(who))
-            .child(div().ml_auto().flex_none().text_size(u(11.0)).text_color(c("dim")).children(at.map(data::clock)))
+            .child(div().ml_auto().flex_none().text_size(u(11.0)).text_color(c("dim")).children(at.map(stamp)))
             .when(expand, |d| d.child(x("expand", icons::EXPAND, 0.9, "messages.openChat").on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))))
             .when(close, |d| {
                 d.child(x("close", icons::CLOSE, 0.7, "messages.close").on_click(cx.listener(|this, _, window, cx| {
@@ -546,9 +557,13 @@ impl Render for NoticeStack {
             .map(|d| if strip { d.max_w(u(372.0)) } else { d.w(u(372.0)) })
             .rounded(u(10.0))
             .overflow_hidden()
-            .border(px(1.5))
-            .border_color(c(color))
-            .bg(linear_gradient(170.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("surface"), 0.6)))
+            // messages.css `.mb`: a sheen from the corner over the glass (`--glass-a` .8), the glow `0 0 26px` and the light top edge;
+            // the turning edge goes over it all.
+            .bg(linear_gradient(170.0, linear_color_stop(ca("glass-top", 0.8), 0.0), linear_color_stop(ca("surface", 0.8), 0.45)))
+            .shadow(vec![
+                BoxShadow { color: ca(color, 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(26.0), spread_radius: px(0.0), inset: false },
+                BoxShadow { color: gpui::white().opacity(0.14), offset: point(px(0.0), px(1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true },
+            ])
             .font_family(mono())
             .text_size(u(12.0))
             .line_height(relative(1.4))
@@ -560,6 +575,13 @@ impl Render for NoticeStack {
                 this.close(window, cx);
             }))
             .child(body)
+            .child(ui::edge::turning(6.0, 10.0, 1.5))
             .into_any_element()
     }
+}
+
+/// messages.js `time`: the hour with two digits ("09:21 PM").
+fn stamp(at: i64) -> String {
+    let s = data::clock(at);
+    if s.chars().nth(1) == Some(':') { format!("0{s}") } else { s }
 }

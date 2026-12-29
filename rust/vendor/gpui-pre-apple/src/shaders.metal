@@ -583,6 +583,13 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
                                 [[buffer(ShadowInputIndex_Shadows)]]) {
   Shadow shadow = shadows[input.shadow_id];
 
+  // ORBITERM: how much of the pixel is the box the shadow belongs to.
+  // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
+  float element = saturate(0.5 - quad_sdf(input.position.xy, shadow.element_bounds, shadow.corner_radii));
+  if (shadow.inset == 0u && element == 1.) {
+    return float4(0.);
+  }
+
   float alpha;
   if (shadow.blur_radius == 0.) {
     float distance = quad_sdf(input.position.xy, shadow.shape_bounds,
@@ -597,14 +604,8 @@ fragment float4 shadow_fragment(ShadowFragmentInput input [[stage_in]],
     alpha = blurred_rounded_rect(input.position.xy - center, blur);
   }
 
-  if (shadow.inset != 0u) {
-    // The inset shadow is the complement of the (blurred) hole rect, clipped to the element.
-    // `saturate(0.5 - d)` gives a 1-pixel antialiased edge: d <= -0.5 -> 1, d >= 0.5 -> 0.
-    alpha = 1. - alpha;
-    float element_distance =
-        quad_sdf(input.position.xy, shadow.bounds, shadow.corner_radii);
-    alpha *= saturate(0.5 - element_distance);
-  }
+  // The inset shadow is the complement of the (blurred) hole rect, clipped to the element; the other one is cut out of it.
+  alpha = shadow.inset != 0u ? (1. - alpha) * element : alpha * (1. - element);
 
   return input.color * float4(1., 1., 1., alpha);
 }
@@ -966,6 +967,14 @@ fragment float4 surface_fragment(SurfaceFragmentInput input [[stage_in]],
       cb_cr_texture.sample(texture_sampler, input.texture_position).rg, 1.0);
 
   return ycbcrToRGBTransform * ycbcr;
+}
+
+// ORBITERM: a BGRA premultiplied picture (orbiterm-gpu); the pipeline blends with source factor One.
+fragment float4 surface_bgra_fragment(SurfaceFragmentInput input [[stage_in]],
+                                      texture2d<float> picture
+                                      [[texture(SurfaceInputIndex_YTexture)]]) {
+  constexpr sampler texture_sampler(mag_filter::linear, min_filter::linear);
+  return picture.sample(texture_sampler, input.texture_position);
 }
 
 struct NativeViewVertexOutput {
@@ -1351,4 +1360,211 @@ bool has_border(Edges_ScaledPixels border_widths) {
 
 bool is_shaped(Quad quad) {
   return has_rounded_corners(quad.corner_radii) || has_border(quad.border_widths);
+}
+
+// ORBITERM: backdrop blur (css backdrop-filter: blur() saturate()).
+// The scene is drawn in paint order into a texture of its own; each backdrop copies its region, halves it while
+// the blur is wide, blurs it along both axes (edges mirrored) and draws it back through the rounded corners.
+
+vertex QuadFragmentInput quad_vertex_ordered(
+    uint vertex_id [[vertex_id]], uint quad_id [[instance_id]],
+    constant Quad *quads [[buffer(QuadInputIndex_Quads)]],
+    constant Size_DevicePixels *viewport_size
+    [[buffer(GlobalInputIndex_ViewportSize)]],
+    constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
+  Quad quad = quads[quad_id];
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  ClippedVertex clipped =
+      clip_to_mask(unit_vertex, quad.bounds, quad.content_mask.bounds);
+  float4 device_position =
+      to_device_position_impl(clipped.position, viewport_size);
+  device_position.z = quad_depth(quad_id, *depth_scale);
+  float4 border_color = hsla_to_rgba(quad.border_color);
+  bool simple = !is_shaped(quad) && quad.background.tag == 0u;
+  PreparedBackground background = prepare_background(quad.background);
+
+  return QuadFragmentInput{
+      quad_id | (simple ? SIMPLE_PRIMITIVE_FLAG : 0u),
+      device_position,
+      border_color,
+      background};
+}
+
+struct BackdropParams {
+  float4 rect;    // x0 y0 x1 y1 of what the apply pass draws, device pixels
+  float4 bounds;  // x y width height of the backdrop
+  float4 radii;   // top left, top right, bottom right, bottom left
+  float4 region;  // x y width height of the copied region
+  float4 src;     // used width and height of the source texture, texture width and height
+  float4 blur;    // direction x y, sigma, saturation
+  float4 view;    // viewport width and height, 1 / 2^levels, kernel radius
+  float4 misc;    // source pixels per pixel in the first pass, -, -, opacity
+};
+
+struct BackdropOutput {
+  float4 position [[position]];
+};
+
+vertex BackdropOutput backdrop_pass_vertex(uint vertex_id [[vertex_id]]) {
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  return BackdropOutput{float4(unit_vertex.x * 2.0 - 1.0, 1.0 - unit_vertex.y * 2.0, 0.0, 1.0)};
+}
+
+vertex BackdropOutput backdrop_apply_vertex(
+    uint vertex_id [[vertex_id]], constant BackdropParams &p [[buffer(10)]]) {
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  float2 position = mix(p.rect.xy, p.rect.zw, unit_vertex);
+  float2 ndc = position / p.view.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+  return BackdropOutput{float4(ndc, 0.0, 1.0)};
+}
+
+// Pixels outside the copy mirror back into it. Folded, not `%`: a division for every pixel read is slow on small GPUs.
+int backdrop_mirror(int i, int n) {
+  i = i < 0 ? -1 - i : i;
+  i = i < n ? i : 2 * n - 1 - i;
+  i = i < 0 ? -1 - i : i;
+  return min(i, n - 1);
+}
+
+fragment float4 backdrop_first_fragment(
+    BackdropOutput in [[stage_in]], constant BackdropParams &p [[buffer(10)]],
+    texture2d<float, access::read> scene [[texture(0)]]) {
+  int2 o = int2(in.position.xy);
+  int2 origin = int2(p.region.xy);
+  int2 size = int2(p.region.zw);
+  int f = int(p.misc.x);
+  float4 sum = float4(0.0);
+  for (int dy = 0; dy < f; dy++) {
+    for (int dx = 0; dx < f; dx++) {
+      int2 s = o * f + int2(dx, dy);
+      s = int2(backdrop_mirror(s.x, size.x), backdrop_mirror(s.y, size.y));
+      sum += scene.read(uint2(origin + s));
+    }
+  }
+  return sum / float(f * f);
+}
+
+fragment float4 backdrop_down_fragment(
+    BackdropOutput in [[stage_in]], constant BackdropParams &p [[buffer(10)]],
+    texture2d<float, access::read> source [[texture(0)]]) {
+  int2 o = int2(in.position.xy);
+  int2 n = int2(p.src.xy);
+  float4 sum = float4(0.0);
+  for (int dy = 0; dy < 2; dy++) {
+    for (int dx = 0; dx < 2; dx++) {
+      int2 s = o * 2 + int2(dx, dy);
+      s = int2(backdrop_mirror(s.x, n.x), backdrop_mirror(s.y, n.y));
+      sum += source.read(uint2(s));
+    }
+  }
+  return sum * 0.25;
+}
+
+fragment float4 backdrop_blur_fragment(
+    BackdropOutput in [[stage_in]], constant BackdropParams &p [[buffer(10)]],
+    texture2d<float, access::read> source [[texture(0)]]) {
+  int2 o = int2(in.position.xy);
+  int2 n = int2(p.src.xy);
+  int2 dir = int2(p.blur.xy);
+  float sigma = p.blur.z;
+  int radius = int(p.view.w);
+  float4 sum = float4(0.0);
+  float total = 0.0;
+  for (int t = -radius; t <= radius; t++) {
+    float w = exp(-0.5 * float(t * t) / (sigma * sigma));
+    int2 s = o + dir * t;
+    s = int2(backdrop_mirror(s.x, n.x), backdrop_mirror(s.y, n.y));
+    sum += w * source.read(uint2(s));
+    total += w;
+  }
+  return sum / total;
+}
+
+float backdrop_coverage(float2 position, constant BackdropParams &p) {
+  float2 half_size = p.bounds.zw * 0.5;
+  float2 q = position - (p.bounds.xy + half_size);
+  float r = q.x < 0.0 ? (q.y < 0.0 ? p.radii.x : p.radii.w)
+                      : (q.y < 0.0 ? p.radii.y : p.radii.z);
+  r = min(r, min(half_size.x, half_size.y));
+  float2 d = abs(q) - half_size + r;
+  float sdf = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+  return saturate(0.5 - sdf) * p.misc.w;
+}
+
+fragment float4 backdrop_erase_fragment(
+    BackdropOutput in [[stage_in]], constant BackdropParams &p [[buffer(10)]]) {
+  return float4(0.0, 0.0, 0.0, backdrop_coverage(in.position.xy, p));
+}
+
+fragment float4 backdrop_add_fragment(
+    BackdropOutput in [[stage_in]], constant BackdropParams &p [[buffer(10)]],
+    texture2d<float> blurred [[texture(0)]]) {
+  constexpr sampler linear_sampler(coord::pixel, filter::linear, address::clamp_to_edge);
+  float2 uv = (in.position.xy - p.region.xy) * p.view.z;
+  uv = clamp(uv, float2(0.5), p.src.xy - 0.5);
+  float4 color = blurred.sample(linear_sampler, uv);
+  float a = color.a;
+  float3 c = a > 0.0001 ? color.rgb / a : float3(0.0);
+  float s = p.blur.w;
+  float3 r = float3(0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s);
+  float3 g = float3(0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s);
+  float3 b = float3(0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s);
+  c = saturate(float3(dot(r, c), dot(g, c), dot(b, c)));
+  float cover = backdrop_coverage(in.position.xy, p);
+  return float4(c * a * cover, a * cover);
+}
+
+fragment float4 backdrop_present_fragment(
+    BackdropOutput in [[stage_in]], texture2d<float, access::read> scene [[texture(0)]]) {
+  return scene.read(uint2(in.position.xy));
+}
+
+// ORBITERM: a rounded edge painted with a conic gradient.
+struct RingParams {
+  float4 bounds;  // x, y, width, height
+  float4 mask;    // left, top, right, bottom
+  float4 shape;   // radius, width, turn, stops
+  float4 colors[4];  // premultiplied
+};
+
+struct RingOutput {
+  float4 position [[position]];
+};
+
+vertex RingOutput ring_vertex(
+    uint vertex_id [[vertex_id]], constant RingParams &p [[buffer(10)]],
+    constant Size_DevicePixels *viewport_size
+    [[buffer(GlobalInputIndex_ViewportSize)]]) {
+  float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+  float2 lo = max(p.bounds.xy, p.mask.xy);
+  float2 hi = min(p.bounds.xy + p.bounds.zw, p.mask.zw);
+  hi = max(hi, lo);
+  float2 position = mix(lo, hi, unit_vertex);
+  return RingOutput{to_device_position_impl(position, viewport_size)};
+}
+
+float ring_sdf(float2 q, float2 half_size, float r) {
+  r = min(max(r, 0.0), min(half_size.x, half_size.y));
+  float2 d = abs(q) - half_size + r;
+  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+}
+
+fragment float4 ring_fragment(RingOutput in [[stage_in]],
+                              constant RingParams &p [[buffer(10)]]) {
+  float2 half_size = p.bounds.zw * 0.5;
+  float2 centre = p.bounds.xy + half_size;
+  float2 q = in.position.xy - centre;
+  float width = p.shape.y;
+  float outer = ring_sdf(q, half_size, p.shape.x);
+  float inner = ring_sdf(q, half_size - width, p.shape.x - width);
+  float cover = saturate(0.5 - outer) * (1.0 - saturate(0.5 - inner));
+  if (cover <= 0.0) {
+    discard_fragment();
+  }
+  // Clockwise from the top, like css.
+  float t = fract(atan2(q.x, -q.y) * 0.15915494 - p.shape.z);
+  int stops = int(p.shape.w);
+  float at = t * float(stops - 1);
+  int i = min(int(at), stops - 2);
+  return mix(p.colors[i], p.colors[i + 1], at - float(i)) * cover;
 }

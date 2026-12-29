@@ -103,8 +103,8 @@ fn preview(theme: &Theme) -> Div {
         .text_color(accent)
         .font_weight(FontWeight::BOLD)
         .text_size(u(6.5))
-        .child(div().flex_none().size(u(6.0)).rounded(px(1.0)).bg(accent))
-        .child("ORBITERM")
+        .child(div().flex_none().size(u(6.0)).rounded(px(1.0)).bg(accent).shadow(vec![BoxShadow::new(px(0.0), px(0.0), accent).blur_radius(px(5.0))]))
+        .child(shape::spaced("ORBITERM", 0.12, u(6.5)))
         .child(div().flex_1().ml(u(4.0)).h(px(2.0)).bg(linear_gradient(90.0, linear_color_stop(accent.opacity(0.5), 0.0), linear_color_stop(accent.opacity(0.0), 1.0))));
     let side = div()
         .flex()
@@ -112,7 +112,7 @@ fn preview(theme: &Theme) -> Div {
         .flex_none()
         .w(relative(0.28))
         .gap(u(4.0))
-        .children(["accent", "cyan", "warn"].map(|k| div().flex_1().flex().border_1().border_color(accent.opacity(0.28)).bg(tc("panel")).child(div().w(px(2.0)).h_full().bg(tc(k)))));
+        .children(["accent", "cyan", "warn"].map(|k| div().relative().flex_1().border_1().border_color(accent.opacity(0.28)).bg(tc("panel")).child(div().absolute().left(px(-1.0)).top(px(-1.0)).bottom(px(-1.0)).w(u(2.0)).bg(tc(k)))));
     let term = div()
         .flex_1()
         .min_w_0()
@@ -263,7 +263,17 @@ impl Render for ThemesPage {
                 }))
                 .on_click(cx.listener(move |p, _, _, cx| p.keep(i, cx)))
                 // The one kept has a second line around its frame, in its own accent.
-                .child(div().m(px(-1.0)).border_1().rounded(u(7.0)).border_color(if on { own } else { transparent_black() }).child(preview(theme).border_color(border)))
+                .child(
+                    div()
+                        .relative()
+                        .m(px(-1.0))
+                        .border_1()
+                        .rounded(u(7.0))
+                        .border_color(if on { own } else { transparent_black() })
+                        .when(on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), own.opacity(0.45)).blur_radius(px(16.0))]))
+                        .when(lit && !on, |d| d.top(px(-1.0)).shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("accent").opacity(0.45)).blur_radius(px(14.0))]))
+                        .child(preview(theme).border_color(border)),
+                )
                 .child(
                     div()
                         .flex()
@@ -274,7 +284,7 @@ impl Render for ThemesPage {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(c(if on || lit { "hi" } else { "txt" }))
                         .child(theme.spec.name.clone())
-                        .when(on, |d| d.child(div().text_color(c("accent")).mb(u(1.4)).text_size(u(9.0)).child(t("cloud.themes.active")))),
+                        .when(on, |d| d.child(div().text_color(c("accent")).mb(u(1.0)).text_size(u(9.0)).child(t("cloud.themes.active")))),
                 )
         });
         let grid = div()
@@ -283,16 +293,14 @@ impl Render for ThemesPage {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .px(u(18.0))
-            .py(u(16.0))
+            .px(u(14.0))
+            .py(u(12.0))
             .child(div().grid().grid_cols(COLUMNS as u16).gap_x(u(16.0)).gap_y(u(20.0)).children(cards));
         div()
             .id("themes")
             .key_context("Themes")
             .track_focus(&self.focus)
             .size_full()
-            .p(u(8.0))
-            .bg(c("bg"))
             .text_color(c("txt"))
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;

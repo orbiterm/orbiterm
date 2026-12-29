@@ -59,6 +59,24 @@ pub struct ShapedGlyph {
 }
 
 impl LineLayout {
+    /// ORBITERM: the ascent and descent in whole pixels as a browser takes them: device pixels in Chromium, css pixels in
+    /// WebKit, which draws the pages on the Mac.
+    pub fn whole_metrics(&self, scale: f32) -> (Pixels, Pixels) {
+        let scale = if cfg!(target_os = "macos") { 1. } else { scale };
+        let whole = |length: Pixels| px((length.0 * scale).round() / scale);
+        (whole(self.ascent), whole(self.descent))
+    }
+
+    /// ORBITERM: how far under the top of a line this high the baseline is painted: on the pixel a browser puts it on, half
+    /// of the leading rounded down.
+    pub fn baseline(&self, line_height: Pixels, scale: f32) -> Pixels {
+        let (ascent, descent) = self.whole_metrics(scale);
+        let scale = if cfg!(target_os = "macos") { 1. } else { scale };
+        // A whole number may come out of the multiplication a hair too small.
+        let half_leading = ((line_height - ascent - descent).0 * scale / 2. + 0.001).floor();
+        px(half_leading / scale) + ascent
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {

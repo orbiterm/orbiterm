@@ -7,6 +7,7 @@ use crate::{Changed, MascotAsset, host};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, themes, tp};
+use orbiterm_cloud::client::STAGING;
 use orbiterm_model::aicolors;
 use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::termlook::TerminalFont;
@@ -72,7 +73,7 @@ fn terminal_changed(cx: &mut App) {
 }
 
 pub fn mascot_on() -> bool {
-    prefs::bool("mascotEnabled", false)
+    prefs::bool("mascotEnabled", STAGING)
 }
 
 pub fn set_mascot(on: bool, cx: &mut App) {
@@ -82,7 +83,7 @@ pub fn set_mascot(on: bool, cx: &mut App) {
 
 /// How naughty she is, 0 to 3, and the names of the levels.
 pub fn mischief() -> i64 {
-    prefs::number("mascotMischief").filter(|n| (0.0..=3.0).contains(n)).map_or(1, |n| n as i64)
+    prefs::number("mascotMischief").filter(|n| (0.0..=3.0).contains(n)).map_or(if STAGING { 3 } else { 1 }, |n| n as i64)
 }
 
 pub fn mischief_names() -> Vec<(i64, SharedString)> {

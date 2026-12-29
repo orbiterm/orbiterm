@@ -15,6 +15,13 @@ mod native;
 pub mod panel;
 mod share;
 mod signin;
+
+/// The sign-in card of a shared note's invite, drawn where the invite is: `done` runs once this computer has an account.
+pub fn sign_in_card(done: std::rc::Rc<dyn Fn(&mut gpui::App)>, cx: &mut gpui::App) -> gpui::AnyView {
+    let card = cx.new(|_| signin::SignIn::new("notes.si.text.open"));
+    cx.subscribe(&card, move |_, _: &signin::SignedIn, cx| done(cx)).detach();
+    card.into()
+}
 pub mod state;
 pub mod transfer;
 mod trust;
@@ -30,8 +37,8 @@ pub use window::{close_window, present, reopen_windows, show, step_aside, window
 use gpui::*;
 
 /// A length of the earlier app's style sheet, in its pixels at a text size of 100 %.
-pub(crate) fn pt(n: f32) -> Rems {
-    rems(n / orbiterm_ui::TEXT)
+pub(crate) fn pt(n: f32) -> Pixels {
+    px(n * orbiterm_ui::scope::zoom())
 }
 
 /// A text of the catalogs, when they have it.

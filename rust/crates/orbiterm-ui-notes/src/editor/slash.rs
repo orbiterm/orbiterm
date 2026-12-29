@@ -145,11 +145,11 @@ impl NoteEditor {
     }
 
     pub(crate) fn render_slash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (block, from) = self.slash.as_ref().map(|s| (s.block, s.from))?;
+        let block = self.slash.as_ref().map(|s| s.block)?;
         if block >= self.blocks.len() || f32::from(self.area.size.height) <= 0.0 {
             return None;
         }
-        let (x, y, line_h) = self.place_of(Pos { b: block, at: from }, window);
+        let (x, y, line_h) = self.place_of(Pos { b: block, at: self.caret.at }, window);
         let at = self.on_window(x, y);
         let u = self.unit;
         let s = self.slash.as_ref()?;
@@ -182,7 +182,7 @@ impl NoteEditor {
                         .items_center()
                         .justify_center()
                         .size(px(30.0 * u))
-                        .rounded(px(5.0 * u))
+                        .rounded(px(4.0 * u))
                         .border_1()
                         .border_color(if on { c("accent") } else { crate::line() })
                         .bg(black().opacity(0.3))
@@ -193,8 +193,8 @@ impl NoteEditor {
                 .child(
                     div()
                         .min_w_0()
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(cmd.name.clone()))
-                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c("dim")).text_size(em(0.88))),
+                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(px(16.2 * u)).child(cmd.name.clone()))
+                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c("dim")).text_size(px(10.5 * u)).line_height(px(14.175 * u))),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -211,10 +211,14 @@ impl NoteEditor {
             .rounded(px(8.0 * u))
             .border_1()
             .border_color(ca("accent", 0.45))
-            .bg(c("panel"))
-            .shadow_lg()
+            .bg(linear_gradient(170.0, linear_color_stop(ca("glass-top", 0.97), 0.0), linear_color_stop(ca("surface", 0.98), 0.6)))
+            .shadow(vec![
+                BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(22.0 * u), spread_radius: px(0.0), inset: false },
+                BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(16.0 * u)), blur_radius: px(44.0 * u), spread_radius: px(0.0), inset: false },
+            ])
             .font_family(self.mono.clone())
             .text_size(em(1.0))
+            .line_height(relative(1.35))
             .text_color(c("txt"))
             // A press on it leaves the caret in the block.
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -224,10 +228,10 @@ impl NoteEditor {
         let list = if rows.is_empty() {
             list.child(div().px(em(0.7)).py(em(0.5)).text_color(c("dim")).child(t("notes.menu.none")))
         } else {
-            list.child(div().px(em(0.7)).pt(em(0.4)).pb(em(0.3)).text_color(c("dim2")).text_size(em(0.8)).child(t("notes.menu.basic").to_uppercase())).children(rows)
+            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px(13.5 * u)).child(orbiterm_ui::shape::spaced(&t("notes.menu.basic").to_uppercase(), 0.14, px(10.0 * u)))).children(rows)
         };
         // Under the line, or over it where there is no room below.
-        let height = px((if s.items.is_empty() { 40.0 } else { (30.0 + 38.0 * s.items.len() as f32).min(320.0) }) * u);
+        let height = px((if s.items.is_empty() { 40.0 } else { (32.5 + 38.0 * s.items.len() as f32).min(320.0) }) * u);
         let below = at.y + px(line_h + 4.0);
         let top = if below + height > window.viewport_size().height - px(8.0) { (at.y - height - px(4.0)).max(px(8.0)) } else { below };
         Some(deferred(anchored().position(point(at.x, top)).snap_to_window_with_margin(px(8.0)).child(list)).with_priority(2).into_any_element())

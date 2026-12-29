@@ -3,7 +3,7 @@
 
 use crate::model::Moments;
 use crate::screen::{along, glow};
-use crate::{hex, rgb, sans, u};
+use crate::{hex, rgb, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -11,8 +11,8 @@ use orbiterm_ui::TEXT;
 use orbiterm_ui::shape::{pointer, spaced};
 use orbiterm_ui_messages::data::plain;
 
-/// The card and 16 points around it for its light, in em.
-pub const SIZE: (f32, f32) = (412.0 / TEXT, 230.0 / TEXT);
+/// The card and 48 points around it for its light, in em.
+pub const SIZE: (f32, f32) = (476.0 / TEXT, 310.0 / TEXT);
 
 pub struct Alarm {
     moments: Entity<Moments>,
@@ -71,7 +71,7 @@ impl Render for Alarm {
             .flex()
             .items_center()
             .justify_center()
-            .font_family(sans())
+            .font_family(orbiterm_ui::mono())
             .child(
                 div()
                     .id("alarm")
@@ -88,8 +88,12 @@ impl Render for Alarm {
                     .rounded(u(12.0))
                     .border_2()
                     .border_color(edge)
-                    .bg(rgb(24, 4, 4).opacity(0.97))
-                    .shadow(vec![glow(red.opacity(0.35 + 0.25 * pulse), px(7.0))])
+                    .bg(rgb(24, 4, 4).opacity(0.95))
+                    .shadow(vec![
+                        BoxShadow { spread_radius: px(1.0), ..glow(red.opacity(0.4 + 0.4 * pulse), px(0.0)) },
+                        glow(rgb(255, 30, 30).opacity(0.55 + 0.35 * pulse), px(26.0 + 14.0 * pulse)),
+                        BoxShadow { inset: true, ..glow(rgb(255, 30, 30).opacity(0.2 + 0.15 * pulse), px(30.0 + 10.0 * pulse)) },
+                    ])
                     .text_color(hex(0xf5e0e0))
                     .aria_label(format!("{} {line}", t("messages.danger.big")))
                     .child(

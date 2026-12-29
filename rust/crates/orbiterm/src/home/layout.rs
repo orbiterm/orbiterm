@@ -92,11 +92,17 @@ impl Kept {
             let sum: f64 = list.iter().filter_map(|id| self.grow.get(id)).sum();
             for id in list {
                 if let Some(g) = self.grow.get(id) {
-                    grow.insert((*id).into(), json!((g / sum * 10_000.0).round() / 10_000.0));
+                    // Shares that came from another computer go back out as they came: a digit rounded anew would send the two back and forth.
+                    grow.insert((*id).into(), json!(if (sum - 1.0).abs() < 0.001 { *g } else { (g / sum * 10_000.0).round() / 10_000.0 }));
                 }
             }
         }
         json!({"v": 2, "right": self.right, "bottom": self.bottom, "hidden": self.hidden, "grow": grow, "rightW": self.right_w, "bottomH": self.bottom_h, "sessW": self.chats_w})
+    }
+
+    /// Nothing moved, hidden or sized is no layout: another computer keeps its own then.
+    fn keep(&self) {
+        if *self == Kept::fresh() { prefs::remove(KEY) } else { prefs::set(KEY, self.json()) }
     }
 }
 
@@ -113,7 +119,10 @@ impl Layout {
         if let Some(l) = cx.try_global::<Global_>() {
             return l.0.clone();
         }
-        let layout = cx.new(|_| Layout { kept: Kept::read(prefs::get(KEY).as_ref()), saving: None });
+        let kept = Kept::read(prefs::get(KEY).as_ref());
+        // The older app's page left its sizes in pixels, and its own layout written out too.
+        kept.keep();
+        let layout = cx.new(|_| Layout { kept, saving: None });
         cx.set_global(Global_(layout.clone()));
         layout
     }
@@ -123,10 +132,7 @@ impl Layout {
         cx.notify();
         self.saving = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-            let _ = this.update(cx, |l, _| {
-                // Nothing moved, hidden or sized is no layout: another computer keeps its own then.
-                if l.kept == Kept::fresh() { prefs::remove(KEY) } else { prefs::set(KEY, l.kept.json()) }
-            });
+            let _ = this.update(cx, |l, _| l.kept.keep());
         }));
     }
 
@@ -196,15 +202,31 @@ impl Layout {
     }
 
     pub fn right_width(&self, window: Size<Pixels>) -> Pixels {
-        self.kept.right_w.map_or_else(|| (window.width * 0.23).max(px(270.0)), |s| window.width * s as f32)
+        self.kept.right_w.map_or_else(
+            || {
+                // style.css: the right column is `minmax(270px, 23%)` of the grid (the window less its 8 px edges), `minmax(240px, 24%)` below 1250 px.
+                let (z, narrow) = (orbiterm_ui::scope::zoom(), window.width <= px(1250.0 * orbiterm_ui::scope::zoom()));
+                let (share, least) = if narrow { (0.24, 240.0) } else { (0.23, 270.0) };
+                ((window.width - px(16.0 * z)) * share).max(px(least * z))
+            },
+            |s| window.width * s as f32,
+        )
     }
 
     pub fn bottom_height(&self, window: Size<Pixels>) -> Pixels {
-        self.kept.bottom_h.map_or_else(|| (window.height * 0.27).max(px(176.0)), |s| window.height * s as f32)
+        self.kept.bottom_h.map_or_else(|| (window.height * 0.27).max(px(176.0 * orbiterm_ui::scope::zoom())), |s| window.height * s as f32)
     }
 
     pub fn chats_width(&self, window: Size<Pixels>) -> Pixels {
-        self.kept.chats_w.map_or_else(|| (window.width * 0.21).max(px(250.0)) + px(16.0), |s| window.width * s as f32)
+        self.kept.chats_w.map_or_else(
+            || {
+                // `minmax(266px, 21% + 16px)`, `minmax(246px, 26% + 16px)` below 1250 px.
+                let (z, narrow) = (orbiterm_ui::scope::zoom(), window.width <= px(1250.0 * orbiterm_ui::scope::zoom()));
+                let (share, least) = if narrow { (0.26, 246.0) } else { (0.21, 266.0) };
+                ((window.width - px(16.0 * z)) * share + px(16.0 * z)).max(px(least * z))
+            },
+            |s| window.width * s as f32,
+        )
     }
 
     pub fn set_right_width(&mut self, w: Option<Pixels>, window: Size<Pixels>, cx: &mut Context<Self>) {

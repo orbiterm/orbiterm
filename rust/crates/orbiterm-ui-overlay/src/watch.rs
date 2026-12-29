@@ -3,7 +3,7 @@
 //! slower still while the app is in the background, and nothing is drawn until something is found.
 
 use crate::cleanup_page::{fmt, num, tm};
-use crate::cleanup_view::{Words, sans};
+use crate::cleanup_parts::{Words, sans};
 use crate::motion::{bezier, mix, out, part, scatter};
 use gpui::prelude::*;
 use gpui::*;
@@ -460,7 +460,10 @@ impl Alarm {
                 .border_1()
                 .border_color(k)
                 .bg(hex(if left { 0x180e04 } else { 0x180606 }).opacity(0.94))
-                .shadow(vec![BoxShadow { color: k.opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(30.0), spread_radius: px(0.0), inset: false }])
+                .shadow(vec![
+                    BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(16.0)), blur_radius: px(50.0), spread_radius: px(0.0), inset: false },
+                    BoxShadow { color: k.opacity(0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(28.0), spread_radius: px(0.0), inset: false },
+                ])
                 .text_size(px(12.0))
                 .text_color(hex(0xf5e0e0))
                 .opacity(shown)
@@ -539,7 +542,7 @@ impl Alarm {
                     .min_w_0()
                     .pr(em(0.3))
                     .child(div().text_size(em(1.12)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_size(em(1.04)).text_color(c("txt2")).child(words.sized("cleanup.strip.hold", &[], &fmt(s.reclaim, false), k).el())),
+                    .child(div().text_size(em(1.04)).text_color(c("txt2")).child(words.sized("cleanup.strip.hold", &[], &fmt(s.reclaim, false), k).el_runs(sans(), FontWeight::NORMAL, c("txt2")))),
             )
             .child(
                 div()
