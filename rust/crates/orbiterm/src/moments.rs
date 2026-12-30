@@ -62,7 +62,7 @@ pub fn init(cx: &mut App) {
 fn hear_moments(moments: &Entity<Moments>, cx: &mut App) {
     cx.subscribe(moments, |moments, event: &MomentEvent, cx| match event.clone() {
         // The corner's window looks at the cards itself.
-        MomentEvent::Show { .. } | MomentEvent::Hide => {}
+        MomentEvent::Show { .. } | MomentEvent::Hide | MomentEvent::Clash => {}
         MomentEvent::Takeover { on } => show(Kind::Takeover, on.then_some((0.0, 0.0)), &moments, cx),
         MomentEvent::Flames { on } => show(Kind::Flames, on.then_some((0.0, 0.0)), &moments, cx),
         MomentEvent::Attack { on } => show(Kind::Ship, on.then_some((0.0, 0.0)), &moments, cx),

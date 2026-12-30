@@ -57,6 +57,12 @@ fn brief_of(name: &str, cx: &App) -> Option<SessionBrief> {
     Hub::global(cx).read(cx).brief_in(name).cloned()
 }
 
+/// Whether the chat is moving to another Claude account: its AI starts again under the same conversation.
+pub fn switching(b: &SessionBrief, cx: &App) -> bool {
+    let hud = b.tab.as_deref().and_then(|name| cx.try_global::<Accounts>()?.0.get(name));
+    hud.is_some_and(|h| h.switching.contains_key(&b.id))
+}
+
 fn of_session(s: &Session) -> String {
     s.launch().account_dir.as_deref().map_or_else(|| DEFAULT_ID.to_owned(), ClaudeAccounts::id_of_dir)
 }

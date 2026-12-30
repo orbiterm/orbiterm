@@ -1,5 +1,5 @@
 //! The small notice in the corner of the screen: a new message with a quick reply, a friend request, a new friend, somebody
-//! online, a chat that waits for you (messages.js, the NOTICES half). It shows one at a time; the app's window at the corner
+//! online, a chat that waits for you or finished (messages.js, the NOTICES half). It shows one at a time; the app's window at the corner
 //! holds it, and is told with every change.
 
 mod cards;
@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 
 const PEEK: Duration = Duration::from_secs(12);
 const STRIP: Duration = Duration::from_secs(6);
+/// A chat that finished this long ago is no news any more: other notices were in its way.
+const STALE: Duration = Duration::from_secs(60);
 /// A reply being written holds the notice: looked at again this often.
 const AGAIN: Duration = Duration::from_secs(3);
 const IN: Duration = Duration::from_millis(420);
@@ -37,19 +39,21 @@ pub const WIDTH_EM: f32 = 372.0 / ui::TEXT;
 pub enum NoticeEvent {
     /// Show the chat with this friend.
     Open(String),
-    /// A click on a chat that waits for you: show that chat (its session id).
+    /// A click on a chat that waits for you, or finished: show that chat (its session id).
     Chat(String),
     /// Nothing is showing any more.
     Empty,
 }
 
-/// A chat that waits for the user (an approval, a question), as the app's watch finds it.
+/// A chat that waits for the user (an approval, a question) or finished, as the app's watch finds it.
 #[derive(Clone, Debug)]
 pub struct Wait {
     pub sid: String,
     pub title: String,
     pub folder: String,
     pub what: String,
+    /// It comes without a sound: the app is in front, whose own ping says it.
+    pub quiet: bool,
 }
 
 #[derive(Clone)]
@@ -61,6 +65,8 @@ enum Card {
     Online(Vec<String>),
     /// The newest of `waits`.
     Wait,
+    /// The newest of `dones`.
+    Done,
 }
 
 impl Card {
@@ -79,6 +85,10 @@ pub struct NoticeStack {
     queue: VecDeque<Card>,
     /// Chats that wait for you, the newest last: they stay until the chat moves on, and go over the other notices.
     waits: Vec<Wait>,
+    /// Chats that finished while you looked elsewhere, the newest last, and when.
+    dones: Vec<(Wait, Instant)>,
+    /// Another card of the corner is up or comes next that a finished chat's stays behind.
+    behind: bool,
     reply: Entity<TextareaState>,
     /// The reply box's words as last set.
     holder: String,
@@ -128,7 +138,7 @@ impl NoticeStack {
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
-        NoticeStack { store, now: None, queue: VecDeque::new(), waits: Vec::new(), reply, holder: t("messages.reply.placeholder"), since: Instant::now(), leaving: false, timer: None, covered: false, coming: Coming::default(), over: false, _subs: subs }
+        NoticeStack { store, now: None, queue: VecDeque::new(), waits: Vec::new(), dones: Vec::new(), behind: false, reply, holder: t("messages.reply.placeholder"), since: Instant::now(), leaving: false, timer: None, covered: false, coming: Coming::default(), over: false, _subs: subs }
     }
 }
 
@@ -156,19 +166,23 @@ impl Render for NoticeStack {
             Card::Request(r) => self.request_card(r, light, cx),
             Card::Friend { who, .. } => self.friend_card(who, light, cx),
             Card::Online(all) => self.online_card(all, light, cx),
-            Card::Wait => match self.wait_card(light, cx) {
+            Card::Wait | Card::Done => match if matches!(card, Card::Wait) { self.wait_card(light, cx) } else { self.done_card(light, cx) } {
                 Some(card) => card,
                 None => return div().into_any_element(),
             },
         };
-        let strip = matches!(card, Card::Online(_));
+        let strip = matches!(card, Card::Online(_) | Card::Done);
         let look = Look { light, ..Look::new(c(color)) };
-        let look = if matches!(card, Card::Wait) { look.edge([c("warn"), c("amber"), c("accent"), c("warn")], 2.4) } else { look };
+        let look = match card {
+            Card::Wait => look.edge([c("warn"), c("amber"), c("accent"), c("warn")], 2.4),
+            Card::Done => look.edge([c("cyan"), c("accent"), c("cyan")], 6.0),
+            _ => look,
+        };
         let card = notice::card(look, body)
             .id("notice")
             .map(|d| if strip { d.max_w(u(372.0)) } else { d.w(u(372.0)) })
             .occlude()
-            // A strip and a waiting chat are one button.
+            // A strip and a chat's card are one button.
             .when(whole, |d| {
                 d.cursor(pointer())
                     .aria_label(t("messages.openChat"))

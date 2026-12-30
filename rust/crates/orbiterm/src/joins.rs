@@ -2,7 +2,7 @@
 
 use crate::{desk, pages};
 use crate::ui::{icons, layer, sound};
-use crate::watch::Watch;
+use crate::watch::{self, Watch};
 use crate::window;
 use crate::{TRIAL, accounts, chats, cleanup, companion, corner, discord, feed, keys, look, mcp, me, moments, sharing, start, watchdog, worktrees};
 use gpui::*;
@@ -236,6 +236,7 @@ pub fn init(cx: &mut App) {
             orbiterm_ui_overlay::watch::look_now();
         }
         Changed::Pref("mcpMode") => mcp::refresh(cx),
+        Changed::Pref("notifyDone") => watch::switched(cx),
         Changed::Pref("powerSaveAuto") => orbiterm_map::map::power_changed(cx),
         Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
         Changed::Pref("cleanupSuggest" | "cleanupSwapGB" | "cleanupIdleHours") => orbiterm_ui_overlay::watch::look_now(),
@@ -303,6 +304,7 @@ pub fn looked_at(cx: &mut App) {
     cx.defer(|cx| {
         let here = cx.active_window().is_some_and(|w| !corner::is(w, cx));
         let changed = Watch::global(cx).update(cx, |w, cx| w.set_here(here, cx));
+        watch::recheck(cx);
         watchdog::set_front(here, cx);
         moments::set_front(here, cx);
         feed::set_front(here, cx);

@@ -1,4 +1,4 @@
-//! Settings > Chats: the sound, the worktree reminder, the token savers, and the archived and deleted chats.
+//! Settings > Chats: the sound, the notice of a chat that finished, the worktree reminder, the token savers, and the archived and deleted chats.
 
 use crate::kit::{self, Look, u};
 use crate::page::SettingsPage;
@@ -85,7 +85,9 @@ impl SettingsPage {
             sound::set_pings(on);
             crate::changed(Changed::Pref("soundOn"), cx);
         });
-        let mut out = vec![(10, group("settings.g.sound", vec![kit::line(t("settings.sound"), t("settings.sound.hint"), sound).into_any_element()]))];
+        let sound = kit::line(t("settings.sound"), t("settings.sound.hint"), sound);
+        let finished = kit::line(t("settings.finished"), t("settings.finished.hint"), kit::pref("notifyDone", true, true, t("settings.finished.tip")));
+        let mut out = vec![(10, group("settings.g.sound", vec![sound.into_any_element(), finished.into_any_element()]))];
         // The Windows app never had the reminder.
         if cfg!(target_os = "macos") {
             let row = kit::line(t("settings.worktree"), t("settings.worktree.hint"), kit::pref("worktreeNudge", true, true, t("settings.worktree.tip")));

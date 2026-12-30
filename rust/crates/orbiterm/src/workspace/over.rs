@@ -1,6 +1,6 @@
 //! What lies over a terminal: the note in its corner, the speed reader, the env files of its folder.
 
-use super::{EnvOver, Workspace};
+use super::{EnvOver, Workspace, WorkspaceEvent};
 use crate::{head, native};
 use crate::reader::{self, Reader};
 use orbiterm_base::{t, tp};
@@ -132,6 +132,8 @@ impl Workspace {
                     return this.close(id, window, cx);
                 }
                 this.focus_front(window, cx);
+                // The terminals under them are seen again.
+                cx.emit(WorkspaceEvent::Front);
                 cx.notify();
             });
             if let Some(p) = self.pane_mut(id) {
@@ -147,6 +149,15 @@ impl Workspace {
         if self.pane(id).is_some_and(|p| p.env_shown().is_none()) {
             self.env_files(id, window, cx);
         }
+    }
+
+    /// Whether the terminal of this session is among those this window shows: in the tab in front, not behind the one that fills it,
+    /// nor under env files (the Mac's lie over all of a tab's terminals, Windows' over their own).
+    pub fn sees(&self, name: &str, cx: &App) -> bool {
+        let Some(tab) = self.tabs.get(self.active).filter(|t| t.page.is_none()) else { return false };
+        let Some(id) = self.by_session(name, cx).filter(|id| tab.panes().contains(id)) else { return false };
+        let under = if cfg!(target_os = "macos") { tab.active } else { id };
+        (!tab.maximized || tab.active == id) && self.pane(under).is_none_or(|p| p.env_shown().is_none())
     }
 
     /// Whether the env files were over this terminal: they go, after a question when edits aren't saved.

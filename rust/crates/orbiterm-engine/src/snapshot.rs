@@ -304,6 +304,9 @@ impl State {
         brief.model = if o.t.model.is_empty() { o.tool.clone() } else { o.t.model.clone() };
         brief.effort = o.effort.clone();
         brief.fresh = o.prompt.is_empty() && o.title.is_empty() && o.turns == 0;
+        brief.guessed = o.turn_open.is_none();
+        brief.turn_here = o.turn_start > 0.0 && o.turn_start >= o.t.first_ts;
+        brief.began = o.t.first_ts;
         brief.ctx = o.ctx;
         brief.ctx_max = o.ctx_max;
         brief.tools = o.t.tools;

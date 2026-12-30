@@ -25,8 +25,11 @@ impl Moments {
     }
 
     pub(super) fn show_clash(&mut self, cx: &mut Context<Self>) {
-        if self.alarm_on || self.progress.takeover.is_some() || self.hold {
+        if self.alarm_on || self.progress.takeover.is_some() {
             return;
+        }
+        if self.hold {
+            return cx.emit(MomentEvent::Clash);
         }
         match self.up().cloned() {
             Some(Card::Clash) => return self.sync(cx),

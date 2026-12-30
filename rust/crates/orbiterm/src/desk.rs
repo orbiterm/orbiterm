@@ -189,6 +189,19 @@ pub fn window_of(name: &str, cx: &App) -> Option<AnyWindowHandle> {
     desk.places.iter().find(|p| p.workspace.read(cx).by_session(name, cx).is_some()).map(|p| p.window)
 }
 
+/// Whether the user can see the terminal of this session: one of its window's in front, the window on the screen, not minimised, not
+/// on another Space or desktop, nor all under other windows. `here`: the app is in front; without it only a pinned window counts that
+/// has the keys.
+pub fn in_view(name: &str, here: bool, cx: &mut App) -> bool {
+    let desk = Desk::global(cx);
+    let desk = desk.read(cx);
+    let place = desk.places.iter().skip(1).find(|p| p.going.is_none() && p.workspace.read(cx).sees(name, cx));
+    let Some(window) = place.map(|p| p.window).filter(|w| here || desk.keys == Some(*w)) else { return false };
+    // Windows says at most once a second whether it is covered: the one with the keys isn't, whatever it said last.
+    let seen = window.update(cx, |_, window, _| window.is_visible() && !native::minimized(window) && (window.is_window_active() || !window.is_covered()));
+    seen.unwrap_or(false)
+}
+
 pub fn has(name: &str, cx: &mut App) -> bool {
     let desk = Desk::global(cx);
     desk.read(cx).places.iter().any(|p| p.workspace.read(cx).by_session(name, cx).is_some())
@@ -620,7 +633,7 @@ struct TabsWindow {
     place: Bounds<Pixels>,
     /// The Mac's edge as it was made last, and the window's size then.
     edge: Option<(native::Edge, Size<Pixels>)>,
-    _subs: [Subscription; 4],
+    _subs: [Subscription; 5],
 }
 
 impl TabsWindow {
@@ -641,7 +654,8 @@ impl TabsWindow {
                 crate::windrag::moved(&this.workspace, was, window, cx);
             }
         });
-        TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), edge: None, workspace }
+        let seen = cx.observe_window_visibility(window, |_, _, _, cx| crate::watch::recheck(cx));
+        TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved, seen], place: native::place(window), edge: None, workspace }
     }
 }
 

@@ -1,6 +1,6 @@
 //! A tab's splits: the tree of its terminals and the dividers between them.
 
-use super::Workspace;
+use super::{Workspace, WorkspaceEvent};
 use crate::ui::scope::cpx;
 use crate::ui::{c, ca};
 use gpui::prelude::*;
@@ -219,8 +219,11 @@ impl Workspace {
         if cfg!(windows) && tab.maximized {
             return;
         }
-        tab.maximized = false;
+        let alone = std::mem::take(&mut tab.maximized);
         tab.root.push(tab.active, side, area);
+        if alone {
+            cx.emit(WorkspaceEvent::Front);
+        }
         cx.notify();
     }
 

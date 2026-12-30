@@ -95,6 +95,42 @@ fn app(pid: Pid, activate: bool) -> Option<String> {
     })
 }
 
+/// Whether the app a process runs under is the one in front: any app above it, as VS Code and iTerm2 run their shells under helpers.
+/// With no app to be told (tmux) it counts as in front: no notice is better than a wrong one.
+#[cfg(target_os = "macos")]
+pub fn in_front(pid: Pid) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let front: Pid = objc2::rc::autoreleasepool(|_| unsafe {
+        let space: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: *mut AnyObject = msg_send![space, frontmostApplication];
+        if app.is_null() { 0 } else { msg_send![app, processIdentifier] }
+    });
+    let (mut cur, mut known) = (pid, false);
+    for _ in 0..24 {
+        let Some(parent) = proc::parent(cur).filter(|p| *p > 1) else { break };
+        if parent == front {
+            return true;
+        }
+        known |= app(parent, false).is_some();
+        cur = parent;
+    }
+    !known
+}
+
+/// Tells whenever another app comes to the front, for as long as the app runs.
+#[cfg(target_os = "macos")]
+pub fn watch_front(tx: async_channel::Sender<()>) {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let told = block2::RcBlock::new(move |_: *mut AnyObject| _ = tx.try_send(()));
+    unsafe {
+        let name: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"NSWorkspaceDidActivateApplicationNotification".as_ptr()];
+        let space: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let center: *mut AnyObject = msg_send![space, notificationCenter];
+        let nothing = std::ptr::null_mut::<AnyObject>();
+        let _: *mut AnyObject = msg_send![center, addObserverForName: name, object: nothing, queue: nothing, usingBlock: &*told];
+    }
+}
+
 /// Brings the terminal a process runs in to the front: its iTerm2 session or its Terminal tab, or else the app it runs under
 /// (Warp, Ghostty, VS Code…).
 #[cfg(target_os = "macos")]
@@ -194,6 +230,15 @@ fn iterm_tab(_: Pid) -> Option<String> {
 
 #[cfg(not(target_os = "macos"))]
 fn end_original(_: &Original) {}
+
+/// Which terminal is in front isn't told on Windows: a chat in another app's counts as looked at.
+#[cfg(not(target_os = "macos"))]
+pub fn in_front(_: Pid) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch_front(_: async_channel::Sender<()>) {}
 
 /// The window of the process, or of the first of its parents that has one on the screen: Windows Terminal's, VS Code's or a
 /// console's. Explorer ends the search: it started the shell, and would bring the desktop.

@@ -161,6 +161,7 @@ impl State {
         brief.model = short_model(Some(&s.t.model));
         brief.effort = s.effort.clone();
         brief.fresh = s.last_prompt.is_empty() && s.title.is_empty() && s.t.prompts == 0;
+        brief.began = s.proc_started_at;
         brief.ctx = s.ctx;
         brief.ctx_max = s.ctx_max;
         brief.cost = s.t.cost;

@@ -1,5 +1,5 @@
-//! The cards in the screen's corner: messages, a chat that waits for you, a new version. One window holds them all; it is as
-//! large as what it shows with room for its glow, and off the screen while there is nothing.
+//! The cards in the screen's corner: messages, a chat that waits for you or finished, a new version. One window holds them all; it is
+//! as large as what it shows with room for its glow, and off the screen while there is nothing.
 
 use crate::panel::{self, Native, Spot};
 use crate::ui::notice::ROOM;
@@ -99,8 +99,8 @@ impl Corner {
         let cards = Moments::global(cx);
         let moments = cards.clone().map(|m| cx.new(|cx| Cards::new(m, cx)));
         let mut subs = vec![
-            cx.observe(&messages, |this, _, cx| this.turn(cx)),
-            cx.observe(&builds, |this, _, cx| this.turn(cx)),
+            cx.observe_in(&messages, window, |this, _, window, cx| this.turn(window, cx)),
+            cx.observe_in(&builds, window, |this, _, window, cx| this.turn(window, cx)),
             cx.subscribe(&store, |this, store, event: &MessagesEvent, cx| {
                 if matches!(event, MessagesEvent::Friends) {
                     let quiet = store.read(cx).dnd();
@@ -128,16 +128,26 @@ impl Corner {
                 this.messages.clone().update(cx, |m, cx| match event {
                     WatchEvent::Wait(w) => m.wait(w.clone(), window, cx),
                     WatchEvent::Over(id) => m.wait_over(id, window, cx),
+                    WatchEvent::Done(w) => m.done(w.clone(), window, cx),
+                    WatchEvent::DoneOver(id) => m.done_over(id, window, cx),
                 });
+            }),
+            cx.intercept_keystrokes(esc(&messages, window, true)),
+            cx.observe_keystrokes({
+                let mut esc = esc(&messages, window, false);
+                move |_, ev, window, cx| esc(ev, window, cx)
             }),
         ];
         if let Some(m) = &cards {
-            subs.push(cx.subscribe(m, |this, _, event: &MomentEvent, cx| {
+            subs.push(cx.subscribe_in(m, window, |this, _, event: &MomentEvent, window, cx| {
                 match event {
                     MomentEvent::Show { size } => this.wide = size.0,
                     MomentEvent::Hide => this.wide = 0.0,
+                    MomentEvent::Clash => return this.messages.update(cx, |m, cx| m.step_back(cx)),
+                    MomentEvent::Takeover { .. } | MomentEvent::Alarm { .. } => return this.let_done(window, cx),
                     _ => return,
                 }
+                this.let_done(window, cx);
                 let covered = !matches!(event, MomentEvent::Hide);
                 this.messages.update(cx, |m, _| m.covered = covered);
                 this.changed(cx);
@@ -149,12 +159,24 @@ impl Corner {
 
     /// One card stands at a time, as in the page: a required restart, then the messages, then the moments, which wait behind both;
     /// the other notes about a build show again once none of them is up.
-    fn turn(&mut self, cx: &mut Context<Self>) {
-        let held = self.messages.read(cx).stands() || self.builds.read(cx).restarting();
+    fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restarting = self.builds.read(cx).restarting();
+        if restarting {
+            self.messages.update(cx, |m, cx| m.step_back(cx));
+        }
+        let held = self.messages.read(cx).stands() || restarting;
         if let Some(m) = Moments::global(cx) {
             m.update(cx, |m, cx| m.set_hold(held, cx));
         }
+        self.let_done(window, cx);
         self.changed(cx);
+    }
+
+    /// The card of a chat that finished comes after all the others, but for those that stay until they are closed: it goes over them.
+    fn let_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let builds = self.builds.read(cx);
+        let behind = builds.restarting() || builds.passing() || Moments::global(cx).is_some_and(|m| m.read(cx).first());
+        self.messages.update(cx, |m, cx| m.set_behind(behind, window, cx));
     }
 
     /// Something in it changed: on the screen it is drawn, and so measured, again; off it, it comes up as a line to be drawn.
@@ -190,6 +212,23 @@ impl Corner {
     /// The most a card may take, with its room.
     fn width(&self) -> Pixels {
         px((ui::TEXT * WIDTH_EM.max(self.wide)).ceil()) + room() * 2.0
+    }
+}
+
+/// Esc puts a message's, a friend's or a chat's card away. Such a card never has the keys itself: Esc is meant for it with the pointer
+/// on it (`pointed`), or when nothing in the window that has them took it. In a terminal it stays the AI's.
+fn esc(messages: &Entity<NoticeStack>, own: &Window, pointed: bool) -> impl FnMut(&KeystrokeEvent, &mut Window, &mut App) + use<> {
+    let (messages, own) = (messages.downgrade(), own.window_handle());
+    move |ev, _, cx| {
+        let Some(m) = messages.upgrade() else { return };
+        let there = if pointed { m.read(cx).pointed_at() } else { m.read(cx).stands() && ev.action.is_none() };
+        if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() || !there {
+            return;
+        }
+        if pointed {
+            cx.stop_propagation();
+        }
+        cx.defer(move |cx| drop(own.update(cx, |_, window, cx| m.update(cx, |m, cx| m.close(window, cx)))));
     }
 }
 

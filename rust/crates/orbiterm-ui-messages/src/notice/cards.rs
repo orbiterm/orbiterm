@@ -56,4 +56,21 @@ impl NoticeStack {
         let who = whose().child(div().flex_none().child(w.title)).child(div().flex_none().text_size(u(10.0)).font_weight(FontWeight::NORMAL).text_color(c("dim")).child(place)).into_any_element();
         Some(("warn", true, div().child(self.head(tag("messages.wait.tag", "warn"), "warn", who, None, false, cx)).child(self.words(div().line_clamp(3).text_ellipsis().child(w.what)).pb(u(11.0)))))
     }
+
+    /// The chat that finished: which one, where, and how many more did; None when none has. The strip is all of it.
+    pub(super) fn done_card(&mut self, light: f32, cx: &mut Context<Self>) -> Option<(&'static str, bool, Div)> {
+        let (w, _) = self.dones.last().cloned()?;
+        let more = self.dones.len() - 1;
+        let tag = Tag::strip(tag_words(&t("messages.done.tag")), c("cyan")).ink(ui::shape::badge_ink()).light(light);
+        // The folder gives way before the title does; "finished" and the count never do.
+        let place = ui::one_line(w.folder).min_w_0().flex_shrink(3.0).text_size(u(10.0)).font_weight(FontWeight::NORMAL).text_color(c("dim"));
+        let who = whose().flex_shrink(1.0).child(ui::one_line(w.title).min_w_0().flex_shrink(1.0)).child(div().flex_none().child(t("messages.done.verb"))).child(place);
+        let more = (more > 0).then(|| {
+            let said = tp("messages.done.more", &[("count", &more.to_string())]);
+            let count = div().id("more").relative().flex_none().px(u(2.0)).font_weight(FontWeight::BOLD).text_color(c("cyan"));
+            count.aria_label(said.clone()).tooltip(ui::tip(said)).child(format!("+{more}")).into_any_element()
+        });
+        let close = self.shut(c("cyan"), cx).into_any_element();
+        Some(("cyan", true, notice::head(tag, std::iter::once(who.into_any_element()).chain(more).chain([close])).pr(u(6.0))))
+    }
 }

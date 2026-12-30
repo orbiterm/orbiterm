@@ -48,7 +48,7 @@ const VIEWS: [(&str, &[Field]); 3] = [
 ];
 
 /// Kept here under these names: a change of one goes out at once.
-const WATCHED: [&str; 19] = [
+const WATCHED: [&str; 20] = [
     "theme",
     "uiFont",
     "uiScale",
@@ -66,6 +66,7 @@ const WATCHED: [&str; 19] = [
     "sidebarHidden",
     "updateRightAway",
     "worktreeNudge",
+    "notifyDone",
     "notesAI",
     layout::KEY,
 ];
@@ -98,6 +99,7 @@ fn items() -> Vec<SyncItem> {
         one("rtk", "other", json!(true)),
         one("caveman", "other", json!(true)),
         one("updateRightAway", "other", json!(false)),
+        one("chats.notifyDone", "other", json!(true)),
         one("chats.worktreeNudge", "other", json!(true)),
         one("notes.ai", "other", json!("off")),
         one("discord.presence", "other", json!(true)),
@@ -148,6 +150,7 @@ impl Here {
                 (KEYS, Shortcuts::new(Platform::current()).list().into_iter().filter(|r| r.changed).map(|r| (r.id, json!(r.combo))).collect::<Map<_, _>>().into()),
                 ("layout.dashboard", prefs::get(layout::KEY).unwrap_or_default()),
                 ("ui.sidebarHidden", on("sidebarHidden", false)),
+                ("chats.notifyDone", on("notifyDone", true)),
                 ("chats.worktreeNudge", on("worktreeNudge", true)),
                 ("notes.ai", json!(ai::mode().name())),
                 ("discord.presence", on("discordPresence", true)),
@@ -282,6 +285,7 @@ fn set(key: &str, value: &Value, cx: &mut App) {
         "reader.wpm" => kept("readerWpm", cx),
         "mascot.enabled" => kept("mascotEnabled", cx),
         "mascot.mischief" => kept("mascotMischief", cx),
+        "chats.notifyDone" => kept("notifyDone", cx),
         "chats.worktreeNudge" => kept("worktreeNudge", cx),
         "discord.presence" => kept("discordPresence", cx),
         "discord.active" => kept("discordPresenceActive", cx),

@@ -83,7 +83,8 @@ impl NoticeStack {
                     let on = this.update_in(cx, |n, window, cx| {
                         let on = n.replying(window, cx);
                         if !on {
-                            n.hide(window, cx);
+                            // The finished chats' card said all of them.
+                            n.close(window, cx);
                         }
                         on
                     });
@@ -138,13 +139,16 @@ impl NoticeStack {
             return;
         }
         self.waits.retain(|x| x.sid != w.sid);
+        if !w.quiet {
+            sfx("wait");
+        }
         self.waits.push(w);
-        sfx("wait");
         // A reply being written stays; this comes right after it.
         if self.replying(window, cx) {
             return;
         }
-        if let Some(card) = self.showing().filter(|c| !matches!(c, Card::Wait)).cloned() {
+        // The finished chats' card comes back from its own list.
+        if let Some(card) = self.showing().filter(|c| !matches!(c, Card::Wait | Card::Done)).cloned() {
             self.queue.push_front(card);
         }
         self.show(Card::Wait, window, cx);
@@ -159,10 +163,65 @@ impl NoticeStack {
         }
     }
 
-    /// Put away with its ×: the chats waiting now don't come up again.
-    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.now, Some(Card::Wait)) {
-            self.waits.clear();
+    /// A chat finished while you looked elsewhere: good news, no alarm. Its card has no sound of its own, waits behind whatever else is
+    /// up, leaves by itself with all that finished, and do not disturb drops it.
+    pub fn done(&mut self, w: Wait, window: &mut Window, cx: &mut Context<Self>) {
+        if w.sid.is_empty() || self.store.read(cx).dnd() {
+            return;
+        }
+        self.dones.retain(|(x, _)| x.sid != w.sid);
+        self.dones.push((w, Instant::now()));
+        if matches!(self.showing(), Some(Card::Done)) {
+            self.show(Card::Done, window, cx);
+        } else {
+            self.next_done(window, cx);
+        }
+    }
+
+    /// It started again, ended, or you look at it now.
+    pub fn done_over(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.dones.len();
+        self.dones.retain(|(w, _)| w.sid != sid);
+        if self.dones.len() < before && matches!(self.showing(), Some(Card::Done)) {
+            if self.dones.is_empty() { self.hide(window, cx) } else { self.show(Card::Done, window, cx) }
+        }
+    }
+
+    /// Whether another card of the corner is up or comes next that a finished chat's stays behind. Without one it comes now.
+    pub fn set_behind(&mut self, behind: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.behind = behind;
+        self.next_done(window, cx);
+    }
+
+    fn next_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.now.is_some() || self.behind || !self.waits.is_empty() || !self.queue.is_empty() {
+            return;
+        }
+        self.dones.retain(|(_, at)| at.elapsed() < STALE);
+        if !self.dones.is_empty() {
+            self.show(Card::Done, window, cx);
+        }
+    }
+
+    /// The finished chats' card makes room at once for what needs you more, and comes back after it.
+    pub fn step_back(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.showing(), Some(Card::Done)) {
+            (self.now, self.timer) = (None, None);
+            cx.notify();
+        }
+    }
+
+    /// The pointer is on a card that is one button.
+    pub fn pointed_at(&self) -> bool {
+        self.over && matches!(self.showing(), Some(Card::Wait | Card::Done | Card::Online(_)))
+    }
+
+    /// Put away, with its × or Esc: the chats it tells of now don't come up again.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.showing() {
+            Some(Card::Wait) => self.waits.clear(),
+            Some(Card::Done) => self.dones.clear(),
+            _ => {}
         }
         self.hide(window, cx);
     }
@@ -172,6 +231,11 @@ impl NoticeStack {
         match self.showing() {
             Some(Card::Wait) => {
                 if let Some(w) = self.waits.pop() {
+                    cx.emit(NoticeEvent::Chat(w.sid));
+                }
+            }
+            Some(Card::Done) => {
+                if let Some((w, _)) = self.dones.pop() {
                     cx.emit(NoticeEvent::Chat(w.sid));
                 }
             }

@@ -60,6 +60,11 @@ impl Notices {
         self.shown.is_some() && !self.leaving
     }
 
+    /// The strip of a build that is out is up: it leaves by itself, the other notes stay until they are closed.
+    pub fn passing(&self) -> bool {
+        matches!(self.shown, Some(Kind::Update(_)))
+    }
+
     /// The restart of a required build is told: nothing goes over that.
     pub fn restarting(&self) -> bool {
         matches!(self.shown, Some(Kind::Restart { .. }))

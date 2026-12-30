@@ -51,6 +51,8 @@ pub enum MomentEvent {
     Show { size: (f32, f32) },
     /// The corner has nothing: take its window down.
     Hide,
+    /// Two chats write one file, and another card of the corner is up: one that can wait makes room (`Moments::set_hold`).
+    Clash,
     /// A level-up or a badge reveal takes the whole screen (clicks included), above the menu bar and the Dock; `on: false`
     /// gives it back. Keys are locked meanwhile (`Lock`) and, once it is over, a key or a click ends it (`Moments::skip`).
     Takeover { on: bool },

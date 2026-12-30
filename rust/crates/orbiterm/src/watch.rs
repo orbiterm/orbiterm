@@ -1,37 +1,40 @@
-//! Tells the user what the chats are up to: a ping when one waits or is done, and while the app is behind other windows, that
-//! a chat waits for them.
+//! Tells the user what the chats are up to: a ping when one waits or is done, the Dock's icon or the taskbar button while the app is
+//! behind other windows, and a notice in the screen's corner for a chat they aren't looking at (`notices`).
 
+mod notices;
+
+pub use notices::{recheck, switched};
+
+use crate::desk::{Desk, DeskEvent};
 use crate::home::panels::{session_shown, waiting_text};
-use crate::{desk::Desk, native, window};
 use crate::hub::{Hub, HubEvent};
 use crate::ui::announce::{Weight, announce};
 use crate::ui::online::Online;
 use crate::ui::sound;
+use crate::{native, outside, window};
 use gpui::*;
-use orbiterm_base::{t, tp};
+use orbiterm_base::tp;
 use orbiterm_engine::view::{SessionBrief, SessionView};
 use orbiterm_model::streamer;
 use orbiterm_ui_messages::notice::Wait;
-use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::collections::HashMap;
 
 pub enum WatchEvent {
-    /// A chat waits for the user, who is somewhere else.
+    /// A chat waits for the user, who isn't looking at it.
     Wait(Wait),
-    /// It doesn't any more, or the user came to the app.
+    /// It doesn't any more, or they are looking now.
     Over(String),
+    /// A chat finished its turn while the user wasn't looking.
+    Done(Wait),
+    /// It goes on or ended, or they are looking now.
+    DoneOver(String),
 }
 
 #[derive(Default)]
 pub struct Watch {
     /// Each session's status and prompts, as last seen.
     seen: HashMap<String, (String, i64)>,
-    /// What each waiting chat waits for.
-    waits: HashMap<String, String>,
-    /// Chats with a card in the corner.
-    shown: HashSet<String>,
-    /// The first state only says what already was so at launch.
-    primed: bool,
+    notices: notices::Notices,
     here: bool,
     /// Each live chat's status as last seen, to call the user when one needs them or is done.
     called: HashMap<String, String>,
@@ -47,7 +50,7 @@ pub fn init(cx: &mut App) {
         cx.subscribe(&hub, |this: &mut Watch, hub, event: &HubEvent, cx| {
             if matches!(event, HubEvent::State) {
                 this.pings(&hub, cx);
-                this.waits(&hub, cx);
+                this.tell(&hub, cx);
                 this.attention(&hub, cx);
             }
         })
@@ -55,6 +58,22 @@ pub fn init(cx: &mut App) {
         Watch { here: true, ..Default::default() }
     });
     cx.set_global(Global_(watch));
+    // Another tab, terminal or app in front: the user may be looking at a chat that has a notice.
+    let desk = Desk::global(cx);
+    cx.subscribe(&desk, |_, event: &DeskEvent, cx| {
+        if matches!(event, DeskEvent::Changed) {
+            recheck(cx);
+        }
+    })
+    .detach();
+    let (tx, fronts) = async_channel::bounded(1);
+    outside::watch_front(tx);
+    cx.spawn(async move |cx| {
+        while fronts.recv().await.is_ok() {
+            cx.update(recheck);
+        }
+    })
+    .detach();
 }
 
 /// How many chats need the user, on the Dock's icon. Windows has it on the dashboard's taskbar button, and on the terminals' own while
@@ -81,14 +100,9 @@ impl Watch {
     /// Whether that is news.
     pub fn set_here(&mut self, here: bool, cx: &mut Context<Self>) -> bool {
         let changed = std::mem::replace(&mut self.here, here) != here;
-        if here {
-            for id in std::mem::take(&mut self.shown) {
-                cx.emit(WatchEvent::Over(id));
-            }
-            if changed {
-                for w in cx.windows() {
-                    let _ = w.update(cx, |_, window, _| native::stop_attending(Some(window)));
-                }
+        if here && changed {
+            for w in cx.windows() {
+                let _ = w.update(cx, |_, window, _| native::stop_attending(Some(window)));
             }
         }
         changed
@@ -140,31 +154,6 @@ impl Watch {
             let _ = w.update(cx, |_, window, _| native::attend(Some(window)));
         }
     }
-
-    fn waits(&mut self, hub: &Entity<Hub>, cx: &mut Context<Self>) {
-        let briefs: Vec<SessionBrief> = hub.read(cx).chats.briefs.values().filter(|b| b.live && b.status == "waiting").cloned().collect();
-        let now: HashMap<String, String> = briefs.iter().map(|b| (b.id.clone(), b.waiting_for.clone().unwrap_or_default())).collect();
-        self.shown.retain(|id| {
-            let still = now.contains_key(id);
-            if !still {
-                cx.emit(WatchEvent::Over(id.clone()));
-            }
-            still
-        });
-        if self.primed && !self.here && !Online::beside(cx) {
-            for b in &briefs {
-                let what = &now[&b.id];
-                // The same wait is told once; another question in the same chat is a new one.
-                if self.waits.get(&b.id).is_some_and(|before| before.is_empty() || what.is_empty() || before == what) {
-                    continue;
-                }
-                cx.emit(WatchEvent::Wait(notice(b)));
-                self.shown.insert(b.id.clone());
-            }
-        }
-        self.waits = now;
-        self.primed = true;
-    }
 }
 
 /// What a screen reader says of a chat that starts to wait.
@@ -174,24 +163,5 @@ fn needs_you(s: &SessionView) -> String {
     match s.waiting_for.as_deref().filter(|w| !w.is_empty()) {
         Some(ask) => tp("chats.needsYou.ask", &[("name", &name), ("ask", &waiting_text(&if made_up { streamer::fake("wait", ask) } else { ask.to_owned() }))]),
         None => tp("chats.needsYou", &[("name", &name)]),
-    }
-}
-
-fn clip(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
-}
-
-/// Streamer mode shows the made-up names the dashboard does.
-fn notice(b: &SessionBrief) -> Wait {
-    let made_up = streamer::on();
-    let folder = if made_up { streamer::project(&b.cwd) } else { Path::new(&b.cwd).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() };
-    let name = if made_up && !b.title.is_empty() { streamer::fake("title", &b.title) } else { b.title.clone() };
-    let tool = if b.id.starts_with("ai:") { format!("{} · ", b.name) } else { String::new() };
-    let what = b.waiting_for.as_deref().filter(|w| !w.is_empty()).map(|w| waiting_text(&if made_up { streamer::fake("wait", w) } else { w.to_owned() }));
-    Wait {
-        sid: b.id.clone(),
-        title: clip(if name.is_empty() { &folder } else { &name }, 80),
-        folder: format!("{tool}{folder}"),
-        what: clip(&what.unwrap_or_else(|| t("notify.waiting.approval")), 200),
     }
 }

@@ -324,6 +324,13 @@ impl Moments {
         self.now.is_some() && !self.alarm_on
     }
 
+    /// A card is up or comes next that a finished chat's stays behind: any but the one of who fired at you, which is there until it is
+    /// closed.
+    pub fn first(&self) -> bool {
+        let card = self.up().or(self.queue.front());
+        self.alarm_on || self.progress.takeover.is_some() || self.gone.is_some() || !self.clashes.is_empty() || card.is_some_and(|c| *c != Card::Fired)
+    }
+
     /// What the corner draws, and whether it is on its way out. Nothing while the alarm is up.
     pub(crate) fn drawn(&self) -> Option<(&Up, bool)> {
         if self.alarm_on {

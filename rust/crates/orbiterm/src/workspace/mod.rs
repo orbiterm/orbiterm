@@ -136,7 +136,7 @@ impl Tab {
 pub enum WorkspaceEvent {
     /// Terminals came, went or moved.
     Changed,
-    /// Another terminal is in front.
+    /// Another terminal is in front, or others are seen.
     Front,
     OpenFile(PathBuf, Option<u32>),
 }
@@ -666,6 +666,7 @@ impl Workspace {
                 let Some(tab) = this.tabs.get_mut(this.active) else { return };
                 if tab.panes().len() > 1 {
                     tab.maximized = !tab.maximized;
+                    cx.emit(WorkspaceEvent::Front);
                     cx.notify();
                 } else if !this.dashboard {
                     native::fill(window, cx);

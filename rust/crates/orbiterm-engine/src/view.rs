@@ -264,6 +264,12 @@ pub struct SessionBrief {
     pub effort: String,
     /// No prompt sent yet: only then can it be moved to a worktree for nothing.
     pub fresh: bool,
+    /// Another AI's status is only a guess from its CPU, its records not found yet: a change in it is no news.
+    pub guessed: bool,
+    /// Another AI's last recorded turn began in this process, not in the saved conversation it resumed.
+    pub turn_here: bool,
+    /// When its process started (ms).
+    pub began: f64,
     pub ctx: i64,
     pub ctx_max: f64,
     pub cost: f64,
