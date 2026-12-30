@@ -105,6 +105,7 @@
   "chat.moreTitle": "More chats",
   "chat.closeAllTitle": "Close the window and its chats",
   "chat.closeWindow": "Close the window",
+  "chat.windowTitle": "Orbiterm · messages",
   "chat.notFriends": "you're not friends anymore · messages won't be delivered",
   "chat.unreplyTitle": "Don't reply (esc)",
   "chat.codeLabel": "&lt;/&gt; code",

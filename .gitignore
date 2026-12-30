@@ -16,3 +16,4 @@
 /mac/Resources/web/mascot/live2d/
 # VRM model (redistribution prohibited) and Mixamo FBX clips; bundled locally, never committed
 /mac/Resources/web/mascot/vrm/
+/rust/target/

@@ -56,6 +56,8 @@
   "scrollTop": "Scroll to Top",
   "scrollBottom": "Scroll to Bottom",
   "minimize": "Minimize",
+  "maximize": "Maximize",
+  "restoreSize": "Restore",
   "zoom": "Zoom",
   "nextTab": "Select Next Tab",
   "previousTab": "Select Previous Tab",

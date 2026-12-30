@@ -41,6 +41,8 @@
   "err.empty": "Write something first",
   "err.tooLong": "That is too long · {max} characters at most",
   "err.tooFrequent": "You are posting too frequently · try again in {time}",
+  "err.seconds_one": "{count} second",
+  "err.seconds_other": "{count} seconds",
   "err.tooFrequentSoon": "You are posting too frequently · try again in a moment",
   "err.duplicate": "You already wrote that",
   "err.links": "Sign in to add a link · Settings › Account",

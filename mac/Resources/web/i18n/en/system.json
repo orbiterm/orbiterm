@@ -19,5 +19,6 @@
   "mcp.ask.watch.body.mac": "Claude will be able to list the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from the menu bar.",
   "mcp.ask.watch.body.win": "Claude will be able to list the Claude Code, Codex, Antigravity and Cursor sessions running in Orbiterm and read their latest replies. It can't type anything. Secrets are masked before anything leaves Orbiterm. You can turn this off at any time from its icon in the system tray.",
   "mcp.ask.allowTyping": "Allow typing",
-  "mcp.ask.allow": "Allow"
+  "mcp.ask.allow": "Allow",
+  "webview.missing": "The orbit map and Viktoria need Microsoft Edge WebView2, which isn't installed. Install the WebView2 Runtime from Microsoft and open this again."
 }
