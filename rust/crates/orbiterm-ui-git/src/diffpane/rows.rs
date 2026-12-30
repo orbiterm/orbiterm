@@ -204,11 +204,12 @@ impl DiffPane {
         let mid = || div().flex_none().w(cpx(35.0)).border_l_1().border_r_1().border_color(hair());
         let both = |a: Div, b: Div| div().w_full().flex().child(a).child(mid()).child(b);
         match (row, r.model.mode) {
-            (Row::Gap { n }, _) => div()
+            // In the middle only between two sides, as the page's css has it.
+            (Row::Gap { n }, mode) => div()
                 .w_full()
                 .flex()
                 .items_center()
-                .justify_center()
+                .when(mode == ViewMode::Split, |d| d.justify_center())
                 .h(cpx(20.0))
                 .bg(black().opacity(0.25))
                 .text_color(c("dim"))

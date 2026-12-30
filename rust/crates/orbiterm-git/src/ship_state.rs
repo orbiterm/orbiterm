@@ -575,7 +575,7 @@ impl Ship {
             let r = ship_ops::delete_worktree(&top, delete_branch, force, &expect, known.as_ref(), &mut job);
             me.end(&top);
             match &r {
-                Ok(d) => me.mark_deleted(&top, &d.branch, &d.sha),
+                Ok(d) => me.mark_deleted(&top, known.as_ref(), d),
                 Err(_) => me.changed(&top),
             }
             let _ = tx.try_send(r);
@@ -603,7 +603,7 @@ impl Ship {
             let r = ship_ops::delete_worktree(&top, false, false, "", known.as_ref(), &mut job);
             me.end(&top);
             match &r {
-                Ok(d) => me.mark_deleted(&top, &d.branch, &d.sha),
+                Ok(d) => me.mark_deleted(&top, known.as_ref(), d),
                 Err(_) => me.changed(&top),
             }
             let _ = tx.try_send(r);
@@ -636,13 +636,13 @@ impl Ship {
         self.inner.lock().deleted.remove(&key);
     }
 
-    pub fn mark_deleted(&self, top: &str, branch: &str, sha: &str) {
+    fn mark_deleted(&self, top: &str, known: Option<&WorktreeStatus>, was: &ship_ops::Deleted) {
         let old = self.deleted_key(top);
         let mut map = deleted_map();
         if let Some(old) = &old {
             map.remove(old);
         }
-        map.insert(top.to_string(), json!({"branch": branch, "sha": sha, "at": now_ms()}));
+        map.insert(top.to_string(), json!({"main": known.map(|k| &k.main), "branch": was.branch, "sha": was.sha, "at": now_ms()}));
         prefs::set(DELETED_KEY, Value::Object(map));
         {
             let mut g = self.inner.lock();
@@ -655,6 +655,19 @@ impl Ship {
         worktrees::forget();
         forget_ship(top);
         let _ = self.tx.try_send(ShipEvent::Deleted(top.to_string()));
+    }
+
+    /// The worktree a folder was in that was deleted from here: its windows still say where they were.
+    pub fn deleted_with(&self, cwd: &str) -> Option<worktrees::WorktreeInfo> {
+        if self.inner.lock().deleted.is_empty() || std::path::Path::new(cwd).exists() {
+            return None;
+        }
+        let cwd = worktrees::real_up(cwd);
+        let top = std::path::Path::new(&cwd).ancestors().find_map(|p| self.deleted_key(&p.to_string_lossy()))?;
+        let map = deleted_map();
+        let v = map.get(&top)?;
+        let (main, branch) = (v["main"].as_str()?.to_string(), v["branch"].as_str().unwrap_or("").to_string());
+        Some(worktrees::WorktreeInfo { main, top, branch, sub: String::new(), linked: true })
     }
 
     /// The branch and short sha a deleted folder had (its chats say "deleted"; the chip offers to bring it back).

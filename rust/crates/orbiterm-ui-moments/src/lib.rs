@@ -15,7 +15,6 @@ pub mod attack;
 pub mod blaze;
 mod confetti;
 pub mod corner;
-pub mod demo;
 mod fanfare;
 mod fire;
 pub mod levelup;

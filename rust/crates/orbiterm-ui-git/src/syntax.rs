@@ -1,12 +1,13 @@
 //! What the editor asks of a buffer's language: its colours and folds, kept up line by line as it is typed in, its indentation,
-//! the problems of a JSON file, and VS Code's keys that work on whole lines.
+//! and VS Code's keys that work on whole lines.
 
-use crate::highlight::{self, Kind, LONG, Lang, State, better, lex_line};
+use crate::highlight::{self, Kind, LONG, Lang, Run, State, better, lex_line};
 use crate::languages::BRACKETS;
 use gpui::*;
 use gpui_base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope, RopeExt, TabSize};
 use orbiterm_ui::code::{Bracket, Brackets};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -15,8 +16,8 @@ use std::rc::Rc;
 pub struct Line {
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
     brackets: Vec<Bracket>,
-    /// Where the line is a comment or a string: what is typed there brings no list of words (`quickSuggestions`).
-    quiet: Vec<Range<usize>>,
+    /// Where the line is a comment (true) or a string: what is typed there brings no list of words (`quickSuggestions`).
+    quiet: Vec<(Range<usize>, bool)>,
 }
 
 impl Line {
@@ -43,6 +44,21 @@ impl Line {
     }
 }
 
+/// Where a line is a comment (true) or a string, with what is written in it by a backslash or a percent sign.
+fn quiet(line: &str, runs: &[Run]) -> Vec<(Range<usize>, bool)> {
+    let mut out: Vec<(Range<usize>, bool)> = vec![];
+    for (r, kind) in runs {
+        let in_string = || line[r.clone()].starts_with(['\\', '%']) && !line[r.clone()].ends_with('(') && out.last().is_some_and(|(before, comment)| before.end == r.start && !comment);
+        match kind {
+            Kind::Comment => out.push((r.clone(), true)),
+            Kind::String => out.push((r.clone(), false)),
+            Kind::Keyword if in_string() => out.push((r.clone(), false)),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// How many lines below one that is drawn are read for the partners of its brackets.
 const AHEAD: usize = 1500;
 
@@ -66,18 +82,24 @@ impl Default for Read {
 pub struct Syntax {
     lang: Option<&'static Lang>,
     text: Rope,
-    /// How wide a tab is.
-    pub tab: usize,
+    /// How far a step goes in, and what it is made of.
+    pub indent: TabSize,
     read: RefCell<Read>,
+    /// What was found in the long lines (`LENGTHY`), each with the state it starts in: a picture of the page asks for the same ones again.
+    lengthy: RefCell<HashMap<usize, (State, Vec<Run>, State)>>,
 }
+
+/// A line that takes long enough to read that it is worth keeping.
+const LENGTHY: usize = 1000;
 
 impl Syntax {
     pub fn new(lang: Option<&'static Lang>) -> Syntax {
-        Syntax { lang, text: Rope::new(), tab: 4, read: RefCell::default() }
+        Syntax { lang, text: Rope::new(), indent: TabSize { tab_size: 4, hard_tabs: false }, read: RefCell::default(), lengthy: RefCell::default() }
     }
 
     pub fn set_text(&mut self, text: &Rope, edit: Option<InputEdit>) {
         self.text = text.clone();
+        self.lengthy.get_mut().clear();
         let read = self.read.get_mut();
         let Some(e) = edit else { return *read = Read::default() };
         let (first, old, new) = (e.start_position.row, e.old_end_position.row + 1, e.new_end_position.row + 1);
@@ -102,7 +124,7 @@ impl Syntax {
         let mut read = self.read.borrow_mut();
         while read.brackets.len() < row.min(self.text.lines_len()) {
             let i = read.brackets.len();
-            let (line, next) = self.lex(&self.text.slice_line(i).to_string(), read.starts[i]);
+            let (line, next) = self.lex(i, &self.text.slice_line(i).to_string(), read.starts[i]);
             read.brackets.push(line.brackets);
             read.starts.push(next);
         }
@@ -120,12 +142,31 @@ impl Syntax {
         read.depths = orbiterm_ui::code::join(&mut read.brackets, whole);
     }
 
-    /// A line's runs, and what the next one starts in.
-    fn lex(&self, line: &str, state: State) -> (Line, State) {
+    /// What a line is made of, and what the next one starts in.
+    fn runs(&self, row: usize, line: &str, state: State) -> (Vec<Run>, State) {
+        let Some(lang) = self.lang else { return (vec![], State::Code) };
+        if line.len() < LENGTHY {
+            return lex_line(line, lang, state);
+        }
+        let mut kept = self.lengthy.borrow_mut();
+        if let Some((_, runs, next)) = kept.get(&row).filter(|k| k.0 == state) {
+            return (runs.clone(), *next);
+        }
+        let (runs, next) = lex_line(line, lang, state);
+        // Of a file full of them only the last ones.
+        if kept.len() > 100 {
+            kept.clear();
+        }
+        kept.insert(row, (state, runs.clone(), next));
+        (runs, next)
+    }
+
+    /// The same with its colours and brackets.
+    fn lex(&self, row: usize, line: &str, state: State) -> (Line, State) {
         if line.len() > LONG {
             return (Line::default(), state);
         }
-        let (runs, next) = self.lang.map_or((vec![], State::Code), |l| lex_line(line, l, state));
+        let (runs, next) = self.runs(row, line, state);
         let tag = better(line, &runs);
         let kinds = self.lang.map_or(BRACKETS, Lang::brackets);
         let mut texts = runs.iter().filter(|(_, kind)| kind.is_text()).map(|(r, _)| r).peekable();
@@ -136,7 +177,7 @@ impl Syntax {
             }
         });
         let brackets = brackets.map(|(i, b)| Bracket::new(i, b)).collect();
-        let quiet = runs.iter().filter(|(_, kind)| matches!(kind, Kind::Comment | Kind::String)).map(|(r, _)| r.clone()).collect();
+        let quiet = quiet(line, &runs);
         let styled = |kind| tag.filter(|_| kind == Kind::Comment).unwrap_or(highlight::style(kind));
         (Line { runs: runs.into_iter().map(|(r, kind)| (r, styled(kind))).collect(), brackets, quiet }, next)
     }
@@ -145,7 +186,7 @@ impl Syntax {
         self.reach(row);
         let line = self.text.slice_line(row).to_string();
         let start = self.read.borrow().starts[row];
-        let out = self.lex(&line, start).0;
+        let out = self.lex(row, &line, start).0;
         (line, out)
     }
 
@@ -156,11 +197,11 @@ impl Syntax {
         (text, line.colored(self.lang.is_none()))
     }
 
-    /// Whether a place of the text is in a comment or a string.
-    pub fn quiet(&self, at: usize) -> bool {
+    /// Whether what stands before a place of the text is a comment (true) or a string; none: it is code.
+    pub fn quiet_at(&self, at: usize) -> Option<bool> {
         let row = self.text.offset_to_point(at.min(self.text.len())).row;
         let col = at - self.text.line_start_offset(row);
-        self.line(row).1.quiet.iter().any(|r| r.start < col && col <= r.end)
+        self.line(row).1.quiet.iter().find(|(r, _)| r.start < col && col <= r.end).map(|q| q.1)
     }
 
     pub fn brackets(&self, row: usize) -> Brackets {
@@ -169,14 +210,42 @@ impl Syntax {
         Brackets { depth: read.depths.get(row).copied().unwrap_or(0), on: read.brackets.get(row).cloned().unwrap_or_default() }
     }
 
+    /// Whether a closing bracket behind this place has no partner (as far down as is read).
+    pub fn alone_after(&self, at: usize, closes: u8) -> bool {
+        let row = self.text.offset_to_point(at).row;
+        let col = at - self.text.line_start_offset(row);
+        self.join(row);
+        let read = self.read.borrow();
+        read.brackets.iter().enumerate().skip(row).any(|(r, line)| line.iter().any(|b| b.byte() == closes && b.alone() && (r > row || b.at >= col)))
+    }
+
+    /// The line of the bracket that one closing at the start of a line's text would belong to, not further up than so many lines.
+    pub fn opener(&self, row: usize, closes: u8, far: usize) -> Option<usize> {
+        self.reach(row);
+        let read = self.read.borrow();
+        let opens = if closes == b')' { b'(' } else { closes - 2 };
+        let mut inside = 0;
+        for above in (row.saturating_sub(far)..row).rev() {
+            for b in read.brackets.get(above)?.iter().rev() {
+                match b.byte() {
+                    byte if byte == closes => inside += 1,
+                    byte if byte == opens && inside == 0 => return Some(above),
+                    byte if byte == opens => inside -= 1,
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
     /// The lines whose blocks a line is in, from the outside in.
     pub fn above(&self, row: usize) -> Vec<usize> {
-        ancestors(&self.text, row, self.tab).into_iter().map(|a| a.0).collect()
+        ancestors(&self.text, row, self.indent.tab_size).into_iter().map(|a| a.0).collect()
     }
 
     /// Whether a line is no longer in the block that another one before it starts.
     pub fn ends(&self, block: usize, line: usize) -> bool {
-        let depth = |row| indent_of(self.text.slice_line(row).chars(), self.tab);
+        let depth = |row| indent_of(self.text.slice_line(row).chars(), self.indent.tab_size);
         depth(line).is_some_and(|d| depth(block).is_some_and(|b| d <= b))
     }
 }
@@ -223,14 +292,14 @@ impl InputHighlighter for Shared {
     }
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange> {
-        folds(text, 0, vec![], usize::MAX, self.0.borrow().tab)
+        folds(text, 0, vec![], usize::MAX, self.0.borrow().indent.tab_size)
     }
 
     /// The blocks around the changed lines, and those that start on them: the editor dropped them all.
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let first = text.offset_to_point(range.start).row;
         let last = text.offset_to_point(range.end.min(text.len())).row;
-        let tab = self.0.borrow().tab;
+        let tab = self.0.borrow().indent.tab_size;
         folds(text, first, ancestors(text, first, tab), last, tab)
     }
 }
@@ -345,120 +414,4 @@ pub fn indent(text: &Rope) -> TabSize {
         }
     }
     TabSize { tab_size: size, hard_tabs: tabs > spaces }
-}
-
-/// What is wrong in a JSON file: where, whether it is an error (else a warning), and the text that says it.
-pub type Problem = (Range<usize>, bool, &'static str);
-
-/// Checks a JSON file as VS Code does "JSON with Comments": comments are fine, a comma before a closing bracket is a warning.
-/// The first error ends it: what follows one is mostly its echo.
-pub fn json_problems(text: &str) -> Vec<Problem> {
-    let b = text.as_bytes();
-    let mut out: Vec<Problem> = vec![];
-    // What is open: an object or an array.
-    let mut open: Vec<u8> = vec![];
-    #[derive(PartialEq, Clone, Copy)]
-    enum Want {
-        Value,
-        /// A property's name, or the end of the object.
-        Name,
-        Colon,
-        /// A comma, or the end of what is open.
-        Next,
-    }
-    let mut want = Want::Value;
-    let mut comma: Option<usize> = None;
-    let mut i = 0;
-    loop {
-        // Blanks and comments.
-        while i < b.len() {
-            if b[i].is_ascii_whitespace() {
-                i += 1;
-            } else if b[i..].starts_with(b"//") {
-                i += b[i..].iter().position(|c| *c == b'\n').unwrap_or(b.len() - i);
-            } else if b[i..].starts_with(b"/*") {
-                match text[i + 2..].find("*/") {
-                    Some(n) => i += n + 4,
-                    None => return [out, vec![(i..b.len(), true, "editor.json.comment")]].concat(),
-                }
-            } else {
-                break;
-            }
-        }
-        let Some(&ch) = b.get(i) else {
-            if !(open.is_empty() && (want == Want::Next || out.is_empty() && b.iter().all(u8::is_ascii_whitespace))) {
-                let key = match want {
-                    Want::Value => "editor.json.value",
-                    Want::Colon => "editor.json.colon",
-                    _ => "editor.json.end",
-                };
-                let from = text[..b.len()].char_indices().next_back().map_or(0, |x| x.0);
-                out.push((from..b.len(), true, key));
-            }
-            return out;
-        };
-        let start = i;
-        let one = |i: usize| i..i + text[i..].chars().next().map_or(1, char::len_utf8);
-        if matches!(ch, b'}' | b']') && open.last() == Some(&(ch - 2)) && (want == Want::Next || want == Want::Name || (ch == b']' && want == Want::Value)) {
-            if let Some(at) = comma.take() {
-                out.push((at..at + 1, false, "editor.json.trailingComma"));
-            }
-            open.pop();
-            (want, i) = (Want::Next, i + 1);
-            continue;
-        }
-        if want == Want::Next {
-            if open.is_empty() {
-                out.push((one(i), true, "editor.json.endOfFile"));
-                return out;
-            }
-            if ch != b',' {
-                out.push((one(i), true, "editor.json.comma"));
-                return out;
-            }
-            comma = Some(i);
-            want = if open.last() == Some(&b'{') { Want::Name } else { Want::Value };
-            i += 1;
-            continue;
-        }
-        if want == Want::Colon {
-            if ch != b':' {
-                out.push((one(i), true, "editor.json.colon"));
-                return out;
-            }
-            (want, i) = (Want::Value, i + 1);
-            continue;
-        }
-        if ch == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            if b.get(i) != Some(&b'"') {
-                out.push((start..i.min(b.len()), true, "editor.json.string"));
-                return out;
-            }
-            i += 1;
-            want = if want == Want::Name { Want::Colon } else { Want::Next };
-        } else if want == Want::Name {
-            out.push((one(i), true, "editor.json.name"));
-            return out;
-        } else if matches!(ch, b'{' | b'[') {
-            open.push(ch);
-            want = if ch == b'{' { Want::Name } else { Want::Value };
-            i += 1;
-        } else {
-            while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'+' | b'-' | b'.' | b'_')) {
-                i += 1;
-            }
-            let word = &text[start..i];
-            let number = word.starts_with(|c: char| c == '-' || c.is_ascii_digit()) && serde_json::from_str::<serde_json::Number>(word).is_ok();
-            if !number && !matches!(word, "true" | "false" | "null") {
-                out.push((if word.is_empty() { one(start) } else { start..i }, true, "editor.json.value"));
-                return out;
-            }
-            want = Want::Next;
-        }
-        comma = None;
-    }
 }

@@ -402,7 +402,7 @@ fn iso_now() -> String {
 // ---------- drawing ----------
 
 fn heading(s: String) -> Div {
-    div().mb(rem(0.625)).text_color(orange()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&s), 0.16, fs(11.0)))
+    div().mb(rem(0.625)).text_color(orange()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&s), 0.16))
 }
 
 fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stateful<Div> {

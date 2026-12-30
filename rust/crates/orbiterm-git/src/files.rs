@@ -219,6 +219,24 @@ pub fn inside(p: &str, roots: &[String]) -> bool {
 
 // ---------- which files the page may read and write ----------
 
+/// Where a file the page asked for was opened from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Origin {
+    Dashboard,
+    Markdown,
+    Git,
+}
+
+impl Origin {
+    pub fn text(self) -> String {
+        t(match self {
+            Origin::Dashboard => "chat.file.origin.dashboard",
+            Origin::Markdown => "chat.file.origin.markdown",
+            Origin::Git => "chat.file.origin.git",
+        })
+    }
+}
+
 /// Why a request was refused.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum Refused {
@@ -227,7 +245,7 @@ pub enum Refused {
     /// Not a text the editor shows (the message names the file).
     NotText(String),
     /// A file asked for needs the user's yes before its first save (the message says where it was opened from).
-    Unconfirmed(String),
+    Unconfirmed(Origin),
     /// Changed on disk since it was read: the user picks.
     Conflict,
     Io(String),
@@ -257,7 +275,7 @@ pub enum Asked {
 pub struct Gate {
     allowed: HashSet<String>,
     writable: HashSet<String>,
-    asked_from: HashMap<String, String>,
+    asked_from: HashMap<String, Origin>,
 }
 
 impl Gate {
@@ -285,9 +303,9 @@ impl Gate {
         let origin = match from {
             Some(from) => {
                 let ok = !is_unc(from) && self.mine(from) && is_markdown(from) && linkable(&p, &tidy(from), home);
-                ok.then(|| t("chat.file.origin.markdown"))
+                ok.then_some(Origin::Markdown)
             }
-            None => inside(&p, roots).then(|| t("chat.file.origin.git")),
+            None => inside(&p, roots).then_some(Origin::Git),
         };
         let origin = origin.ok_or(Refused::NotOpened)?;
         let k = key_of(&p);
@@ -306,11 +324,6 @@ impl Gate {
         self.writable.contains(&key_of(p))
     }
 
-    /// Where a file the page asked for was opened from (for the question).
-    pub fn from_of(&self, p: &str) -> Option<&String> {
-        self.asked_from.get(&key_of(p))
-    }
-
     /// The user agreed to save a file the page asked for (only one it may read).
     pub fn confirm(&mut self, p: &str) {
         if self.mine(p) {
@@ -326,7 +339,7 @@ impl Gate {
     /// The file to write for `p`: one the page asked for must have been confirmed (`confirm`) first.
     pub fn may_write(&self, p: &str) -> Result<String, Refused> {
         let file = self.may_read(p)?;
-        if self.is_writable(p) { Ok(file) } else { Err(Refused::Unconfirmed(self.from_of(p).cloned().unwrap_or_else(|| t("chat.file.origin.dashboard")))) }
+        if self.is_writable(p) { Ok(file) } else { Err(Refused::Unconfirmed(self.asked_from.get(&key_of(p)).copied().unwrap_or(Origin::Dashboard))) }
     }
 }
 
@@ -359,7 +372,7 @@ impl Refused {
         match self {
             Refused::NotOpened => "not a file opened here".into(),
             Refused::NotText(name) => tp("chat.file.err.notText", &[("name", name)]),
-            Refused::Unconfirmed(from) => tp("chat.file.err.unconfirmed", &[("from", from)]),
+            Refused::Unconfirmed(from) => tp("chat.file.err.unconfirmed", &[("from", &from.text())]),
             Refused::Conflict => "changed on disk".into(),
             Refused::Io(e) => e.clone(),
         }

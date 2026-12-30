@@ -16,6 +16,11 @@ impl AutoClosedPairs {
         self.pairs.push((open, close));
     }
 
+    /// ORBITERM: every pair, for the program's own rules.
+    pub(crate) fn all(&self) -> &[(Range<usize>, Range<usize>)] {
+        &self.pairs
+    }
+
     pub(crate) fn contains(&self, open: Range<usize>, close: Range<usize>) -> bool {
         self.pairs
             .iter()

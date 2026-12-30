@@ -2,6 +2,13 @@
 use super::*;
 use orbiterm_ui::ease::{bezier, ease_out};
 
+/// A request's height.
+const REQUEST: f32 = 162.0;
+
+fn request_width(incoming: bool) -> f32 {
+    if incoming { 300.0 } else { 260.0 }
+}
+
 /// The headband's light (`.hb`'s drop-shadow, whose 10 px are the deviation in WebKit): round its plate and the cloth at both sides of it.
 fn band_light(color: Hsla) -> [Div; 3] {
     [(4.0, 20.0, 32.0, 22.0), (36.0, 10.0, 88.0, 42.0), (124.0, 20.0, 32.0, 26.0)]
@@ -49,7 +56,7 @@ impl FriendsPage {
                 .items_end()
                 .gap(u(2.0))
                 .child(div().font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(16.0)).line_height(u(20.0)).text_color(c("hi")).child(value))
-                .child(spaced(&upper(&t(label)), 0.07, u(10.5)).font_weight(FontWeight::SEMIBOLD).text_size(u(10.5)).line_height(u(12.0)).text_color(c("txt3")))
+                .child(spaced(&upper(&t(label)), 0.07).font_weight(FontWeight::SEMIBOLD).text_size(u(10.5)).line_height(u(12.0)).text_color(c("txt3")))
         };
         div()
             .id("me")
@@ -136,7 +143,7 @@ impl FriendsPage {
                                 .font_weight(FontWeight::BLACK)
                                 .text_size(u(10.0))
                                 .tooltip(ui::tip(t("cloud.me.medalTip")))
-                                .child(spaced(&format!("★ {}", t("cloud.me.medal")), 0.1, u(10.0))),
+                                .child(spaced(&format!("★ {}", t("cloud.me.medal")), 0.1)),
                         )
                     })
                     .when(!narrow, |d| d.children(badges.as_ref().map(|b| stat(b.earned.to_string(), "cloud.me.badges"))))
@@ -232,7 +239,7 @@ impl FriendsPage {
             .children(note.map(|n| n.mt(u(-2.0)).text_size(u(12.0)).line_height(u(17.0))))
     }
 
-    pub(super) fn request_card(&self, r: &Request, incoming: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn request_card(&self, r: &Request, incoming: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let (going, fresh) = {
             let s = self.store.read(cx);
             (s.answering.contains(&r.id), s.fresh.contains(&r.id))
@@ -259,7 +266,7 @@ impl FriendsPage {
             )
             .when(incoming, |d| {
                 d.child(div().flex_none().font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::MEDIUM).text_size(u(11.5)).line_height(relative(1.0)).text_color(c("txt3")).child(if fresh {
-                    div().flex().items_center().h(u(18.0)).px(u(6.0)).rounded(u(9.0)).bg(c("accent")).text_color(c("ink")).font_family(sans()).font_weight(FontWeight::BOLD).text_size(u(10.0)).child(spaced(&t("cloud.friends.new"), 0.05, u(10.0)))
+                    div().flex().items_center().h(u(18.0)).px(u(6.0)).rounded(u(9.0)).bg(c("accent")).text_color(c("ink")).font_family(sans()).font_weight(FontWeight::BOLD).text_size(u(10.0)).child(spaced(&t("cloud.friends.new"), 0.05))
                 } else {
                     div().child(data::request_when(r.at))
                 }))
@@ -332,8 +339,8 @@ impl FriendsPage {
             .flex_none()
             .flex_col()
             .gap(u(12.0))
-            .w(u(if incoming { 300.0 } else { 260.0 }))
-            .h(u(162.0))
+            .w(u(request_width(incoming)))
+            .h(u(REQUEST))
             .p(u(14.0))
             .rounded(u(10.0))
             .border_1()
@@ -379,12 +386,26 @@ impl FriendsPage {
         if inc.is_empty() && out.is_empty() {
             return None;
         }
-        let mut row = div().id("requests").flex().flex_none().mt(u(16.0)).mx(u(-8.0)).pt(u(6.0)).px(u(8.0)).pb(u(8.0)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin());
+        let (rem, view) = (window.rem_size(), self.shelf.bounds().size.width);
+        let view = if view > px(0.0) { view } else { window.viewport_size().width };
+        // Where the list's cards begin: the shelf's edge, then behind the first list and the line between the two.
+        let mut start = 8.0;
+        let mut row = div().id("requests").track_scroll(&self.shelf).flex().flex_none().mt(u(16.0)).mx(u(-8.0)).pt(u(6.0)).px(u(8.0)).pb(u(8.0)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin());
         row.style().restrict_scroll_to_axis = Some(true);
         let mut both = [(inc, true), (out, false)].into_iter().filter(|l| !l.0.is_empty()).peekable();
         while let Some((list, incoming)) = both.next() {
             let (title, col, count) = if incoming { ("cloud.friends.requestsTitle", "accent-pale", "accent-soft") } else { ("cloud.friends.waitingTitle", "amber", "dim") };
-            let cards: Vec<AnyElement> = list.iter().map(|r| self.request_card(r, incoming, window, cx)).collect();
+            let step = request_width(incoming) + 12.0;
+            let seen = seen(self.shelf.offset().x, u(start).to_pixels(rem), view, u(step).to_pixels(rem), list.len());
+            let card = |(i, r): (usize, &Request)| {
+                if seen.contains(&i) {
+                    return self.request_card(r, incoming, window, cx);
+                }
+                let card = if incoming { Card::In(r.id.clone()) } else { Card::Out(r.id.clone()) };
+                self.unseen(card, div().flex_none().w(u(request_width(incoming))).h(u(REQUEST)), window).into_any_element()
+            };
+            let cards: Vec<AnyElement> = list.iter().enumerate().map(card).collect();
+            start += step * list.len() as f32 + 13.0;
             row = row.child(div().flex().flex_none().flex_col().gap(u(8.0)).child(section(&t(title), list.len().to_string(), c(col), c(count))).child(div().flex().gap(u(12.0)).children(cards)));
             if both.peek().is_some() {
                 row = row.child(div().flex_none().w(px(1.0)).my(u(6.0)).mx(u(12.0)).bg(ca("accent", 0.18)));

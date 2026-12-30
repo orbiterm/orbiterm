@@ -74,7 +74,7 @@ fn section(s: &Section) -> Div {
         .font_family(sysmono())
         .text_size(r(0.6875))
         .line_height(relative(1.2))
-        .child(div().text_color(c("txt2")).font_weight(FontWeight::BOLD).child(shape::spaced(&upper(&s.title), 0.12, px(0.0))))
+        .child(div().text_color(c("txt2")).font_weight(FontWeight::BOLD).child(shape::spaced(&upper(&s.title), 0.12)))
         .child(div().flex_none().ml_auto().text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).child(s.sum.clone()));
     let items = s.items.iter().zip(&s.warn).map(|(item, warn)| line(item, *warn));
     let list = div().flex().flex_col().gap(r(0.1875)).px(r(0.75)).py(r(0.375)).rounded(r(0.5)).border_1().border_color(ca("accent", 0.18)).bg(black().opacity(0.22)).children(items);

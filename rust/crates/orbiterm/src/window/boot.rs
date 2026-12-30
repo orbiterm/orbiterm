@@ -95,10 +95,10 @@ fn root(shown: f32, logo: impl IntoElement, tag: f32, rules: f32) -> impl IntoEl
                 .text_size(cpx(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(rule(true))
-                .child(ui::shape::spaced(&t("app.boot.tag"), 0.34 - 0.18 * tag, cpx(13.0)))
+                .child(ui::shape::spaced(&t("app.boot.tag"), 0.34 - 0.18 * tag))
                 .child(rule(false)),
         )
-        .child(div().mt(cpx(20.0)).text_size(cpx(11.0)).text_color(c("dim")).child(ui::shape::spaced(&t("app.boot.stat"), 0.04, cpx(11.0))));
+        .child(div().mt(cpx(20.0)).text_size(cpx(11.0)).text_color(c("dim")).child(ui::shape::spaced(&t("app.boot.stat"), 0.04)));
     // Fading, it no longer takes clicks (`pointer-events: none`).
     if shown >= 1.0 {
         d = d.occlude();

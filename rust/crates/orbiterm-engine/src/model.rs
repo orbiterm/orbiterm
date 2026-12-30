@@ -4,7 +4,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 
-use serde::Serialize;
 
 use crate::support::CATS;
 use crate::view::AgentView;
@@ -77,7 +76,7 @@ impl Spark {
 }
 
 /// A tool call that has no result yet: name, category, label, start (ms).
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pending {
     pub n: String,
     pub c: String,
@@ -91,9 +90,8 @@ impl Pending {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Tokens {
-    #[serde(rename = "in")]
     pub input: i64,
     pub out: i64,
     pub cr: i64,

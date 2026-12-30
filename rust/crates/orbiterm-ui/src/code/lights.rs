@@ -4,6 +4,14 @@ use super::*;
 
 /// A text longer than this isn't looked through.
 const BIG: usize = 4_000_000;
+/// No more places than these are lit, from the text's start (Monaco's `LIMIT_FIND_COUNT`).
+const MOST: usize = 999;
+
+fn places(search: Option<Search>, text: &Rope) -> Vec<Range<usize>> {
+    let mut all = search.filter(|_| text.len() <= BIG).map_or(vec![], |s| s.all(&text.to_string()));
+    all.truncate(MOST);
+    all
+}
 
 /// The line a place of the text is on, without its end, and where it starts; none for a line of a minified file, which isn't copied
 /// at every move of the cursor.
@@ -33,8 +41,7 @@ impl Words {
         if self.0.iter().any(|r| r.start <= cursor && cursor <= r.end) {
             return;
         }
-        let search = Search::new(&word, How { case: true, word: true, regex: false }).filter(|_| text.len() <= BIG);
-        self.0 = search.map_or(vec![], |s| s.all(&text.to_string()));
+        self.0 = places(Search::new(&word, How { case: true, word: true, regex: false }), text);
     }
 }
 
@@ -61,7 +68,7 @@ impl Same {
         if self.what == what && self.how == how && self.rev == rev {
             return;
         }
-        self.found = Search::new(&what, how).filter(|_| text.len() <= BIG).map_or(vec![], |s| s.all(&text.to_string()));
+        self.found = places(Search::new(&what, how), text);
         (self.what, self.how, self.rev) = (what, how, rev);
     }
 

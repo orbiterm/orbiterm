@@ -75,7 +75,7 @@ impl Terms {
             let _ = this.update_in(cx, |this, window, cx| match got {
                 Ok(info) => {
                     mine(cx).update(cx, |m, cx| m.set_account(info, cx));
-                    layer::close_sheet(window, cx);
+                    layer::close_view(cx.entity_id(), window, cx);
                 }
                 Err(e) => {
                     this.busy = false;

@@ -324,7 +324,7 @@ fn small(s: String) -> Div {
 
 /// The title of a part of the card.
 fn head(key: &str) -> Div {
-    div().mt(pt(14.0)).mb(pt(4.0)).pt(pt(12.0)).border_t_1().border_color(crate::hair()).text_size(pt(11.0)).line_height(pt(11.0)).font_weight(FontWeight::BOLD).font_family(orbiterm_ui::mono()).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t(key)), 0.12, pt(11.0)))
+    div().mt(pt(14.0)).mb(pt(4.0)).pt(pt(12.0)).border_t_1().border_color(crate::hair()).text_size(pt(11.0)).line_height(pt(11.0)).font_weight(FontWeight::BOLD).font_family(orbiterm_ui::mono()).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t(key)), 0.12))
 }
 
 /// An AI asked for more than it may have.
@@ -419,8 +419,8 @@ impl AiCard {
         };
         let lit = div().absolute().top_0().bottom_0().left(relative(place(m).0)).w(relative(place(m).1)).rounded(pt(5.0)).bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.45)).blur_radius(pt(12.0))]);
         match self.slid.filter(|(_, since)| since.elapsed() < SLIDE) {
-            Some((was, since)) => lit
-                .with_animation(("ai-thumb", since.elapsed().as_millis() as usize / 1000), Animation::new(SLIDE).with_easing(ease::spring), move |d, k| {
+            Some((was, _)) => lit
+                .with_animation(("ai-thumb", was as usize * MODES.len() + m as usize), Animation::new(SLIDE).with_easing(ease::spring), move |d, k| {
                     let ((x, w), (to, wide)) = (place(was), place(m));
                     d.left(relative(x + (to - x) * k)).w(relative(w + (wide - w) * k))
                 })

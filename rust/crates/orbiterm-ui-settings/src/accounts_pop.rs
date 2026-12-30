@@ -271,21 +271,13 @@ impl Render for AccountsPopover {
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(relative(1.4))
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
-                match ev.keystroke.key.as_str() {
-                    "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
-                    "tab" => window.focus_next(cx),
-                    _ => return,
-                }
-                cx.stop_propagation();
-            }))
             .child(
                 div()
                     .flex()
                     .items_end()
                     .justify_between()
                     .mb(u(4.0))
-                    .child(shape::spaced(&shape::upper(&t("accounts.limits.title")), 0.14, u(11.0)).css_font(mono(), 11.0).font_weight(FontWeight::BOLD).text_color(c("accent")))
+                    .child(shape::spaced(&shape::upper(&t("accounts.limits.title")), 0.14).css_font(mono(), 11.0).font_weight(FontWeight::BOLD).text_color(c("accent")))
                     .when(seen > 0.0, |d| d.child(div().mb(u(1.0)).text_color(c("txt3")).css_font(sans(), 11.0).child(tp("accounts.asOf", &[("time", &fmt::hour(seen))])))),
             )
             .children(blocks)

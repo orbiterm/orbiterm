@@ -1,5 +1,5 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ops::Range,
     rc::Rc,
     sync::{Arc, Mutex},
@@ -18,6 +18,7 @@ use super::state::ParagraphRows;
 use crate::text::text_view::{LinkClickHandlerFn, linked_image};
 
 use super::{
+    missing::Missing,
     inline::{Inline, InlineHighlight, InlineState, code_insets, text_runs, text_size_ranges},
     inline_object::{InlineObject, MeasuredInlineObject},
     node::LinkMark,
@@ -70,7 +71,8 @@ pub(super) enum InlineFlowItem {
     Image {
         source: ImageSource,
         link: Option<LinkMark>,
-        title: String,
+        /// ORBITERM: what to show if it is missing, and the colour of that if it isn't the text's.
+        alt: Option<(SharedString, Option<Hsla>)>,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -269,7 +271,6 @@ enum MeasureItem {
         highlights: Arc<[(Range<usize>, InlineHighlight)]>,
     },
     Image {
-        source: ImageSource,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -345,7 +346,7 @@ impl InlineFlow {
         ix: usize,
         source: &ImageSource,
         link: &Option<LinkMark>,
-        _title: &str,
+        missing: Option<Missing>,
         size: Size<Pixels>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> AnyElement {
@@ -355,6 +356,7 @@ impl InlineFlow {
             .max_w(relative(1.))
             .w(size.width)
             .h(size.height)
+            .when_some(missing, |this, missing| this.with_fallback(move || missing.frame(size)))
             .when_some(link.clone(), |this, link| {
                 linked_image(this, link.url, link_click_handler)
             })
@@ -394,17 +396,21 @@ impl Element for InlineFlow {
             rem_size: window.rem_size(),
             line_height: window.line_height(),
         };
-        let image_sizes = measure_items
+        let image_sizes = self
+            .items
             .iter()
             .enumerate()
             .map(|(ix, item)| match item {
-                MeasureItem::Image {
+                InlineFlowItem::Image {
                     source,
+                    alt,
                     width,
                     height,
+                    ..
                 } => Some(measure_image_size(
                     ix,
                     source,
+                    missing(alt, &typography.text_style, window),
                     *width,
                     *height,
                     typography.line_height,
@@ -412,7 +418,7 @@ impl Element for InlineFlow {
                     window,
                     cx,
                 )),
-                MeasureItem::Text { .. } | MeasureItem::Object { .. } => None,
+                InlineFlowItem::Text { .. } | InlineFlowItem::Object { .. } => None,
             })
             .collect::<Vec<_>>();
         let objects = prepare_objects(&measure_items, &typography.text_style, window, cx);
@@ -747,7 +753,7 @@ impl Element for InlineFlow {
                     let InlineFlowItem::Image {
                         source,
                         link,
-                        title,
+                        alt,
                         ..
                     } = &self.items[*item_ix]
                     else {
@@ -760,7 +766,7 @@ impl Element for InlineFlow {
                         elements.len(),
                         source,
                         link,
-                        title.as_str(),
+                        missing(alt, &typography.text_style, window),
                         fragment_size,
                         self.link_click_handler.clone(),
                     );
@@ -863,13 +869,7 @@ impl From<&InlineFlowItem> for MeasureItem {
                 links: links.clone(),
                 highlights: highlights.clone(),
             },
-            InlineFlowItem::Image {
-                source,
-                width,
-                height,
-                ..
-            } => MeasureItem::Image {
-                source: source.clone(),
+            InlineFlowItem::Image { width, height, .. } => MeasureItem::Image {
                 width: *width,
                 height: *height,
             },
@@ -928,20 +928,23 @@ pub(super) fn intrinsic_width(
     window: &mut Window,
     cx: &mut App,
 ) -> Pixels {
-    let items = items.iter().map(MeasureItem::from).collect::<Vec<_>>();
     let line_height = window.line_height();
     let rem_size = window.rem_size();
+    let text_style = window.text_style();
     let images = items
         .iter()
         .enumerate()
         .map(|(ix, item)| match item {
-            MeasureItem::Image {
+            InlineFlowItem::Image {
                 source,
+                alt,
                 width,
                 height,
+                ..
             } => Some(measure_image_size(
                 ix,
                 source,
+                missing(alt, &text_style, window),
                 *width,
                 *height,
                 line_height,
@@ -952,7 +955,8 @@ pub(super) fn intrinsic_width(
             _ => None,
         })
         .collect::<Vec<_>>();
-    layout_flow(&items, &images, &window.text_style(), None, window, cx)
+    let items = items.iter().map(MeasureItem::from).collect::<Vec<_>>();
+    layout_flow(&items, &images, &text_style, None, window, cx)
         .size
         .width
 }
@@ -2137,10 +2141,15 @@ fn push_text_wrap_fragments<'a>(
     }
 }
 
+fn missing(alt: &Option<(SharedString, Option<Hsla>)>, style: &TextStyle, window: &Window) -> Option<Missing> {
+    alt.as_ref().map(|(text, color)| Missing::new(text, TextStyle { color: color.unwrap_or(style.color), ..style.clone() }, window))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn measure_image_size(
     ix: usize,
     source: &ImageSource,
+    missing: Option<Missing>,
     width: Option<DefiniteLength>,
     height: Option<DefiniteLength>,
     line_height: Pixels,
@@ -2151,7 +2160,7 @@ fn measure_image_size(
     let intrinsic_size = if width.is_some() && height.is_some() {
         None
     } else {
-        intrinsic_image_size(ix, source, width, height, window, cx)
+        intrinsic_image_size(ix, source, missing, width, height, window, cx)
     };
     image_size(width, height, intrinsic_size, line_height, rem_size)
 }
@@ -2159,19 +2168,32 @@ fn measure_image_size(
 fn intrinsic_image_size(
     ix: usize,
     source: &ImageSource,
+    missing: Option<Missing>,
     width: Option<DefiniteLength>,
     height: Option<DefiniteLength>,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Size<Pixels>> {
+    // Only asked for when the picture couldn't be loaded.
+    let failed = Rc::new(Cell::new(false));
     let mut element = img(source.clone())
         .id(ix)
         .object_fit(ObjectFit::Contain)
         .max_w(relative(1.))
         .when_some(width, |this, width| this.w(width))
         .when_some(height, |this, height| this.h(height))
+        .with_fallback({
+            let failed = failed.clone();
+            move || {
+                failed.set(true);
+                gpui::Empty.into_any_element()
+            }
+        })
         .into_any_element();
     let measured_size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
+    if let Some(missing) = missing.filter(|_| failed.get()) {
+        return Some(missing.size);
+    }
 
     if measured_size.width <= Pixels::ZERO || measured_size.height <= Pixels::ZERO {
         None
@@ -2265,7 +2287,6 @@ pub(super) fn slice_ranges<T, U>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::SharedUri;
 
     mod frames {
         use super::super::FLOW_LAYOUTS;
@@ -2545,7 +2566,6 @@ mod tests {
             ..Default::default()
         };
         let items = vec![MeasureItem::Image {
-            source: SharedUri::from("https://example.com/photo.png").into(),
             width: None,
             height: None,
         }];
@@ -2607,7 +2627,6 @@ mod tests {
                 highlights: Arc::default(),
             },
             MeasureItem::Image {
-                source: SharedUri::from("https://example.com/badge.png").into(),
                 width: None,
                 height: None,
             },
@@ -2782,7 +2801,6 @@ mod tests {
                 highlights: Arc::default(),
             },
             MeasureItem::Image {
-                source: SharedUri::from("https://example.com/formula.png").into(),
                 width: None,
                 height: None,
             },
@@ -2904,7 +2922,6 @@ mod tests {
         ] {
             let items = vec![
                 MeasureItem::Image {
-                    source: SharedUri::from("https://example.com/icon.png").into(),
                     width: None,
                     height: None,
                 },

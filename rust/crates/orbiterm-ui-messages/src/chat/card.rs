@@ -164,7 +164,7 @@ fn times(who: &Who) -> Div {
         _ => None,
     };
     let one = |(what, how): (String, String)| {
-        let label = div().text_size(u(10.0)).text_color(c("dim")).child(spaced(&what, 0.08, u(10.0)));
+        let label = div().text_size(u(10.0)).text_color(c("dim")).child(spaced(&what, 0.08));
         div().flex().flex_col().gap(u(3.0)).child(label).child(div().font_family(sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).line_height(relative(1.2)).text_color(c("hi")).child(how))
     };
     let strip = div().relative().flex().items_center().gap(u(20.0)).min_h(u(64.0)).px(u(16.0)).py(u(10.0)).bg(ca("deep", 0.85));

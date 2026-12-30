@@ -1,4 +1,5 @@
 //! Reading a diff or a file and making its rows.
+use super::tops::{Room, heights};
 use super::*;
 
 pub(super) fn make(abs: String, text: Arc<str>, toggles: DiffToggles, lang: Option<&'static highlight::Lang>) -> Ready {
@@ -48,7 +49,7 @@ impl DiffPane {
         // The rows again from the text we have: no second git call.
         let (abs, text) = (r.model.abs.clone(), r.text.clone());
         let lang = highlight::language_of(&self.spec.path);
-        self.read(move || State::Ready(Box::new(make(abs, text, toggles, lang))), cx);
+        self.read(move || State::Ready(Arc::new(make(abs, text, toggles, lang))), cx);
     }
 
     pub(super) fn load(&mut self, toggles: DiffToggles, cx: &mut Context<Self>) {
@@ -58,7 +59,7 @@ impl DiffPane {
             move || match diff::diff(&spec.root, &spec.path, spec.staged, &spec.commit) {
                 Err(note) => State::Note { abs: String::new(), note },
                 Ok(d) => match d.diff {
-                    Some(text) if !text.is_empty() => State::Ready(Box::new(make(d.abs, text.into(), toggles, lang))),
+                    Some(text) if !text.is_empty() => State::Ready(Arc::new(make(d.abs, text.into(), toggles, lang))),
                     _ => State::Note { abs: d.abs, note: d.note.unwrap_or_else(|| t("git.ed.noChanges")) },
                 },
             },
@@ -68,19 +69,28 @@ impl DiffPane {
 
     pub(super) fn read(&mut self, job: impl FnOnce() -> State + Send + 'static, cx: &mut Context<Self>) {
         self.seq += 1;
-        let seq = self.seq;
+        let (seq, room, texts) = (self.seq, self.room(), cx.text_system().clone());
         cx.spawn(async move |this, cx| {
-            let state = cx.background_executor().spawn(async move { job() }).await;
+            let job = async move {
+                let state = job();
+                let high = match (&state, room) {
+                    (State::Ready(r), Some(room)) => Some((heights(r, &room, &texts), room)),
+                    _ => None,
+                };
+                (state, high)
+            };
+            let (state, high) = cx.background_executor().spawn(job).await;
             let _ = this.update(cx, |this, cx| {
                 if seq == this.seq {
-                    this.finish(state, cx);
+                    this.finish(state, high, cx);
                 }
             });
         })
         .detach();
     }
 
-    pub(super) fn finish(&mut self, state: State, cx: &mut Context<Self>) {
+    /// `high`: the rows' heights in a room, if it had one.
+    fn finish(&mut self, state: State, high: Option<(Vec<f32>, Room)>, cx: &mut Context<Self>) {
         let was = matches!(self.state, State::Ready(_)).then(|| self.scroll().0);
         let same = match (&self.state, &state) {
             (State::Ready(a), State::Ready(b)) => a.text == b.text,
@@ -90,7 +100,10 @@ impl DiffPane {
         self.state = state;
         self.list.reset_with_uniform_height(count, px(self.line_h));
         self.fitted = (0.0, 0.0);
-        self.fit(cx);
+        match high {
+            Some((high, room)) if self.room().as_ref() == Some(&room) => self.stand(&high, &room, cx),
+            _ => self.fit(cx),
+        }
         match was {
             Some(top) => self.list.scroll_by(px(top)),
             None if count > 0 => self.first = Some(0),

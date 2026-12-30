@@ -8,9 +8,10 @@ mod deleteview;
 mod mergeview;
 
 use data::*;
-use crate::look::{code_font, u};
+use crate::flow::{Line, Piece, flow, lower};
+use crate::look::{cpx, u};
 use crate::parts_sheet::*;
-use crate::worktree_ui::{self as app, ShipAi};
+use crate::worktree_ui::{self as app, Asked, ShipAi};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState};
@@ -24,9 +25,9 @@ use orbiterm_git::ship_state::{Ship, ShipEvent};
 use orbiterm_git::text::{and_list, here, list, pl, trash_name};
 use orbiterm_git::worktrees::{self, StepState};
 use orbiterm_model::streamer;
-use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::gradient;
 use orbiterm_ui::announce::{Weight, announce};
-use orbiterm_ui::{c, ca, kbd, layer, shape};
+use orbiterm_ui::{c, ca, layer, line, mono, shape};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -62,15 +63,20 @@ struct Fail {
 pub struct ShipSheet {
     kind: ShipKind,
     top: String,
-    /// The chat whose header asked.
-    from: Option<String>,
+    /// The terminal whose head asked.
+    from: Option<Asked>,
     data: Option<Rc<Data>>,
     phase: Phase,
     /// The pull request's title, or the message of the commit before a merge.
     line: Entity<InputState>,
     text: Entity<TextareaState>,
+    /// How high its field is, and where the corner of it was taken.
+    area: f32,
+    pull: Option<Pixels>,
     into: String,
     menu: bool,
+    /// The lines of its menu, for the arrow keys.
+    rows: Vec<FocusHandle>,
     also_branch: bool,
     steps: Vec<String>,
     names: Vec<&'static str>,
@@ -87,6 +93,8 @@ pub struct ShipSheet {
     _subs: Vec<Subscription>,
 }
 
+const AREA: f32 = 84.0;
+
 thread_local! {
     static OPEN: RefCell<Vec<(WindowId, WeakEntity<ShipSheet>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -100,15 +108,15 @@ pub fn on_ship_event(event: &ShipEvent, cx: &mut App) {
     }
 }
 
-/// Opens one of the sheets for a worktree's folder, instead of the one its window shows; `from`: the chat it was asked from.
-pub(crate) fn open_sheet(kind: ShipKind, top: &str, from: Option<&str>, window: &mut Window, cx: &mut App) {
+/// Opens one of the sheets for a worktree's folder, instead of the one its window shows; `from`: the terminal it was asked from.
+pub(crate) fn open_sheet(kind: ShipKind, top: &str, from: Option<Asked>, window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let open = OPEN.with(|o| o.borrow().iter().find(|(w, s)| *w == id && s.upgrade().is_some()).and_then(|(_, s)| s.upgrade()));
     if let Some(open) = open.filter(|_| layer::has_sheet(window, cx)) {
         if open.read(cx).busy() {
             return;
         }
-        layer::close_sheet(window, cx);
+        layer::close_view(open.entity_id(), window, cx);
     }
     let view = cx.new(|cx| ShipSheet::new(kind, top, from, window, cx));
     OPEN.with(|o| {
@@ -120,9 +128,9 @@ pub(crate) fn open_sheet(kind: ShipKind, top: &str, from: Option<&str>, window: 
 }
 
 impl ShipSheet {
-    fn new(kind: ShipKind, top: &str, from: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kind: ShipKind, top: &str, from: Option<Asked>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let line = cx.new(|cx| InputState::new(window, cx));
-        let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(4, 8));
+        let text = cx.new(|cx| TextareaState::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&line, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.enter(window, cx),
@@ -133,13 +141,16 @@ impl ShipSheet {
         let mut me = ShipSheet {
             kind,
             top: top.to_string(),
-            from: from.map(String::from),
+            from,
             data: None,
             phase: Phase::Load,
             line,
             text,
+            area: AREA,
+            pull: None,
             into: String::new(),
             menu: false,
+            rows: vec![],
             also_branch: false,
             steps: vec![],
             names: vec![],
@@ -164,16 +175,14 @@ impl ShipSheet {
         let k = &ev.keystroke;
         match k.key.as_str() {
             "escape" => self.cancel(window, cx),
-            "up" | "down" if self.menu => {
-                let all = self.data.as_ref().and_then(|d| d.create.as_ref()).map(|c| c.into.clone()).unwrap_or_default();
-                if let Some(i) = all.iter().position(|b| *b == self.into) {
-                    self.into = all[(i + if k.key == "down" { 1 } else { all.len() - 1 }) % all.len()].clone();
-                    cx.notify();
-                }
+            "up" | "down" if self.menu && !self.rows.is_empty() => {
+                let (n, at) = (self.rows.len(), self.rows.iter().position(|r| r.is_focused(window)).unwrap_or(0));
+                window.focus(&self.rows[(at + if k.key == "down" { 1 } else { n - 1 }) % n], cx);
             }
             "enter" if self.menu => {
-                self.menu = false;
-                cx.notify();
+                if let Some(i) = self.rows.iter().position(|r| r.is_focused(window)) {
+                    self.pick_into(i, window, cx);
+                }
             }
             // A button is pressed by it; anywhere else it is the sheet's main thing.
             "enter" if !self.stops.any(window) => self.enter(window, cx),
@@ -185,13 +194,23 @@ impl ShipSheet {
 
     // ---------- drawing ----------
 
+    fn title(&self, d: &Data) -> String {
+        match (self.kind, &d.s.pr) {
+            (ShipKind::Create, _) => t("ship.create.title"),
+            (ShipKind::Merge, _) => tp("ship.merge.title", &[("base", &d.nm(&d.s.base))]),
+            (ShipKind::PrMerge, Some(pr)) => tp("ship.pr.titleN", &[("number", &pr.number.to_string())]),
+            (ShipKind::PrMerge, None) => t("ship.pr.title"),
+            (ShipKind::Delete, _) => tp("ship.del.title", &[("branch", &d.nm(&d.s.branch))]),
+        }
+    }
+
     fn press(cx: &Context<Self>, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |this, _, window, cx| f(this, window, cx))
     }
 
     fn cancel_btn(&mut self, text: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let f = self.stops.get("close", cx);
-        btn("close", Btn::Glass, t(text), &f, self.busy()).on_click(Self::press(cx, |this, window, cx| {
+        let f = self.stops.get("close", !self.busy(), cx);
+        btn("close", Btn::Glass, None, t(text), &f, self.busy()).on_click(Self::press(cx, |this, window, cx| {
             this.menu = false;
             this.cancel(window, cx)
         }))
@@ -200,54 +219,36 @@ impl ShipSheet {
     /// The main button: what it says now and while it works.
     fn go_btn(&mut self, text: String, working: &str, kind: Btn, cx: &mut Context<Self>) -> Stateful<Div> {
         let (busy, off) = (self.busy(), self.off());
-        let f = self.stops.get("go", cx);
-        btn("go", kind, if busy { t(working) } else { text }, &f, busy || off)
-            .map(|d| match (busy, kind) {
-                (true, _) => d.child(ring("go-ring", 13.0, c("ink"), cx)),
-                (_, Btn::Go) if !off => d.child(enter_key()),
-                _ => d,
-            })
+        let f = self.stops.get("go", !busy && !off, cx);
+        btn("go", kind, busy.then(|| button_ring(cx).into_any_element()), if busy { t(working) } else { text }, &f, busy || off)
+            // Deleting has no key where it is stopped; the others keep theirs, dimmed.
+            .when(!busy && kind == Btn::Go && !(off && self.kind == ShipKind::Delete), |d| d.child(enter_key()))
             .when(!busy && !off, |d| d.on_click(Self::press(cx, Self::main)))
     }
 
     fn left_btn(&mut self, id: &'static str, art_of: Option<&'static str>, text: String, cx: &mut Context<Self>, f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
-        let focus = self.stops.get(id, cx);
-        let b = btn(id, Btn::Glass, text, &focus, false).children(art_of.map(|a| art(a, 13.0, c("accent-soft")))).on_click(Self::press(cx, f));
+        let focus = self.stops.get(id, true, cx);
+        let b = btn(id, Btn::Glass, art_of.map(|a| art(a, 12.8, c("txt")).into_any_element()), text, &focus, false).on_click(Self::press(cx, f));
         div().flex().flex_1().child(b)
     }
-}
-
-/// "repo · from ⎇ branch → ⎇ base"
-fn sub(repo: &str, words: &str, branches: Vec<String>) -> AnyElement {
-    let mut line = div().flex().min_w_0().gap(u(4.0)).child(strong(repo.to_string())).child(div().flex_none().child(words.to_string()));
-    for (i, b) in branches.iter().enumerate() {
-        if i > 0 {
-            line = line.child(div().flex_none().child("\u{2192}"));
-        }
-        line = line.child(branch(b));
-    }
-    line.into_any_element()
-}
-
-fn hint(text: String) -> AnyElement {
-    div().mt(u(6.0)).text_size(u(12.0)).text_color(c("txt3")).child(text).into_any_element()
 }
 
 fn foot() -> Div {
     div().flex().items_center().justify_end().gap(u(8.0))
 }
 
-fn mark(color: Hsla) -> Div {
-    div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().border_1().border_color(color.opacity(0.6))
+fn mark(color: Hsla, line: f32) -> Div {
+    let line = BoxShadow { color, offset: Point::default(), blur_radius: px(0.0), spread_radius: cpx(line), inset: true };
+    div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().shadow(vec![line])
 }
 fn mark_ok() -> Div {
-    mark(c("accent-soft")).bg(ca("accent-soft", 0.18)).child(art(CHECK, 10.0, c("accent-soft")))
+    mark(ca("accent-soft", 0.6), 1.0).bg(ca("accent-soft", 0.18)).child(art(CHECK, 10.0, c("accent-soft")))
 }
 fn mark_bad() -> Div {
-    mark(c("red")).bg(ca("red", 0.16)).child(art(CROSS, 10.0, c("red")))
+    mark(ca("red", 0.6), 1.0).bg(ca("red", 0.16)).child(art(CROSS, 10.0, c("red")))
 }
 fn mark_none() -> Div {
-    mark(c("dim2"))
+    mark(c("dim2"), 1.5)
 }
 
 impl Focusable for ShipSheet {
@@ -257,19 +258,20 @@ impl Focusable for ShipSheet {
 }
 
 impl Render for ShipSheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        unzoomed(Self::draw, cx)
+    }
+}
+
+impl ShipSheet {
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.stops.begin();
         let busy = self.busy();
         let loading = matches!(self.phase, Phase::Load);
-        let (body, foot) = match self.data.clone().filter(|_| !loading) {
-            None => {
-                let art_of = match self.kind {
-                    ShipKind::Create => PULL,
-                    ShipKind::Delete => TRASH,
-                    _ => MERGE,
-                };
-                (vec![head(art_of, t("ship.oneMoment"), div().into_any_element())], None)
-            }
+        let data = self.data.clone().filter(|_| !loading);
+        let title = data.as_ref().map_or_else(|| t("ship.oneMoment"), |d| self.title(d));
+        let (body, foot) = match data {
+            None => (vec![head(PULL, title.clone(), None).mb_0().into_any_element()], None),
             Some(d) => {
                 let (body, foot) = match self.kind {
                     ShipKind::Create => self.create_view(&d, window, cx),
@@ -281,11 +283,23 @@ impl Render for ShipSheet {
             }
         };
         let this = cx.weak_entity();
-        stage(card(496.0, busy || loading, &self.scroll, body, foot, cx), move |window, cx| {
+        let under = self.from.as_ref().and_then(|f| app::host(cx)?.place(&f.session, window, cx));
+        let place = under.map_or(Place::Alone, Place::Hanging);
+        stage(place, card(place, &title, 496.0, busy, &self.scroll, body, foot, cx), move |window, cx| {
             let _ = this.update(cx, |this, cx| this.cancel(window, cx));
         })
         .track_focus(&self.focus)
         .on_key_down(cx.listener(Self::key))
-        .backdrop(3.0, 1.0, px(0.0))
+        .when_some(self.pull, |d, from| {
+            d.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                this.area = ((ev.position.y - from) / cpx(1.0)).clamp(AREA, 160.0);
+                cx.notify();
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.pull = None;
+                cx.notify();
+            }))
+        })
+        .into_any_element()
     }
 }

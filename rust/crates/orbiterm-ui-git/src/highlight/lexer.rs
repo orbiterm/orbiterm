@@ -5,7 +5,8 @@ mod shell;
 mod special;
 
 use super::*;
-use script::Tags;
+use markup::Part;
+use script::{MODIFIERS, Tags};
 use shell::mark;
 
 pub(super) fn is_word(c: char) -> bool {
@@ -27,6 +28,16 @@ pub(super) const NAMES_FUNC: &[&str] = &["function", "func", "fn", "def", "fun",
 
 pub(super) const NAMES_TYPE: &[&str] = &["class", "struct", "enum", "interface", "trait", "type", "protocol", "extension", "actor", "record", "union", "namespace", "module", "mod", "typealias", "model"];
 
+/// So much of a line the rules look at before and behind a word: a packed file is one line.
+const NEAR: usize = 2000;
+/// So many pieces of code inside one another (`$($($(…`) are read; what is deeper has no colours.
+const DEEPEST: usize = 16;
+
+/// What stands before `from` and behind `to`.
+pub(super) fn around(line: &str, from: usize, to: usize) -> (&str, &str) {
+    (&line[line.floor_char_boundary(from.saturating_sub(NEAR))..from], &line[to..line.ceil_char_boundary(to + NEAR)])
+}
+
 pub(super) struct Lexer<'a> {
     pub(super) line: &'a str,
     pub(super) lang: &'static Lang,
@@ -40,7 +51,11 @@ pub(super) struct Lexer<'a> {
     pub(super) text: Option<u32>,
     /// It is in a string's `$(…)`: signs without a colour have the string's.
     pub(super) quoted: bool,
-    pub(super) tags: Tags,
+    /// How many pieces of code this one stands inside of.
+    deep: usize,
+    tags: Tags,
+    /// Style sheets: the piece of the line the lexer is in.
+    part: Option<Part>,
 }
 
 /// C#'s names of types: after `using` and `new`, in an attribute. The outer None: another rule says it.
@@ -73,7 +88,7 @@ fn placeholder(id: &str, rest: &str) -> Option<usize> {
 
 impl<'a> Lexer<'a> {
     pub(super) fn new(line: &'a str, lang: &'static Lang) -> Self {
-        Lexer { line, lang, at: 0, runs: vec![], params: 0, command: true, list: false, text: None, quoted: false, tags: Tags::default() }
+        Lexer { line, lang, at: 0, runs: vec![], params: 0, command: true, list: false, text: None, quoted: false, deep: 0, tags: Tags::default(), part: None }
     }
 
     fn rest(&self) -> &'a str {
@@ -85,6 +100,8 @@ impl<'a> Lexer<'a> {
     }
 
     fn to(&mut self, end: usize, kind: Option<Kind>) {
+        // A quote inside a bracket may have run past the bracket's end.
+        let end = end.max(self.at);
         if let Some(k) = kind.filter(|_| end > self.at) {
             match self.runs.last_mut() {
                 Some((r, last)) if *last == k && r.end == self.at => r.end = end,
@@ -94,11 +111,11 @@ impl<'a> Lexer<'a> {
         self.at = end;
     }
 
-    /// Where the bracket that opens at `from` closes on this line.
+    /// Where the bracket that opens at `from` closes on this line, if it isn't far.
     fn closing(&self, from: usize) -> Option<usize> {
         let mut depth = 0;
         let mut quote = None;
-        for (i, b) in self.line.bytes().enumerate().skip(from) {
+        for (i, b) in self.line.bytes().enumerate().skip(from).take(NEAR) {
             match (quote, b) {
                 (Some(q), _) if q == b => quote = None,
                 (Some(_), _) => {}
@@ -118,9 +135,13 @@ impl<'a> Lexer<'a> {
 
     /// The code between two places, as a line of its own.
     fn inner(&mut self, end: usize) {
+        if self.deep == DEEPEST {
+            return self.to(end, None);
+        }
         let from = self.at;
         let mut inner = Lexer::new(&self.line[from..end], self.lang);
         inner.quoted = self.quoted;
+        inner.deep = self.deep + 1;
         inner.go(&mut State::Code);
         self.runs.extend(inner.runs.into_iter().map(|(r, k)| (r.start + from..r.end + from, k)));
         self.at = end;
@@ -175,6 +196,40 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// What the line before left open goes on; false: nothing is.
+    fn goes_on(&mut self, state: &mut State) -> bool {
+        let lang = self.lang;
+        match *state {
+            State::Block | State::Doc => {
+                let close = lang.block.map_or("", |b| b.1);
+                let end = self.rest().find(close).map_or(self.line.len(), |p| self.at + p + close.len());
+                let ends = self.rest().contains(close);
+                if *state == State::Doc { self.doc(end) } else { self.to(end, Some(Kind::Comment)) }
+                if ends {
+                    *state = State::Code;
+                }
+            }
+            State::Here(word) => {
+                if mark(self.line.trim()) == word {
+                    self.to(self.line.len(), None);
+                    *state = State::Code;
+                } else {
+                    self.to(self.line.len(), Some(Kind::String));
+                }
+            }
+            State::Multi(q, triple) => {
+                // The quote's own kind of string: only a backtick has code in it here.
+                let code = (q == '`' && lang.id != "go").then_some(("${", Kind::String));
+                if self.string(q, triple, code) {
+                    *state = State::Code;
+                }
+            }
+            State::Tag => self.tag(state),
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn go(&mut self, state: &mut State) {
         let lang = self.lang;
         if lang.family == Family::Css {
@@ -189,41 +244,7 @@ impl<'a> Lexer<'a> {
                 self.to(self.at + self.next().len_utf8(), None);
                 continue;
             }
-            match *state {
-                State::Block | State::Doc => {
-                    let close = lang.block.map_or("", |b| b.1);
-                    let end = self.rest().find(close).map_or(self.line.len(), |p| self.at + p + close.len());
-                    let ends = self.rest().contains(close);
-                    if *state == State::Doc { self.doc(end) } else { self.to(end, Some(Kind::Comment)) }
-                    if ends {
-                        *state = State::Code;
-                    }
-                    continue;
-                }
-                State::Here(word) => {
-                    if mark(self.line.trim()) == word {
-                        self.to(self.line.len(), None);
-                        *state = State::Code;
-                    } else {
-                        self.to(self.line.len(), Some(Kind::String));
-                    }
-                    continue;
-                }
-                State::Multi(q, triple) => {
-                    // The quote's own kind of string: only a backtick has code in it here.
-                    let code = (q == '`' && lang.id != "go").then_some(("${", Kind::String));
-                    if self.string(q, triple, code) {
-                        *state = State::Code;
-                    }
-                    continue;
-                }
-                State::Tag => {
-                    self.tag(state);
-                    continue;
-                }
-                _ => {}
-            }
-            if self.tag_text() {
+            if self.goes_on(state) || self.tag_text() {
                 continue;
             }
             let ch = self.next();
@@ -330,7 +351,7 @@ impl<'a> Lexer<'a> {
         let first = self.next().len_utf8();
         let end = self.rest()[first..].find(|c: char| !more(c)).map_or(self.line.len(), |e| start + first + e);
         let word = &self.line[start..end];
-        let (before, after) = (&self.line[..start], &self.line[end..]);
+        let (before, after) = around(self.line, start, end);
         let trimmed = before.trim_end();
         let prev = trimmed.rsplit(|c: char| !is_word(c)).next().unwrap_or("");
         let prev_sign = trimmed.chars().next_back().unwrap_or(' ');
@@ -362,7 +383,7 @@ impl<'a> Lexer<'a> {
             let to = after[marks..].get(1..).and_then(|a| a.find(&close)).map_or(self.line.len(), |e| end + marks + 1 + e + close.len());
             return self.to(to, Some(Kind::String));
         }
-        self.to(end, kind);
+        self.to(end, if lang.family == Family::Json { kind.or(Some(Kind::Wrong)) } else { kind });
         // Rust's macros.
         if lang.id == "rust" && kind.is_none() && after.starts_with('!') && !after.starts_with("!=") {
             self.at = start;
@@ -439,7 +460,9 @@ impl<'a> Lexer<'a> {
         }
         if self.at < self.params && !lang.red.contains(&w) && !dotted {
             let name = match lang.params {
-                Params::First => id == "go" || matches!(prev_sign, '(' | ',' | '{' | '[') || before.ends_with("..."),
+                // constructor(private readonly name: string)
+                Params::First if js && MODIFIERS.contains(&w) && next.starts_with(|c: char| is_word(c)) => return Some(Kind::Keyword),
+                Params::First => id == "go" || matches!(prev_sign, '(' | ',' | '{' | '[') || before.ends_with("...") || js && MODIFIERS.contains(&prev) && next.starts_with([':', '?', '=', ',', ')']),
                 _ => next.starts_with([',', ')', '=']) && (!prev.is_empty() || matches!(prev_sign, '>' | '*' | ']' | '&')) && !matches!(prev_sign, '=' | '('),
             };
             if name {

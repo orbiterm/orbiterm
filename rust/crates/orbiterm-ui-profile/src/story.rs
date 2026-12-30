@@ -159,7 +159,7 @@ impl Story {
             // Else the keyboard would stay with a view that is gone.
             let _ = page.view.focus_parent();
         }
-        layer::close_sheet(window, cx);
+        layer::close_view(cx.entity_id(), window, cx);
         wrapped::closed(cx);
     }
 

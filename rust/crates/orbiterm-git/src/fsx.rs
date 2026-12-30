@@ -156,10 +156,10 @@ pub fn existing_folder_of(file: &str) -> Option<String> {
 
 /// The path of `file` in `root`, when it's inside it (worked out from the names alone, as git takes them).
 pub fn inside(root: &str, file: &str) -> Option<String> {
-    if file.starts_with('/') {
+    let f = slashes(file);
+    if f.starts_with('/') {
         return None;
     }
-    let f = if cfg!(windows) { file.replace('\\', "/") } else { file.to_string() };
     #[cfg(windows)]
     {
         // A drive, a stream or a name Windows trims ("a.", "a ") is another file than the one the text names.

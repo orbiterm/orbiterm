@@ -62,7 +62,7 @@ pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
             Tile::Off => filled(d, true),
             Tile::Normal => filled(d.shadow(vec![shade(ca("accent", 0.26), 0.375, 1.25)]), false),
         })
-        .child(div().relative().child(shape::spaced(&shape::upper(letter), -0.04, r(size * 0.46))))
+        .child(div().relative().child(shape::spaced(&shape::upper(letter), -0.04)))
 }
 
 /// Who shares, an arc, and the project that waits: an invite in one picture.

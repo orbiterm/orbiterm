@@ -3106,9 +3106,16 @@ extern "C" fn handle_key_event(
                 return handled;
             }
 
+            crate::events::offer_key(key_equivalent);
             let handled = run_callback(PlatformInput::KeyDown(key_down_event.clone()));
+            let left = crate::events::key_was_left();
             if handled == Bool::YES {
                 return Bool::YES;
+            }
+            // ORBITERM: `leave_to_system`: the plain key down that follows isn't the same key again.
+            if left {
+                window_state.as_ref().lock().last_key_equivalent = None;
+                return Bool::NO;
             }
 
             if key_down_event.is_held

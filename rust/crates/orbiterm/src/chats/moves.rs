@@ -151,8 +151,11 @@ impl ChatsView {
     /// A row or a whole folder `high` em, shrinking away when it is among those that leave.
     pub(super) fn leaving(&self, key: &str, high: f32, part: Div) -> AnyElement {
         match &self.moving {
+            // It takes no clicks any more: a second one on the button would bring it back.
             Some(Moving::Leave(all)) if all.contains(key) => part
+                .relative()
                 .overflow_hidden()
+                .child(div().absolute().inset_0().cursor_default().block_mouse_except_scroll())
                 .with_animation(("leaving", self.turn), Animation::new(SHRINK).with_easing(ease::ease_in_out), move |d, k| d.max_h(em(high * (1.0 - k))).opacity(1.0 - k))
                 .into_any_element(),
             _ => part.into_any_element(),

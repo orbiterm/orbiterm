@@ -60,7 +60,7 @@ pub(super) fn gleam(k: f32, to: f32, strength: f32, seen: f32, round: f32) -> im
 
 /// "DISPLAYED", over the badge's name.
 fn displayed() -> Div {
-    orbiterm_ui::shape::spaced(&t("badges.displayed"), 0.16, p(10.0)).text_color(rgb(MUTED)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(10.0)).line_height(p(12.0))
+    orbiterm_ui::shape::spaced(&t("badges.displayed"), 0.16).text_color(rgb(MUTED)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(10.0)).line_height(p(12.0))
 }
 
 impl Render for Showcase {

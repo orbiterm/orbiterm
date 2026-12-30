@@ -262,6 +262,7 @@ impl Workspace {
         self.used.retain(|u| !ids.contains(u));
         self.drop_reader(|over| ids.contains(&over), cx);
         self.rename = self.rename.take().filter(|r| !ids.contains(&r.0));
+        self.badge = self.badge.take().filter(|b| !ids.contains(&b.0));
         let (gone, stay) = std::mem::take(&mut self.panes).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
         self.panes = stay;
         // The rest is a window for the first of them.

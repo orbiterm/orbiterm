@@ -60,7 +60,7 @@ pub struct GitSession {
 }
 
 /// What a folder is of a git repo.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorktreeInfo {
     /// The main repo's folder, and the root of the working copy the folder is in.
     pub main: String,

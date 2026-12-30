@@ -1,19 +1,25 @@
 //! One open file in the editor card (file-editor.js): the text with VS Code's looks and keys, its find and go-to-line bars, or
 //! a Markdown file as it reads.
 
+mod color;
 mod overlays;
 mod palette;
 mod preview;
+mod problems;
 mod suggest;
 
+use color::Picker;
+use overlays::beside;
 use preview::*;
+use problems::Problems;
 use suggest::*;
-use orbiterm_ui::codicon::ci;
+use orbiterm_ui::codicon::{ci, ci_sized};
 use crate::fileedit::Files;
 use crate::highlight::{self, Lang};
 use crate::look::{self, u};
-use crate::parts::Act as _;
-use crate::syntax::{self, Problem, Shared, Syntax};
+use crate::parts::{Act as _, bare};
+use crate::syntax::{self, Shared, Syntax};
+use crate::typing;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{
@@ -56,7 +62,8 @@ pub struct FileView {
     /// The file's name, for the language's one in the status bar.
     name: String,
     indent: TabSize,
-    problems: Vec<Problem>,
+    problems: Problems,
+    color: Option<Picker>,
     /// The find bar, the minimap, the marks of what the cursor is on, the keys for whole lines.
     tools: Entity<Tools>,
     /// The text's length after the last edit, and after one that nobody typed: a word taken from the list, what the disk says.
@@ -73,8 +80,6 @@ pub struct FileView {
     seq: u64,
     /// Typed since the mouse moved: what it lies over isn't told.
     typed: bool,
-    /// The problem F8 went to: it is told until the cursor leaves it.
-    told: Option<usize>,
     _subs: Vec<Subscription>,
 }
 
@@ -114,7 +119,8 @@ impl FileView {
             let shared = syntax.clone();
             s.set_highlighter_factory(Rc::new(move |_| Some(Box::new(Shared(shared.clone())))), cx);
             indent = syntax::indent(&text.into());
-            syntax.borrow_mut().tab = indent.tab_size;
+            syntax.borrow_mut().indent = indent;
+            s.set_typing(typing::typing(syntax.clone(), name));
             s.set_value(text.to_string(), window, cx);
             s.set_tab_size(indent, cx);
         });
@@ -154,7 +160,8 @@ impl FileView {
             lang,
             name: name.to_owned(),
             indent,
-            problems: vec![],
+            problems: Problems::default(),
+            color: None,
             tools,
             len: text.len(),
             accepted: None,
@@ -166,7 +173,6 @@ impl FileView {
             share: None,
             seq: 0,
             typed: false,
-            told: None,
             _subs: subs,
         };
         me.comment(cx);
@@ -183,7 +189,10 @@ impl FileView {
     /// The file has another name now (a new one was saved): its language's colours.
     fn named(&mut self, name: &str, cx: &mut Context<Self>) {
         name.clone_into(&mut self.name);
-        self.state.update(cx, |s, _| s.set_accessibility(spoken(name)));
+        self.state.update(cx, |s, _| {
+            s.set_accessibility(spoken(name));
+            s.set_typing(typing::typing(self.syntax.clone(), name));
+        });
         let lang = highlight::language_of(name);
         if lang.map(|l| l.id) == self.lang.map(|l| l.id) {
             return;
@@ -216,7 +225,8 @@ impl FileView {
         let text = self.state.read(cx).text().to_string();
         let _ = self.files.update(cx, |f, cx| f.edited(id, &text, win, cx));
         self.check(cx);
-        (self.typed, self.told) = (true, None);
+        self.keep_color(true, cx);
+        self.typed = true;
         self.suggest_typed(&text, window, cx);
         cx.notify();
     }
@@ -226,56 +236,12 @@ impl FileView {
         if self.sug.as_ref().is_some_and(|s| s.cursor != self.state.read(cx).cursor()) && self.state.read(cx).text().len() == self.len {
             self.sug = None;
         }
+        self.hovered(cx);
+        self.keep_color(false, cx);
         // The caret's blinking is the editor's own business: the card draws again only for these.
         cx.notify();
     }
 
-    /// A JSON file's problems, a moment after the last key.
-    fn check(&mut self, cx: &mut Context<Self>) {
-        self.seq += 1;
-        if self.lang.is_none_or(|l| !l.id.starts_with("json")) {
-            if !self.problems.is_empty() {
-                self.found(vec![], cx);
-            }
-            return;
-        }
-        let (seq, text) = (self.seq, self.state.read(cx).text().clone());
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(300)).await;
-            if this.update(cx, |this, _| this.seq == seq).unwrap_or(false) {
-                let problems = cx.background_executor().spawn(async move { syntax::json_problems(&text.to_string()) }).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.seq == seq {
-                        this.found(problems, cx);
-                    }
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn found(&mut self, problems: Vec<Problem>, cx: &mut Context<Self>) {
-        self.problems = problems;
-        let marks = self.problems.iter().map(|(r, bad, _)| (r.clone(), *bad)).collect();
-        self.tools.update(cx, |t, cx| t.problems(marks, cx));
-        let list: Vec<Diagnostic> = self.state.update(cx, |s, _| {
-            let text = s.text();
-            let place = |at: usize| text.offset_to_position(at.min(text.len()));
-            self.problems.iter().map(|(r, bad, key)| Diagnostic::new(place(r.start)..place(r.end), t(key)).with_severity(if *bad { DiagnosticSeverity::Error } else { DiagnosticSeverity::Warning })).collect()
-        });
-        self.state.update(cx, |s, cx| {
-            let text = s.text().clone();
-            if let Some(set) = s.diagnostics_mut() {
-                set.reset(&text);
-                set.extend(list);
-            }
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    /// What the file on the disk says now: only the part that differs is put in, as one step to undo, with the cursor and the
-    /// place on the screen left where they are.
     pub(crate) fn set_text(&mut self, new: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !code::put_text(&self.state, new, window, cx) {
             return;
@@ -339,8 +305,8 @@ impl FileView {
         let s = self.state.read(cx);
         let (at, sel) = (s.cursor_position(), s.selected_range());
         Facts {
-            errors: self.problems.iter().filter(|p| p.1).count(),
-            warnings: self.problems.iter().filter(|p| !p.1).count(),
+            errors: self.problems.count(true),
+            warnings: self.problems.count(false),
             preview: self.mode(cx) == Mode::Preview,
             line: at.line + 1,
             col: at.character + 1,
@@ -348,17 +314,6 @@ impl FileView {
             indent: tp(if self.indent.hard_tabs { "editor.indent.tab" } else { "editor.indent.spaces" }, &[("n", &self.indent.tab_size.to_string())]),
             language: highlight::label_of(&self.name),
         }
-    }
-
-    /// The next problem after the cursor (before it: `back`), around the end.
-    pub fn next_problem(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.state.read(cx).cursor();
-        let next = if back { self.problems.iter().rev().find(|p| p.0.start < at).or(self.problems.last()) } else { self.problems.iter().find(|p| p.0.start > at).or(self.problems.first()) };
-        let Some(start) = next.map(|p| p.0.start) else { return };
-        let pos = self.state.read(cx).text().offset_to_position(start);
-        self.go_to(Place { line: pos.line + 1, column: pos.character + 1 }, window, cx);
-        self.told = Some(start);
-        self.focus(window, cx);
     }
 
     // ---------- the keys ----------
@@ -372,6 +327,9 @@ impl FileView {
         let code = self.mode(cx) == Mode::Code;
         let writing = self.state.read(cx).presentation().focus_handle().is_focused(window);
         self.chord = command && !m.alt;
+        if self.color.is_some() && self.shut_color(cx) && key == "escape" {
+            return true;
+        }
         // The palette has the keys while it is open: its field takes the letters.
         if let Some(palette) = self.palette.as_ref().map(|(p, _)| p.clone()) {
             return palette.update(cx, |p, cx| p.key(k, cx));
@@ -386,12 +344,9 @@ impl FileView {
             "p" if command && !m.alt && m.shift => self.open_palette(window, cx),
             "f1" if plain && !m.shift => self.open_palette(window, cx),
             "space" if m.control && !m.platform && !m.alt && !m.shift && writing => self.suggest_now(cx),
-            "f8" if plain => self.next_problem(m.shift, window, cx),
+            "f8" if !command && !m.control => self.next_problem(m.shift, window, cx),
             _ if self.tools.update(cx, |t, cx| t.key(k, window, cx)) => {}
-            "escape" if plain && !m.shift && self.told.is_some() => {
-                self.told = None;
-                cx.notify();
-            }
+            "escape" if plain && !m.shift && self.shut_problem(cx) => {}
             _ => return false,
         }
         true

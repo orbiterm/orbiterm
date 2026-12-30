@@ -1826,10 +1826,9 @@ fn project_selection(
     }
 
     let row_left = text_layout.position_for_index(0).map(|origin| origin.x);
-    let mut selection: Option<Selection> = None;
-    for (offset, c) in text.char_indices() {
+    let selected = |&(offset, c): &(usize, char)| {
         let Some(mut pos) = text_layout.position_for_index(offset) else {
-            continue;
+            return false;
         };
         let next_offset = offset + c.len_utf8();
         let mut char_width = line_height.half();
@@ -1845,19 +1844,28 @@ fn project_selection(
         }
         let selection_pos = selection_bounds.map_or(pos, |bounds| point(pos.x, bounds.top()));
         let selection_height = selection_bounds.map_or(line_height, |bounds| bounds.size.height);
-        if point_in_text_selection(
+        point_in_text_selection(
             selection_pos,
             char_width,
             selection_start,
             selection_end,
             selection_height,
-        ) {
-            selection
-                .get_or_insert_with(|| Selection::new(offset, offset))
-                .end = next_offset;
-        }
+        )
+    };
+    // ORBITERM: only the first and the last selected letter are looked for, in the rows the gesture
+    // is over. Asking every letter for its place took time by the square of a long paragraph.
+    let letters: Vec<(usize, char)> = text.char_indices().collect();
+    let mut rows = 0..letters.len();
+    if selection_bounds.is_none() {
+        let top = |letter: &(usize, char)| text_layout.position_for_index(letter.0).map(|pos| pos.y);
+        // A row more at both ends: a letter at a wrap boundary has its place in the row above, and not all of a row stand equally high.
+        rows.start = letters.partition_point(|l| top(l).is_some_and(|y| y + line_height * 3. <= band_top));
+        rows.end = letters.partition_point(|l| top(l).is_some_and(|y| y <= band_bottom + line_height)).max(rows.start);
     }
-    selection
+    let letters = &letters[rows];
+    let first = letters.iter().find(|l| selected(l))?;
+    let last = letters.iter().rfind(|l| selected(l))?;
+    Some(Selection::new(first.0, last.0 + last.1.len_utf8()))
 }
 
 /// Check if a `pos` is within a `bounds`, considering multi-line selections.

@@ -173,25 +173,18 @@ impl Render for WhatsNewDialog {
 // ---------- tips ----------
 
 pub struct TipsDialog {
-    tips: Vec<(String, String)>,
+    keys: fn() -> Keys,
     focus: FocusHandle,
 }
 
 /// Help → Tips: the features few people find, a sentence each, with the keys as they are set now. `keys`: from the shortcut
 /// settings (`notes::Keys`).
-pub fn open_tips(keys: Keys, window: &mut Window, cx: &mut App) {
+pub fn open_tips(keys: fn() -> Keys, window: &mut Window, cx: &mut App) {
     if !notes::ON {
         return;
     }
-    let view = cx.new(|cx| TipsDialog::new(&keys, cx));
+    let view = cx.new(|cx| TipsDialog { keys, focus: cx.focus_handle() });
     layer::sheet_screen(view, window, cx);
-}
-
-impl TipsDialog {
-    pub fn new(keys: &Keys, cx: &mut Context<Self>) -> Self {
-        let tips = notes::TIPS.iter().filter_map(|tip| notes::tip_text(tip, keys).map(|text| (notes::tip_title(tip), text))).collect();
-        TipsDialog { tips, focus: cx.focus_handle() }
-    }
 }
 
 impl Focusable for TipsDialog {
@@ -202,6 +195,9 @@ impl Focusable for TipsDialog {
 
 impl Render for TipsDialog {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // Made anew each time: the language may change under it.
+        let keys = (self.keys)();
+        let tips = notes::TIPS.iter().filter_map(|tip| notes::tip_text(tip, &keys).map(|text| (notes::tip_title(tip), text)));
         framed(pk(36.8)
             .id("tips")
             .track_focus(&self.focus)
@@ -211,7 +207,7 @@ impl Render for TipsDialog {
             .child(
                 pk_body()
                     .child(heading(&t("cloud.tips.head")))
-                    .child(list("tips-list", window).children(self.tips.iter().map(|(title, text)| {
+                    .child(list("tips-list", window).children(tips.map(|(title, text)| {
                         item(StyledText::new(format!("{title} · {text}")).with_highlights([(0..title.len(), bold(c("hi")))]))
                     }))),
             )

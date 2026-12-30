@@ -115,7 +115,7 @@ impl Question {
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .tab_index(0)
                 .map(|d| if on { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))) })
-                .child(shape::spaced(&text, 0.06, cpx(self.size)))
+                .child(shape::spaced(&text, 0.06))
                 .on_click(cx.listener(move |q, _, _, cx| {
                     if device { q.device.insert(cat) } else { q.device.remove(cat) };
                     cx.notify();
@@ -129,7 +129,7 @@ fn differs(list: &[&Conflict], size: f32) -> Div {
     let line = |text: String| one_line(text).line_height(relative(1.35));
     let head = |text: String| {
         let small = cpx(size * 0.8);
-        shape::spaced(&shape::upper(&text), 0.08, small).text_color(c("dim")).text_size(small)
+        shape::spaced(&shape::upper(&text), 0.08).text_color(c("dim")).text_size(small)
     };
     let column = |grows: bool, first: Div, rows: Vec<Div>| div().flex().flex_col().gap(cpx(6.0)).map(|d| if grows { d.flex_1().min_w_0() } else { d.flex_none() }).child(first).children(rows);
     let values = |of: fn(&Conflict) -> &Value| list.iter().map(|x| line(said(&x.key, of(x))).text_color(c("hi")).font_weight(FontWeight::BOLD)).collect();

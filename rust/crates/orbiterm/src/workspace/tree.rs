@@ -206,6 +206,12 @@ impl Workspace {
         self.drawn.iter().map(|(_, b)| *b).reduce(|a, b| a.union(&b))
     }
 
+    /// All of it but its head.
+    pub fn under_head(&self) -> Bounds<Pixels> {
+        let whole = self.whole.bounds();
+        Bounds::from_corners(whole.origin + point(px(0.0), px(crate::head::HEIGHT)), whole.bottom_right())
+    }
+
     /// A key moves the nearest divider. With one terminal alone over the others the Mac shows them all first; Windows does nothing.
     pub(super) fn push_divider(&mut self, side: Side, cx: &mut Context<Self>) {
         let Some(area) = self.area() else { return };

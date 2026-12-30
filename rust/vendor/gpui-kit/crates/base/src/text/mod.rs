@@ -11,6 +11,7 @@ mod inline_object;
 #[cfg(test)]
 mod inline_virtual_tests;
 mod markdown_ext;
+mod missing;
 mod node;
 mod page;
 mod range_highlight;

@@ -11,12 +11,15 @@ impl From<GhosttyColorRgb> for Rgb {
 }
 
 impl Rgb {
-    /// WCAG relative luminance.
+    /// WCAG relative luminance. Each cell asks for it up to thirty times: the powers are made once.
     fn luminance(self) -> f32 {
-        let ch = |v: u8| {
-            let v = v as f32 / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
+        static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+            std::array::from_fn(|v| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            })
+        });
+        let ch = |v: u8| LINEAR[usize::from(v)];
         0.2126 * ch(self.0) + 0.7152 * ch(self.1) + 0.0722 * ch(self.2)
     }
 }

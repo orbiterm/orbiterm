@@ -15,7 +15,11 @@ impl<'a> Lexer<'a> {
             self.to(sign, Some(Kind::Keyword));
             while self.at < end {
                 match self.next() {
-                    '$' => self.variable(text),
+                    '$' if self.deep < DEEPEST => {
+                        self.deep += 1;
+                        self.variable(text);
+                        self.deep -= 1;
+                    }
                     c @ ('"' | '\'') => {
                         self.to(self.at + 1, Some(Kind::String));
                         self.string(c, false, None);
@@ -67,7 +71,7 @@ impl<'a> Lexer<'a> {
         const RED: &[&str] = &["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "return", "export", "local", "readonly", "declare", "typeset", "time", "!"];
         const BLUE: &[&str] = &["echo", "cd", "set", "unset", "source", ".", "alias", "exit", "exec", "eval", "printf", "read", "shift", "trap", "wait", "kill", "test", "true", "false", "pwd", "type", "ulimit", "umask", "break", "continue", "command", "builtin", "hash", "getopts", "autoload", "setopt", "unsetopt", "bindkey", "compdef"];
         let ch = self.next();
-        let before = &self.line[..self.at];
+        let before = around(self.line, self.at, self.at).0;
         match ch {
             '$' => {
                 self.command = false;

@@ -265,6 +265,11 @@ fn streaks(scene: &mut Scene) -> (Geometry, NodeId) {
     (ribbon, scene.add(n))
 }
 
+/// What a helping thread made; a thread that fell over is an error, not the end of this one.
+fn joined<T>(helper: std::thread::ScopedJoinHandle<Result<T>>) -> Result<T> {
+    helper.join().unwrap_or_else(|_| Err(anyhow!("a picture of the ship could not be unpacked")))
+}
+
 impl Live {
     pub fn new(gpu: &Arc<Gpu>, size: (u32, u32)) -> Result<Live> {
         let mut renderer = Renderer::new(gpu)?;
@@ -280,7 +285,7 @@ impl Live {
         // The two exhausts' pictures are unpacked while the ship is read.
         let (loaded, exhaust, exhaust_back) = std::thread::scope(|s| {
             let (side, back) = (s.spawn(|| atlas(EXHAUST)), s.spawn(|| atlas(EXHAUST_BACK)));
-            (orbiterm_gpu::glb::load(&mut scene, holder, SHIP), side.join().unwrap(), back.join().unwrap())
+            (orbiterm_gpu::glb::load(&mut scene, holder, SHIP), joined(side), joined(back))
         });
         let mut ship_mats = Vec::new();
         for m in &loaded?.materials {

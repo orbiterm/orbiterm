@@ -162,17 +162,17 @@ impl Roadmap {
             // A shake of the head, once for every tap too many.
             let line = base.text_color(c("amber")).child(dots.flex_none()).child(div().min_w_0().child(t("roadmap.status.free"))).with_animation(("rm-shake", self.nudges), Animation::new(Duration::from_millis(350)), |d, at| d.relative().left(px(5.0 * -(at * 5.0 * std::f32::consts::PI).sin() * (1.0 - at))));
             div().child(line)
-        } else if poll.revealed && k == n {
+        } else if poll.revealed && k >= n {
             base.text_color(c("green"))
                 .child(icon(CHECK, if short { 15.0 } else { 20.0 } / orbiterm_ui::TEXT, c("green")))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t("roadmap.status.thanks")))
                 .when(!short, |d| d.child(div().text_color(c("txt2")).child(t("roadmap.status.change"))))
         } else {
-            let said = if k > 0 { count("roadmap.status.more", n - k) } else { count("roadmap.status.choose", n) };
+            let said = if k > 0 { count("roadmap.status.more", poll.left()) } else { count("roadmap.status.choose", n) };
             base.child(dots.flex_none()).child(div().min_w_0().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(said)).child(div().min_w_0().child(t(if poll.revealed { "roadmap.status.toUse" } else { "roadmap.status.toSee" })))
         };
         let mut parts: Vec<String> = Vec::new();
-        if short && poll.revealed && k == n {
+        if short && poll.revealed && k >= n {
             parts.push(t("roadmap.caption.change"));
         }
         parts.push(count("roadmap.caption.top", poll.round.top));
@@ -315,7 +315,7 @@ impl Roadmap {
                 .py(p(11.0))
                 .border_b_1()
                 .border_color(ca("accent", 0.09))
-                .child(div().flex_none().w(p(112.0)).flex().child(div().px(p(9.0)).py(px(2.0)).rounded(p(10.0)).bg(bg).text_color(color).font_family(orbiterm_ui::mono()).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(spaced(&pill, 0.05, p(11.0)))))
+                .child(div().flex_none().w(p(112.0)).flex().child(div().px(p(9.0)).py(px(2.0)).rounded(p(10.0)).bg(bg).text_color(color).font_family(orbiterm_ui::mono()).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(spaced(&pill, 0.05))))
                 .child(one_line(it.title.clone()).flex_1().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     div()
@@ -329,7 +329,7 @@ impl Roadmap {
                         .when(it.mine, |d| d.child(" · ").child(div().text_color(c("accent-soft")).child(t("roadmap.made.yours")))),
                 )
         };
-        let h3 = |text: String, first: bool| div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(12.0)).child(spaced(&upper(&text), 0.14, p(12.0)));
+        let h3 = |text: String, first: bool| div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(12.0)).child(spaced(&upper(&text), 0.14));
         let next: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "progress" || i.status == "planned").collect();
         let shipped: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "shipped").collect();
         if next.is_empty() && shipped.is_empty() {
@@ -381,7 +381,7 @@ pub(crate) fn size(n: i64) -> String {
 /// The page's heading.
 pub(crate) fn headline(text: String) -> Div {
     // Word by word, so that it can wrap; a space at this size is 5.2 wide.
-    let words = text.split(' ').map(|word| spaced(word, -0.01, p(26.0)));
+    let words = text.split(' ').map(|word| spaced(word, -0.01));
     div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(div().flex().flex_wrap().gap_x(p(5.2)).children(words))
 }
 

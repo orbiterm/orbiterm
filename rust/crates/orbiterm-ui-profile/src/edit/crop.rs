@@ -1,5 +1,6 @@
 //! The Adjust picture sheet: a square cut out of the picture.
 use super::*;
+use gpui_base::FocusTrapElement;
 
 pub enum CropEvent {
     Apply { jpeg: Vec<u8>, small: bool, preview: Arc<RenderImage> },
@@ -237,6 +238,7 @@ impl Crop {
             .when(self.side() < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
             .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), rgb(ERR).into())))
             .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(tall(button("c-cancel", t("common.cancel"), Kind::Plain, true)).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(tall(button("c-apply", t("profile.crop.apply"), Kind::Main, true)).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
+            .focus_trap("crop-trap", &self.focus)
     }
 }
 

@@ -85,7 +85,7 @@ enum State {
     Loading,
     /// Nothing to compare, and why.
     Note { abs: String, note: String },
-    Ready(Box<Ready>),
+    Ready(Arc<Ready>),
 }
 
 /// The line last clicked.
@@ -117,6 +117,8 @@ pub struct DiffPane {
     tops: Rc<[f32]>,
     /// The width and the text's size those are for.
     fitted: (f32, f32),
+    /// They are being worked out aside.
+    fitting: bool,
     focus: FocusHandle,
     cursor: Option<Cursor>,
     sel: Option<(char, Spot, Spot)>,
@@ -152,6 +154,7 @@ impl DiffPane {
             list: ListState::new(0, ListAlignment::Top, px(600.0)),
             tops: Rc::new([]),
             fitted: (0.0, 0.0),
+            fitting: false,
             focus: cx.focus_handle(),
             cursor: None,
             sel: None,
@@ -246,6 +249,49 @@ pub fn leading(line: &str) -> (usize, usize) {
     (w, line.len())
 }
 
+impl DiffPane {
+    /// The lines with what lies over them, and the scroll bars beside them.
+    fn sides(&self, mode: ViewMode, single: char, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity();
+        let list = list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full();
+        // Before the first click the cursor is at the top.
+        let place = self.cursor.map(|c| (c.side, self.top_of(c.side, c.line) + 9.0 * look::zoom()));
+        let mark = |side: char| place.map_or(Some(0.0), |(s, top)| (mode != ViewMode::Split || s == side).then_some(top));
+        let split = mode == ViewMode::Split;
+        let right = if mode == ViewMode::Single { single } else { 'b' };
+        let heads = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .flex()
+            .items_start()
+            .when(split, |d| d.child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky('a', cx))).child(div().flex_none().w(cpx(35.0))))
+            .child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky(right, cx)));
+        // The left editor's own strip lies over its right end, before the space between the two.
+        let left_strip = split.then(|| {
+            div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex().flex_1().justify_end().child(self.ruler("ruler-a", false, mark('a'), cx))).child(div().flex_none().w(cpx(35.0))).child(div().flex_1())
+        });
+        div()
+            .size_full()
+            .flex()
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(list)
+                    .child(self.measured(cx))
+                    .child(heads)
+                    .children(left_strip)
+                    .child(div().absolute().top_0().bottom_0().right_0().child(self.ruler("ruler-b", false, mark('b'), cx))),
+            )
+            .when(mode != ViewMode::Single, |d| d.child(self.ruler("changes", true, None, cx)))
+            .into_any_element()
+    }
+}
+
 impl Focusable for DiffPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -269,46 +315,7 @@ impl Render for DiffPane {
         let body = match &self.state {
             State::Loading => div().into_any_element(),
             State::Note { note, .. } => div().p(u(20.0)).text_color(c("dim")).child(note.clone()).into_any_element(),
-            State::Ready(r) => {
-                let (mode, single) = (r.model.mode, r.model.single);
-                let this = cx.entity();
-                let list = list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full();
-                // Before the first click the cursor is at the top.
-                let place = self.cursor.map(|c| (c.side, self.top_of(c.side, c.line) + 9.0 * look::zoom()));
-                let mark = |side: char| place.map_or(Some(0.0), |(s, top)| (mode != ViewMode::Split || s == side).then_some(top));
-                let split = mode == ViewMode::Split;
-                let right = if mode == ViewMode::Single { single } else { 'b' };
-                let heads = div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .items_start()
-                    .when(split, |d| d.child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky('a', cx))).child(div().flex_none().w(cpx(35.0))))
-                    .child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky(right, cx)));
-                // The left editor's own strip lies over its right end, before the space between the two.
-                let left_strip = split.then(|| {
-                    div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex().flex_1().justify_end().child(self.ruler("ruler-a", false, mark('a'), cx))).child(div().flex_none().w(cpx(35.0))).child(div().flex_1())
-                });
-                div()
-                    .size_full()
-                    .flex()
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(list)
-                            .child(self.measured(cx))
-                            .child(heads)
-                            .children(left_strip)
-                            .child(div().absolute().top_0().bottom_0().right_0().child(self.ruler("ruler-b", false, mark('b'), cx))),
-                    )
-                    .when(mode != ViewMode::Single, |d| d.child(self.ruler("changes", true, None, cx)))
-                    .into_any_element()
-            }
+            State::Ready(r) => div().size_full().when(self.unknown(), |d| d.opacity(0.0)).child(self.sides(r.model.mode, r.model.single, cx)).into_any_element(),
         };
         div()
             .id("diff-pane")

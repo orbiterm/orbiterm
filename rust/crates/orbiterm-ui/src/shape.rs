@@ -3,16 +3,17 @@
 //! `ThemeSpec.ui` (`--font`, `--theme-id`). Every screen reads `current()`, so a theme's structure follows everywhere. The default
 //! look is `DEFAULT`; a theme with no entry here is the default look in its own colours.
 //!
-//! Not drawn: the mouse pointer's own picture (GPUI has only the system's, the nearest is taken). Text with letter spacing (`spaced`) is drawn letter by letter, so it is only for the few
-//! words of a tag or a mark.
+//! Not drawn: the mouse pointer's own picture (GPUI has only the system's, the nearest is taken).
 
 use super::scope::{cpx, zoom};
 use super::{c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_base::{i18n, themes};
+use orbiterm_base::themes;
 use std::sync::atomic::{AtomicBool, Ordering};
-use unicode_segmentation::UnicodeSegmentation;
+
+mod words;
+pub use words::*;
 
 /// What stands at a panel's corners.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -506,121 +507,6 @@ pub fn top_ground(waiting: bool) -> Option<AnyElement> {
     )
 }
 
-/// In capitals, as the user's language writes them.
-pub fn upper(text: &str) -> String {
-    if i18n::lang() == "tr" { text.replace('i', "\u{130}").to_uppercase() } else { text.to_uppercase() }
-}
-
-/// With its first letter in capitals.
-pub fn capital(text: &str) -> String {
-    let mut all = text.chars();
-    all.next().map(|first| upper(&first.to_string()) + all.as_str()).unwrap_or_default()
-}
-
-/// How long a text is, as today's apps count it: letters as the eye sees them on the Mac, the pages' UTF-16 on Windows.
-pub fn letters(text: &str) -> usize {
-    if cfg!(windows) { text.encode_utf16().count() } else { text.graphemes(true).count() }
-}
-
-/// A few words with space between their letters (`by` em of the text's own size, as CSS `letter-spacing`, after the last
-/// one too). Each letter is placed by itself, so the widths are the text's own, not rounded.
-pub fn spaced(text: &str, by: f32, _text_size: impl Into<AbsoluteLength>) -> Div {
-    div().flex().flex_none().whitespace_nowrap().child(Spaced { text: text.to_owned(), by, cut: false })
-}
-
-/// The same on a line that gives way, cut with "…" where it no longer fits.
-pub fn spaced_line(text: &str, by: f32) -> Div {
-    div().min_w_0().overflow_hidden().child(Spaced { text: text.to_owned(), by, cut: true })
-}
-
-struct Spaced {
-    text: String,
-    by: f32,
-    cut: bool,
-}
-
-impl Spaced {
-    /// The letters shaped at the current text style, each with the room it takes; the width and the height of it all.
-    fn letters(&self, text: &str, window: &Window) -> (Vec<(Pixels, ShapedLine)>, Pixels, Pixels) {
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let step = size * self.by;
-        let font = style.font();
-        let shaped = |s: SharedString| {
-            let run = TextRun { len: s.len(), font: font.clone(), color: style.color, background_color: None, underline: None, strikethrough: None };
-            window.text_system().shape_line(s, size, &[run], None)
-        };
-        let text = text.replace(' ', "\u{a0}");
-        // css keeps the font's kerning between letters set apart: the rooms are those of the text in one piece.
-        let whole = shaped(text.clone().into());
-        let lines = text.char_indices().map(|(i, ch)| (whole.x_for_index(i + ch.len_utf8()) - whole.x_for_index(i) + step, shaped(ch.to_string().into()))).collect::<Vec<_>>();
-        let width = lines.iter().map(|l| l.0).fold(px(0.0), |a, b| a + b);
-        (lines, width, style.line_height_in_pixels(window.rem_size()))
-    }
-
-    /// The letters that fit into the room, with "…" where that isn't all; how many of the text's own there are; the height.
-    fn fitted(&self, wide: Pixels, window: &Window) -> (Vec<(Pixels, ShapedLine)>, usize, Pixels) {
-        let (mut lines, width, height) = self.letters(&self.text, window);
-        let mut fit = lines.len();
-        if self.cut && width > wide + px(0.5) {
-            let (dots, mut room, _) = self.letters("\u{2026}", window);
-            fit = lines.iter().take_while(|l| { room += l.0; room <= wide + px(0.5) }).count();
-            lines.truncate(fit);
-            lines.extend(dots);
-        }
-        (lines, fit, height)
-    }
-}
-
-impl Element for Spaced {
-    type RequestLayoutState = ();
-    /// The letters that fit, and their height.
-    type PrepaintState = (Vec<(Pixels, ShapedLine)>, Pixels, Option<NotedLine>);
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
-        None
-    }
-
-    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let (_, width, height) = self.letters(&self.text, window);
-        let mut style = Style::default();
-        style.size = size(width.into(), height.into());
-        if self.cut {
-            style.max_size.width = relative(1.0).into();
-        }
-        (window.request_layout(style, None, cx), ())
-    }
-
-    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
-        let (lines, fit, height) = self.fitted(bounds.size.width, window);
-        if !window.is_noting_text() {
-            return (lines, height, None);
-        }
-        let shown = if fit < self.text.chars().count() { self.text.chars().take(fit).chain(['\u{2026}']).collect() } else { self.text.clone() };
-        let rooms: Vec<Pixels> = lines.iter().map(|l| l.0).collect();
-        let noted = super::select::note(&self.text.clone().into(), shown.into(), &rooms, bounds, window);
-        (lines, height, noted)
-    }
-
-    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), (lines, height, noted): &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
-        if let Some(noted) = noted {
-            noted.paint_selection(window);
-        }
-        let mut x = bounds.left();
-        let mut starts = self.text.char_indices().map(|(i, _)| i);
-        for (room, line) in lines.drain(..) {
-            let start = starts.next().unwrap_or(self.text.len());
-            let line = noted.iter().fold(line, |line, noted| noted.colored(line, start, window));
-            let _ = line.paint(point(x, bounds.top()), *height, TextAlign::Left, None, window, cx);
-            x += room;
-        }
-    }
-}
-
 /// The colour of a header's note, when the theme sets one.
 pub fn meta_color() -> Option<Hsla> {
     match current().header {
@@ -670,14 +556,14 @@ pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
     let s = current();
     let text: SharedString = text.into();
     let size = if s.tag_flat { em(0.86) } else { em(1.0) };
-    let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, s.tag_spacing, size);
+    let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, s.tag_spacing);
     let base = div().flex().flex_none().items_center().h_full().when_some(s.tag_font, |d, font| d.font_family(font));
     if s.tag_flat {
         base.px(cpx(10.0))
             .text_color(c("hi"))
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(size)
-            .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), s.tag_spacing, size))))
+            .when_some(n.filter(|_| s.numbered), |d, n| d.child(div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), s.tag_spacing))))
             .child(name)
     } else {
         base.px(cpx(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(if s.tag_font.is_some() { FontWeight::NORMAL } else { FontWeight::BOLD }).child(name)
@@ -728,10 +614,10 @@ pub fn tag_window(text: impl Into<SharedString>) -> Div {
 /// The chats' tag, a button (`#chats > header .tag`, `.sl-root button`): filled, bold, `letter-spacing: 0.04em` and in the page's own
 /// font in every theme; what a theme adds (capitals, the track number) stays.
 pub fn tag_filled(text: impl Into<SharedString>, n: Option<usize>) -> Div {
-    let (s, size) = (current(), em(1.0));
+    let s = current();
     let text: SharedString = text.into();
-    let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, 0.04, size);
-    let track = n.filter(|_| s.numbered).map(|n| div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), 0.04, size)));
+    let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, 0.04);
+    let track = n.filter(|_| s.numbered).map(|n| div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), 0.04)));
     div().flex().flex_none().items_center().h_full().px(cpx(8.0)).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).children(track).child(name)
 }
 
@@ -769,7 +655,7 @@ pub fn watermark(window: &Window) -> Option<AnyElement> {
                     .text_size(big)
                     .line_height(relative(1.0))
                     .font_weight(if bold { FontWeight::BOLD } else { FontWeight::NORMAL })
-                    .child(if bold { spaced(w.big, 0.08, big) } else { div().child(w.big) }),
+                    .child(if bold { spaced(w.big, 0.08) } else { div().child(w.big) }),
             )
             .child(
                 box_(size)
@@ -781,7 +667,7 @@ pub fn watermark(window: &Window) -> Option<AnyElement> {
                     .font_weight(if bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                     // Longer than the reticle, it goes out at the right end only.
                     .justify_start()
-                    .child(div().flex().flex_none().min_w_full().justify_center().child(spaced(w.caption, w.spacing, cpx(10.0)))),
+                    .child(div().flex().flex_none().min_w_full().justify_center().child(spaced(w.caption, w.spacing))),
             )
             .into_any_element(),
     )
@@ -798,5 +684,5 @@ pub fn map_tag(text: impl Into<SharedString>, narrow: bool) -> Div {
         return tag(text, Some(0));
     }
     let size = em(0.86);
-    div().flex().flex_none().items_center().h_full().px(cpx(8.0)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(size).child(spaced(&upper(&text.into()), 0.04, size))
+    div().flex().flex_none().items_center().h_full().px(cpx(8.0)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(size).child(spaced(&upper(&text.into()), 0.04))
 }

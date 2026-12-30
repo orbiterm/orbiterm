@@ -67,13 +67,14 @@ fn name_and(name: String, after: String, strike: bool, selected: bool) -> Div {
         .overflow_hidden()
         .when(strike, |d| d.line_through())
         .child(one_line(name).flex_shrink_0().max_w_full())
-        .child(After { text: after.into(), selected })
+        .child(After { text: after.into(), strike, selected })
 }
 
 /// The smaller words behind a name, on the name's baseline.
 #[derive(IntoElement)]
 struct After {
     text: SharedString,
+    strike: bool,
     selected: bool,
 }
 
@@ -87,8 +88,15 @@ fn lower(window: &Window) -> Pixels {
 
 impl RenderOnce for After {
     fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        // Half of its own letter before it.
-        one_line(self.text).relative().top(lower(window)).ml(u(5.85)).min_w_0().text_size(u(11.7)).when(!self.selected, |d| d.opacity(0.7))
+        // Half of its own letter before it. A line always keeps its first letter: here that is one nobody sees, for the "…" to
+        // stand alone where there is room for no more.
+        let words = one_line(format!("\u{200b}{}", self.text)).relative().top(lower(window)).ml(u(5.85)).min_w_0().text_size(u(11.7));
+        match (self.selected, self.strike) {
+            (true, _) => words,
+            (_, false) => words.opacity(0.7),
+            // Solid: where the line crosses the letters both would shine through.
+            _ => words.text_color(c("bg").blend(look::side()).blend(window.text_style().color.opacity(0.7))),
+        }
     }
 }
 
@@ -175,7 +183,6 @@ impl SourceControl {
                     .items_center()
                     .justify_end()
                     .gap(u(4.0))
-                    .pl(u(8.0))
                     .h_full()
                     .children(buttons),
             )
@@ -378,7 +385,7 @@ impl SourceControl {
                         }
                     }))
                     .child(FocusRing { focus: on })
-                    .children(hint.map(|h| div().child(h).overflow_hidden().whitespace_nowrap().absolute().top(u(2.0)).left(u(6.0)).right(u(6.0)).text_color(c("faint"))))
+                    .children(hint.map(|h| div().child(h).overflow_hidden().whitespace_nowrap().absolute().top(u(2.0)).left(u(6.0)).right_0().text_color(c("faint"))))
                     .child(Textarea::new(state)),
             )
             .into_any_element()
@@ -726,7 +733,7 @@ impl SourceControl {
                 let tip_text = if matches!(r.kind, RowKind::Incoming | RowKind::Outgoing) {
                     item.subject.clone()
                 } else {
-                    let when = history::parse_iso_ms(&item.date).map(|ms| format!(" ({} {})", fmt::date(ms), fmt::time(ms))).unwrap_or_default();
+                    let when = history::parse_iso_ms(&item.date).map(|ms| format!(" ({})", fmt::stamp(ms))).unwrap_or_default();
                     format!("{}, {}{when}\n\n{}\n\n{}", item.author, history::ago_short(&item.date), item.subject, &item.id[..item.id.len().min(7)])
                 };
                 let (draw, open, over) = (r.clone(), self.opened.contains_key(&item.id), self.over_line == Some(i));

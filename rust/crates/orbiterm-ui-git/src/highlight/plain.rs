@@ -92,7 +92,7 @@ fn word(line: &str, from: usize, end: usize) -> Option<(Vec<Run>, usize)> {
             let to = from + close + 2;
             let shut = to + line[to..end].find(')')?;
             let address = line[to..shut].find(' ').map_or(shut, |e| to + e);
-            runs.push((to..address, Kind::Link));
+            runs.extend((to < address).then_some((to..address, Kind::Link)));
             if address < shut {
                 runs.push((address + 1..shut, Kind::String));
             }

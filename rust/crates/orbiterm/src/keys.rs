@@ -4,6 +4,7 @@ use crate::window::{BiggerText, DefaultText, SmallerText, ToggleChats, in_main, 
 use crate::workspace::*;
 use crate::{accounts, cleanup, desk, joins, menustate, native, ui, worktrees};
 use gpui::*;
+use gpui_base::input::{Backspace, Delete, DeleteToEndOfLine, MoveDown, MoveLeft, MoveRight, MoveUp};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{DASHBOARD_ONLY, PANE_ACTIONS, Platform, Shortcuts, TAB_ACTIONS, split};
 use orbiterm_term::terminal::{
@@ -15,7 +16,7 @@ actions!(
     app,
     [
         Quit, QuitEndAll, Hide, HideOthers, Minimize, Zoom, ToggleFullScreen, CloseWindow, MergeAllWindows, Dashboard, ReloadDashboard, Settings, CleanUp, NewTerminal, NewWorktree,
-        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips, About, BringAllToFront, EndTerminal
+        MoveToWorktree, CreatePr, MergeWorktree, DeleteWorktree, ClaudeAccount, NewFile, ShortcutsWheel, EnvFiles, ShowViktoria, KeyboardShortcuts, WhatsNew, Tips, About, BringAllToFront, EndTerminal, SourceControl
     ]
 );
 
@@ -42,6 +43,13 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Tips, cx| in_main(cx, joins::tips));
     cx.on_action(|_: &NewFile, cx| in_main(cx, orbiterm_ui_git::fileedit::new_file));
     cx.on_action(|_: &CleanUp, cx| in_main(cx, cleanup::open));
+    // There and back to the dashboard.
+    cx.on_action(|_: &SourceControl, cx| {
+        in_main(cx, |window, cx| {
+            let front = crate::pages::frame(cx).and_then(|f| f.front_page(cx));
+            if front.is_some_and(|key| key == orbiterm_ui_git::KEY) { crate::home::Home::open(window, cx) } else { orbiterm_ui_git::open(window, cx) }
+        })
+    });
     cx.on_action(|_: &NewTerminal, cx| in_main(cx, |window, cx| orbiterm_ui_overlay::open_picker(Default::default(), window, cx)));
     cx.on_action(|_: &NewWorktree, cx| in_main(cx, worktrees::new_of_front));
     cx.on_action(|_: &MoveToWorktree, cx| in_main(cx, worktrees::move_front));
@@ -108,6 +116,21 @@ pub fn init(cx: &mut App) {
     let desk = desk::Desk::global(cx);
     cx.subscribe(&desk, |_, _: &desk::DeskEvent, cx| cx.defer(sync)).detach();
     bind(cx);
+}
+
+/// The pages Esc leaves for the dashboard. Source Control has a key of its own (`bind`), Clean Up and the profile leave by themselves.
+const LEFT_BY_ESC: [&str; 6] = ["notes", "friends", "themes", orbiterm_ui_profile::leaderboard::KEY, orbiterm_ui_community::inbox::KEY, orbiterm_ui_community::roadmap::KEY];
+
+/// Esc that nothing in the page wanted: back to the dashboard.
+pub fn leave_page(ev: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() || ui::layer::has_sheet(window, cx) {
+        return;
+    }
+    let front = crate::pages::frame(cx).and_then(|f| f.front_page(cx));
+    if front.is_some_and(|key| LEFT_BY_ESC.contains(&key.as_ref())) {
+        cx.stop_propagation();
+        crate::home::Home::open(window, cx);
+    }
 }
 
 /// `act` with the terminal at the front of this window, if there is one.
@@ -231,7 +254,14 @@ fn context(id: &str) -> Option<&'static str> {
         // commit box, a ship sheet's description) would never see it. As in the web page: the field first, else the menu.
         // In the main window the key counts at the window's own depth, so a field's Return binding comes first and the
         // full screen only when the field lets it pass; elsewhere it counts outside fields.
-        if id == "fullScreen" { Some("Main || !Input") } else { None }
+        // The file editor has some of the panes' keys for itself (lines in and out, cursors above and below).
+        if id == "fullScreen" {
+            Some("Main || !Input")
+        } else if PANE_ACTIONS.contains(&id) {
+            Some("!(mode == editor)")
+        } else {
+            None
+        }
     } else if id == "shortcutsWheel" {
         // Antigravity approves its subagents' steps with Ctrl+K: while it runs in a terminal that key is its own (the Ring is
         // still the middle mouse button away).
@@ -267,6 +297,15 @@ pub fn bind(cx: &mut App) {
     for (on_mac, on_windows) in [("tab", "tab"), ("shift-tab", "shift-tab"), ("", "ctrl-c")] {
         add(on_mac, on_windows, NoAction.boxed_clone(), Some("Terminal && !Input"));
     }
+    // A worktree's sheet goes round its own controls, its fields too.
+    for key in ["tab", "shift-tab"] {
+        for context in ["WorktreeSheet", "WorktreeSheet > Input"] {
+            add(key, key, NoAction.boxed_clone(), Some(context));
+        }
+    }
+    add("ctrl-shift-g", "ctrl-shift-g", SourceControl.boxed_clone(), Some("Main && !Terminal"));
+    // Esc goes back to the dashboard, but not from a file or a message being written.
+    add("escape", "escape", SourceControl.boxed_clone(), Some("SourceControl && !Input"));
     // The pages' text (orbiterm_ui::select); Copy comes with gpui_base for a whole window.
     add("cmd-a", "ctrl-a", SelectAll.boxed_clone(), Some("Main && !Terminal"));
     add("", "ctrl-f", Find.boxed_clone(), Some("!Terminal"));
@@ -278,6 +317,23 @@ pub fn bind(cx: &mut App) {
     for a in keys.actions() {
         if let (Some(k), Some(action)) = (keystroke(&keys.combo(a.id)), action(a.id)) {
             all.push((k, action, context(a.id)));
+        }
+    }
+    // The keys every text field of a Mac knows (⌃A and ⌃E are there already), but for those the user has a shortcut on.
+    if mac {
+        let fields: [(&str, Box<dyn Action>); 7] = [
+            ("ctrl-b", Box::new(MoveLeft)),
+            ("ctrl-f", Box::new(MoveRight)),
+            ("ctrl-p", Box::new(MoveUp)),
+            ("ctrl-n", Box::new(MoveDown)),
+            ("ctrl-d", Box::new(Delete)),
+            ("ctrl-h", Box::new(Backspace)),
+            ("ctrl-k", Box::new(DeleteToEndOfLine)),
+        ];
+        for (key, action) in fields {
+            if !all.iter().any(|(k, ..)| k == key) {
+                all.push((key.to_owned(), action, Some("Input")));
+            }
         }
     }
     let bindings: Vec<KeyBinding> = all

@@ -56,6 +56,7 @@ pub fn glyph(name: &str) -> char {
         "save" => 0xeb4b,
         "rocket" => 0xeb44,
         "trophy" => 0xecf9,
+        "color-mode" => 0xeac6,
         "symbol-color" => 0xeb5c,
         "feedback" => 0xeb96,
         "organization" => 0xea7e,

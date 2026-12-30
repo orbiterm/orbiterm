@@ -6,7 +6,7 @@ use std::ops::Range;
 
 /// `text` in the current text style with a glow of `blur` px (CSS blur radius) in `glow`, whose alpha is the shadow's.
 pub fn glow(text: impl Into<SharedString>, blur: f32, glow: Hsla) -> Glow {
-    Glow { text: text.into(), lights: vec![(blur, glow, 0.0)], by: 0.0, room: None, bold: Vec::new(), shortens: false }
+    Glow { text: crate::shape::in_one_line(text), lights: vec![(blur, glow, 0.0)], by: 0.0, room: None, bold: Vec::new(), shortens: false }
 }
 
 pub struct Glow {

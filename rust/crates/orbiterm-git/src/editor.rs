@@ -107,7 +107,7 @@ pub enum Event {
     /// Say this in passing.
     Say(String),
     /// Ask before the first save of a file the page asked for (`chat.file.save.title` and `.text`), then `confirmed`.
-    Confirm { id: u64, path: String, from: String },
+    Confirm { id: u64, path: String, from: files::Origin },
     /// Ask where a new file goes, `name` suggested, then `save_as` (or `not_saved`).
     SaveAs { id: u64, name: String },
     /// Ask whether to keep a new file's text (`editor.saveAsk.title` and `.detail`), then `close_answer`.

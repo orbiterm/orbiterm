@@ -615,6 +615,7 @@ impl Render for MainWindow {
         // The text of all pages can be selected, but where they say no.
         let root = ui::select::area(div(), window, cx)
             .key_context("Main")
+            .on_key_down(|ev, window, cx| crate::keys::leave_page(ev, window, cx))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
                 let screen = window.viewport_size();
                 // The icons' bar and the gaps are before it.

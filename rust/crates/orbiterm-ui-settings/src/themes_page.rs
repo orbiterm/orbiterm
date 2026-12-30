@@ -110,7 +110,7 @@ impl ThemesPage {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(if on || lit { "hi" } else { "txt" }))
                     .child(theme.spec.name.clone())
-                    .when(on, |d| d.child(shape::spaced(&t("cloud.themes.active"), 0.1, u(9.0)).mb(u(1.0)).css_font(mono(), 9.0).text_color(c("accent")))),
+                    .when(on, |d| d.child(shape::spaced(&t("cloud.themes.active"), 0.1).mb(u(1.0)).css_font(mono(), 9.0).text_color(c("accent")))),
             )
     }
 }
@@ -153,7 +153,7 @@ fn preview(theme: &Theme) -> Div {
         .font_weight(FontWeight::BOLD)
         .text_size(u(6.5))
         .child(div().flex_none().size(u(6.0)).rounded(px(1.0)).bg(accent).shadow(vec![BoxShadow::new(px(0.0), px(0.0), accent).blur_radius(px(5.0))]))
-        .child(shape::spaced("ORBITERM", 0.12, u(6.5)))
+        .child(shape::spaced("ORBITERM", 0.12))
         .child(div().flex_1().ml(u(4.0)).h(px(2.0)).bg(linear_gradient(90.0, linear_color_stop(accent.opacity(0.5), 0.0), linear_color_stop(accent.opacity(0.0), 1.0))));
     let side = div()
         .flex()
@@ -311,9 +311,6 @@ impl Render for ThemesPage {
             .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 match k.key.as_str() {
-                    "tab" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
-                        if k.modifiers.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
-                    }
                     _ if k.modifiers.modified() => return,
                     "left" => p.step(-1, window, cx),
                     "right" => p.step(1, window, cx),

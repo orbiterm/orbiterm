@@ -442,34 +442,20 @@ pub fn check(name: &str, info: &Describe) -> NameCheck {
     NameCheck::Ok { folder }
 }
 
-fn plain(s: String) -> String {
-    let mut out = String::new();
-    let mut in_tag = false;
-    for c in s.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
-
 impl NameCheck {
     pub fn is_ok(&self) -> bool {
         matches!(self, NameCheck::Ok { .. })
     }
-    /// The sentence under the field (plain text; the catalog's markup tags are dropped).
+    /// The sentence under the field, with the catalog's marks.
     pub fn message(&self, name: &str) -> Option<String> {
-        Some(plain(match self {
+        Some(match self {
             NameCheck::Ok { .. } => return None,
             NameCheck::Empty => t("worktree.err.empty"),
             NameCheck::Chars => t("worktree.err.chars"),
             NameCheck::Shape => t("worktree.err.shape"),
             NameCheck::Head => t("worktree.err.head"),
             NameCheck::Branch => tp("worktree.err.branch", &[("name", name)]),
-            NameCheck::Folder { folder } => tp("worktree.err.folder", &[("folder", folder)]),
-        }))
+            NameCheck::Folder { folder } => tp("worktree.err.folder", &[("folder", &folder.replace('&', "&amp;").replace('<', "&lt;"))]),
+        })
     }
 }

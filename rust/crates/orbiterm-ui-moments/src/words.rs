@@ -353,7 +353,7 @@ pub fn wrapped(runs: &[(String, Hsla)], size: f32, weight: FontWeight, apart: f3
 pub struct Shelf {
     words: HashMap<(&'static str, usize), (String, f32, Rc<Words>)>,
     lights: HashMap<&'static str, Option<Arc<RenderImage>>>,
-    halo: Option<Sheet>,
+    halo: Option<(f32, Sheet)>,
 }
 
 impl Shelf {
@@ -373,12 +373,12 @@ impl Shelf {
 
     /// The light round the takeover's band, `wide` points wide (css `drop-shadow(0 0 soft color)`), and its place from the band's corner.
     pub fn halo(&mut self, picture: &RenderImage, wide: f32, soft: f32, color: Hsla) -> Option<(Arc<RenderImage>, Bounds<Pixels>)> {
-        if self.halo.is_none() {
+        if self.halo.as_ref().is_none_or(|(at, _)| *at != wide) {
             let (w, h) = (picture.size(0).width.0 as usize, picture.size(0).height.0 as usize);
             let shape = Letters { pixels: picture.as_bytes(0)?.to_vec(), at: (0, 0), size: (w, h) };
-            self.halo = shape.soft(soft, 0.0, color, w as f32 / wide);
+            self.halo = shape.soft(soft, 0.0, color, w as f32 / wide).map(|light| (wide, light));
         }
-        self.halo.clone().map(|Sheet(light, at)| (light, at))
+        self.halo.clone().map(|(_, Sheet(light, at))| (light, at))
     }
 
     pub fn light(&mut self, name: &'static str, stops: &[(f32, Hsla)]) -> Option<Arc<RenderImage>> {

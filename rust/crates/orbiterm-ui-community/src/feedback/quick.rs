@@ -6,6 +6,7 @@ use super::files::Taken;
 use super::parts::{self, rem};
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::FocusTrapElement;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::feedback::Kind;
 use orbiterm_ui::gradient::{Far, spot};
@@ -248,6 +249,6 @@ impl Render for QuickLook {
                     .child(rm)
                     .child(done),
             );
-        scope::dialog(parts::fade_in("quick-look-in", 240, panel)).into_any_element()
+        scope::dialog(parts::fade_in("quick-look-in", 240, FocusTrapElement::focus_trap(panel, "ql-trap", &self.focus))).into_any_element()
     }
 }

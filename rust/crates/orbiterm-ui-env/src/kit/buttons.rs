@@ -196,7 +196,8 @@ impl Btn {
             .when(self.step == Step::Busy, |d| d.child(spinner(0.875, ink)))
             .children(self.lead)
             .children(svg.map(|s| ic(s, art * k, ink).when_some(self.wide, |d, w| d.w(r(w * k)))))
-            .when(!self.round, |d| d.child(self.label.clone()))
+            // A name in it can be long (a nickname, a folder): it ends in "…" and leaves room for what stands beside the button.
+            .when(!self.round, |d| d.child(orbiterm_ui::one_line(self.label.clone()).max_w(r(18.0))))
             .children(self.key.filter(|_| self.step == Step::Idle).map(|key| {
                 div().ml(r(0.125)).px(r(0.3125)).rounded(r(0.25)).bg(if kind == Kind::Primary { ca("ink", 0.18) } else { ca("txt", 0.1) }).text_size(r(0.6875 * k)).child(key)
             }));

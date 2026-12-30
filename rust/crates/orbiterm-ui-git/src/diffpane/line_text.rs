@@ -24,8 +24,8 @@ pub(super) enum Wash {
     Selected,
 }
 
-/// The room a swatch has in the text: its box and the space around it.
-const SWATCH: &str = "\u{A0}\u{A0}";
+/// The room a swatch has in the text: its box and the space around it. The line may be broken behind it.
+const SWATCH: &str = "\u{A0}\u{A0}\u{200B}";
 
 /// The text drawn for a line, from behind its indent: tabs are spaces, a colour has room for its box.
 pub(super) fn drawn(own: &str, css: bool) -> (String, Vec<(usize, usize)>, Vec<(usize, Hsla)>) {

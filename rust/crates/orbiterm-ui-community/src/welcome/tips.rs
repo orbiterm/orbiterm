@@ -97,16 +97,17 @@ fn today() -> String {
 }
 
 pub struct TipOfDay {
-    /// The tip on screen and the keys its text names.
-    tip: Option<(&'static Tip, Keys)>,
+    /// The tip on screen.
+    tip: Option<&'static Tip>,
+    /// The shortcuts as they are set now, in the app's language.
+    keys: fn() -> Keys,
     /// Its control went off the screen: the card goes with it.
     _gone: Option<Subscription>,
     _turns: Task<()>,
 }
 
 impl TipOfDay {
-    /// `keys`: the shortcuts as they are set now.
-    pub fn new(keys: impl Fn(&App) -> Keys + 'static, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(keys: fn() -> Keys, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.default_global::<Current>().card = Some(cx.weak_entity());
         // A minute after the start, then every half minute until today's has shown.
         let turns = cx.spawn_in(window, async move |this, cx| {
@@ -116,17 +117,17 @@ impl TipOfDay {
                     break;
                 }
                 cx.background_executor().timer(wait).await;
-                match this.update_in(cx, |this, window, cx| this.turn(&keys, window, cx)) {
+                match this.update_in(cx, |this, window, cx| this.turn(window, cx)) {
                     Ok(Some(next)) => wait = next,
                     _ => break,
                 }
             }
         });
-        TipOfDay { tip: None, _gone: None, _turns: turns }
+        TipOfDay { tip: None, keys, _gone: None, _turns: turns }
     }
 
     /// Today's tip, or the next one after yesterday's. Says when to look again, None when no tip is left.
-    fn turn(&mut self, keys: &dyn Fn(&App) -> Keys, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
+    fn turn(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Duration> {
         const SOON: Duration = Duration::from_secs(30);
         // Decided for today: the day only has to pass.
         const LATER: Duration = Duration::from_secs(1800);
@@ -157,31 +158,19 @@ impl TipOfDay {
             kept.save();
         }
         // One whose keys were taken off waits for the next day's.
-        let keys = keys(cx);
-        if notes::tip_text(tip, &keys).is_some() {
-            self.show(tip, keys, cx);
+        if notes::tip_text(tip, &(self.keys)()).is_some() {
+            self.tip = Some(tip);
+            cx.notify();
         }
         Some(LATER)
-    }
-
-    fn show(&mut self, tip: &'static Tip, keys: Keys, cx: &mut Context<Self>) {
-        self.tip = Some((tip, keys));
-        cx.notify();
-    }
-
-    /// Shows a tip now (for a picture).
-    pub fn preview(&mut self, id: &str, keys: &Keys, cx: &mut Context<Self>) {
-        if let Some(tip) = TIPS.iter().find(|x| x.id == id) {
-            self.show(tip, keys.clone(), cx);
-        }
     }
 }
 
 impl Render for TipOfDay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some((tip, keys)) = self.tip.clone() else { return Empty.into_any_element() };
-        // Made anew each time: the language may change under it.
-        let text = notes::tip_text(tip, &keys).unwrap_or_default();
+        let Some(tip) = self.tip else { return Empty.into_any_element() };
+        // Made anew each time: the language and the keys may change under it.
+        let Some(text) = notes::tip_text(tip, &(self.keys)()) else { return Empty.into_any_element() };
         if !Kept::load().open(tip) {
             self.tip = None;
             return Empty.into_any_element();

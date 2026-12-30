@@ -19,12 +19,13 @@ pub fn plain(s: &str) -> String {
 
 /// "a, b and c" as the language writes a list.
 pub fn and_list(items: &[String]) -> String {
-    let and = if i18n::lang() == "tr" { "ve" } else { "and" };
+    let turkish = i18n::lang() == "tr";
+    let and = if turkish { "ve" } else { "and" };
     match items.len() {
         0 => String::new(),
         1 => items[0].clone(),
         2 => format!("{} {and} {}", items[0], items[1]),
-        n => format!("{}, {and} {}", items[..n - 1].join(", "), items[n - 1]),
+        n => format!("{}{} {and} {}", items[..n - 1].join(", "), if turkish { "" } else { "," }, items[n - 1]),
     }
 }
 

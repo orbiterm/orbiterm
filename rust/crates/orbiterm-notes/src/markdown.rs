@@ -2,7 +2,7 @@
 //! `fromText`, `fromLine`), and the links in a block's text (a link is kept in the note as Markdown, `[words](https://where)`).
 
 use crate::document::{Block, level};
-use crate::util::u16_of;
+use crate::util::Walk;
 use fancy_regex::{Captures, Regex};
 use std::sync::LazyLock;
 
@@ -153,11 +153,12 @@ pub fn address_of(s: &str) -> Option<String> {
 pub fn scan(text: &str) -> Vec<Link> {
     let mut out: Vec<Link> = Vec::new();
     let mut named: Vec<(usize, usize)> = Vec::new();
+    let mut walk = Walk::new(text);
     for c in LK_MD.captures_iter(text).map_while(Result::ok) {
         let (Some(m), Some(words), Some(addr)) = (c.get(0), c.get(1), c.get(2)) else { continue };
         if let Some(href) = safe_href(addr.as_str()) {
-            let s = u16_of(text, m.start());
-            out.push(Link { s, e: u16_of(text, m.end()), md: true, ts: s + 1, te: u16_of(text, words.end()), href });
+            let (s, te) = (walk.u16_of(m.start()), walk.u16_of(words.end()));
+            out.push(Link { s, e: walk.u16_of(m.end()), md: true, ts: s + 1, te, href });
             named.push((m.start(), m.end()));
         }
     }
@@ -194,7 +195,7 @@ pub fn scan(text: &str) -> Vec<Link> {
             }
         }
         if let Some(href) = safe_href(s) {
-            let a = u16_of(text, m.start());
+            let a = walk.u16_of(m.start());
             out.push(Link { s: a, e: a + crate::util::len16(s), md: false, ts: 0, te: 0, href });
         }
     }
@@ -205,7 +206,8 @@ pub fn scan(text: &str) -> Vec<Link> {
 /// Where the named links without words are (`[](address)`: the words were deleted).
 pub fn empty_links(text: &str) -> Vec<(usize, usize)> {
     static EMPTY: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)\[\]\((?:https?://|mailto:)[^\s()]*\)"));
-    EMPTY.find_iter(text).map_while(Result::ok).map(|m| (u16_of(text, m.start()), u16_of(text, m.end()))).collect()
+    let mut walk = Walk::new(text);
+    EMPTY.find_iter(text).map_while(Result::ok).map(|m| (walk.u16_of(m.start()), walk.u16_of(m.end()))).collect()
 }
 
 /// `[words](address)` turned into its words (a note's name shows no Markdown).

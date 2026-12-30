@@ -45,7 +45,7 @@ pub(crate) fn raised() -> Vec<BoxShadow> {
 }
 
 fn you_pill() -> Div {
-    div().flex_none().px(r(0.4375)).py(px(1.0)).rounded_full().bg(c("accent")).text_color(c("ink")).text_size(u(10.0)).line_height(u(14.0)).font_weight(FontWeight::EXTRA_BOLD).child(spaced(&t("leaderboard.you"), 0.06, u(10.0)))
+    div().flex_none().px(r(0.4375)).py(px(1.0)).rounded_full().bg(c("accent")).text_color(c("ink")).text_size(u(10.0)).line_height(u(14.0)).font_weight(FontWeight::EXTRA_BOLD).child(spaced(&t("leaderboard.you"), 0.06))
 }
 
 fn tag_text(u_: &Row) -> Div {
@@ -242,7 +242,7 @@ impl Leaderboard {
             .gap(r(0.25))
             .w(r(if tight { 6.5 } else { 7.0 }))
             .whitespace_nowrap()
-            .child(div().text_color(c("hi")).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(u(16.0)).child(spaced(&self.score_text(&u_), -0.01, u(16.0))))
+            .child(div().text_color(c("hi")).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(u(16.0)).child(spaced(&self.score_text(&u_), -0.01)))
             .child(self.unit_small())
             .when_some(self.exact(&u_), |d, n| d.tooltip(tip(n)));
 
@@ -294,7 +294,7 @@ impl Leaderboard {
 
     /// "XP" after a number.
     fn unit_small(&self) -> Div {
-        div().text_color(c("txt3")).font_family(cm::sans()).text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).child(spaced(&self.unit(), 0.04, u(11.0)))
+        div().text_color(c("txt3")).font_family(cm::sans()).text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).child(spaced(&self.unit(), 0.04))
     }
 
     /// What a screen reader hears of one of the first three.
@@ -346,7 +346,7 @@ impl Leaderboard {
             .whitespace_nowrap()
             .font_family(sysmono())
             .font_weight(FontWeight::EXTRA_BOLD)
-            .child(if first { cm::molten(number.clone(), 26.0, (1.2, -0.035), (3.0, 14.0, 0.4)) } else { div().text_color(c("hi")).text_size(u(18.0)).line_height(relative(1.2)).child(spaced(&number, -0.02, u(18.0))) })
+            .child(if first { cm::molten(number.clone(), 26.0, (1.2, -0.035), (3.0, 14.0, 0.4)) } else { div().text_color(c("hi")).text_size(u(18.0)).line_height(relative(1.2)).child(spaced(&number, -0.02)) })
             .child(self.unit_small())
             .when_some(self.exact(&u_), |d, n| d.tooltip(tip(n)));
         let label = self.champ_label(&u_, place, &name);
@@ -430,7 +430,7 @@ impl Leaderboard {
             (false, false) => "XP".into(),
         };
         let days = if self.by_all { String::new() } else { upper(&t("leaderboard.monSun")) };
-        let word = |text: &str| spaced(text, 0.1, u(11.0));
+        let word = |text: &str| spaced(text, 0.1);
         div()
             .flex()
             .items_center()

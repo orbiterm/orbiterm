@@ -8,6 +8,7 @@ mod escape;
 mod ghost;
 mod moving;
 mod over;
+mod paged;
 mod saved;
 mod strip;
 mod tree;
@@ -182,6 +183,8 @@ pub struct Workspace {
     dividing: Option<(EntityId, EntityId)>,
     /// How large what a tab shows is, from the last frame.
     room: Rc<Cell<Option<Size<Pixels>>>>,
+    /// Where all of it is in its window, with the head.
+    whole: ui::menu::ButtonPlace,
 }
 
 /// A shell in a folder, with the Claude account new terminals there start with.
@@ -227,6 +230,7 @@ impl Workspace {
             carried: None,
             dividing: None,
             room: Rc::default(),
+            whole: ui::menu::ButtonPlace::default(),
         }
     }
 
@@ -407,6 +411,7 @@ impl Workspace {
         let pane = self.panes.remove(at);
         self.drop_reader(|over| over == id, cx);
         self.rename = self.rename.take().filter(|r| r.0 != id);
+        self.badge = self.badge.take().filter(|b| b.0 != id);
         self.lift(id);
         self.focus_front(window, cx);
         cx.emit(WorkspaceEvent::Changed);
@@ -418,43 +423,6 @@ impl Workspace {
     pub fn shown(&self) -> Vec<(EntityId, Bounds<Pixels>)> {
         let Some(tab) = self.tabs.get(self.active).filter(|t| t.page.is_none()) else { return Vec::new() };
         self.drawn.iter().filter(|(id, _)| !tab.maximized || *id == tab.active).copied().collect()
-    }
-
-    /// The key of the page in front, if a page is.
-    pub fn front_page(&self) -> Option<SharedString> {
-        self.tabs.get(self.active)?.page.as_ref().map(|p| p.key.clone())
-    }
-
-    pub fn page(&self, key: &str) -> Option<crate::pages::Handle> {
-        self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.key == key).cloned()
-    }
-
-    /// Brings an open page's tab to the front. False: there is none with this key.
-    pub fn show_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let at = self.tabs.iter().position(|t| t.page.as_ref().is_some_and(|p| p.key == key));
-        if let Some(i) = at {
-            self.select(i, window, cx);
-        }
-        at.is_some()
-    }
-
-    pub fn open_page(&mut self, page: pages::Handle, window: &mut Window, cx: &mut Context<Self>) {
-        let id = page.view.entity_id();
-        let at = if page.key == HOME { 0 } else { self.tabs.len() };
-        self.insert_tab(at, Tab { page: Some(page), ..Tab::terminal(id) });
-        self.select(at, window, cx);
-    }
-
-    /// Takes a page's tab away, without a question.
-    pub fn drop_page(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(i) = self.tabs.iter().position(|t| t.page.as_ref().is_some_and(|p| p.key == key)) else { return };
-        self.tabs.remove(i);
-        if self.active > i || self.active >= self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
-        }
-        self.focus_front(window, cx);
-        cx.emit(WorkspaceEvent::Front);
-        cx.notify();
     }
 
     /// The tab the user picks. The one that is left shows all of its terminals again; the Mac's does so too when it is picked itself.
@@ -787,6 +755,7 @@ impl Render for Workspace {
                     ),
             )
             .children(foot)
+            .child(self.whole.mark())
             // With one tab there is no bar to show it in: the header takes what is dragged here.
             .when(self.tabs.len() == 1 && matches!(self.landing, Some(Landing::Tabs(_))), |d| {
                 d.child(body::landing_frame().top_0().left_0().w_full().h(px(head::HEIGHT)))

@@ -97,7 +97,7 @@ fn seg(cx: &mut Context<Leaderboard>, key: Label, items: &[(Label, Label, bool)]
             .text_color(if on { c("ink") } else { c("dim") })
             .when(on, |d| d.bg(c("accent")))
             .when(!on, |d| d.hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.16))))
-            .child(spaced(label, 0.12, u(11.0)))
+            .child(spaced(label, 0.12))
             .on_click(cx.listener(move |_, _, _, cx| {
                 act(key, val, cx);
                 cx.notify();
@@ -121,7 +121,7 @@ fn row(title: Label, groups: Vec<(Label, Div)>) -> Div {
         .text_size(u(11.0))
         .line_height(relative(1.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .child(div().text_color(c("accent")).child(spaced(title, 0.06, u(11.0))))
+        .child(div().text_color(c("accent")).child(spaced(title, 0.06)))
         .children(groups.into_iter().flat_map(|(name, buttons)| [div().child(name), buttons]))
 }
 

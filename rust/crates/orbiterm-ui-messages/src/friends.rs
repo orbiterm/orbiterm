@@ -71,8 +71,12 @@ pub struct FriendsPage {
     filled_for: Option<String>,
     menu: Option<(Entity<Menu>, Subscription)>,
     scroll: ScrollHandle,
+    /// The requests' own, sideways.
+    shelf: ScrollHandle,
     /// The page's width in points at the smallest text: how many cards stand beside each other.
     width: f32,
+    /// How far below the top of what scrolls the friends' cards begin.
+    top: Pixels,
     /// Where each card was drawn, and the one the keys are on.
     places: Rc<RefCell<Vec<(Card, Bounds<Pixels>)>>>,
     at: Option<Card>,
@@ -172,7 +176,9 @@ impl FriendsPage {
             filled_for: None,
             menu: None,
             scroll: ScrollHandle::new(),
+            shelf: ScrollHandle::new(),
             width,
+            top: px(0.0),
             places: Rc::default(),
             at: None,
             seen: None,
@@ -256,8 +262,9 @@ impl Render for FriendsPage {
                 .child(div().flex().items_center().gap(u(6.0)).mt(u(14.0)).line_height(u(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(ui::icon(ADD_PERSON, 15.0 / ui::TEXT, c("accent-soft"))).child(t("cloud.friends.emptyUp")))
                 .into_any_element()
         } else if !shown.is_empty() {
-            let tiles: Vec<Stateful<Div>> = shown.iter().enumerate().map(|(i, f)| self.tile(i, f, &typed, window, cx)).collect();
-            self.grid().children(tiles).into_any_element()
+            let (cols, seen) = (self.columns() as usize, self.rows_seen(shown.len(), window));
+            let tiles: Vec<Stateful<Div>> = shown.iter().enumerate().map(|(i, f)| if seen.contains(&(i / cols)) { self.tile(i, f, &typed, window, cx) } else { self.unseen(Card::Friend(f.id.clone()), div().h(u(TILE)), window) }).collect();
+            div().child(self.find_top(cx)).child(self.grid().children(tiles)).into_any_element()
         } else if !typed.is_empty() && by_text.is_empty() {
             let ours = self.filled.as_deref() == Some(&*self.add.read(cx).value());
             hint(LOOK_FOR, tp("cloud.friends.noMatchTitle", &[("query", &typed)]), ours.then(|| t("cloud.friends.noMatchBody"))).into_any_element()

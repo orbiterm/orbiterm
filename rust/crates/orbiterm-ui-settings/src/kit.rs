@@ -61,7 +61,7 @@ pub fn caps(title: &str) -> Div {
 /// `caps` in the colour of what it stands in.
 fn caps_plain(title: &str) -> Div {
     let size = u(11.0);
-    shape::spaced(&shape::upper(title), 0.16, size).font_family(mono()).font_weight(FontWeight::BOLD).text_size(size).line_height(relative(1.2))
+    shape::spaced(&shape::upper(title), 0.16).font_family(mono()).font_weight(FontWeight::BOLD).text_size(size).line_height(relative(1.2))
 }
 
 /// The smaller words under a line's name.
@@ -110,7 +110,7 @@ pub fn title(name: impl Into<SharedString>, lead: impl Into<SharedString>) -> Di
         .flex()
         .flex_col()
         .gap(u(4.0))
-        .child(shape::spaced(&name.into(), 0.03, u(20.0)).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)))
+        .child(shape::spaced(&name.into(), 0.03).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)))
         .when(!lead.is_empty(), |d| d.child(div().text_color(c("txt3")).text_size(u(13.0)).line_height(relative(1.45)).child(lead)))
 }
 
@@ -282,7 +282,7 @@ pub fn segments_in<T: Clone + PartialEq + 'static>(face: impl Fn(&T) -> SharedSt
                         })
                         .on_click(move |_, window, cx| pick(&value, window, cx))
                 })
-                .child(shape::spaced(label, 0.02, u(13.0)))
+                .child(shape::spaced(label, 0.02))
         }))
 }
 
@@ -367,13 +367,10 @@ pub fn over_dimmed(free: bool, focus: &FocusHandle, alpha: f32) -> Stateful<Div>
         .justify_center()
         .bg(black().opacity(alpha))
         .on_key_down(move |ev, window, cx| {
-            match ev.keystroke.key.as_str() {
-                "escape" if free => layer::close_sheet(window, cx),
-                "tab" if ev.keystroke.modifiers.shift => window.focus_prev(cx),
-                "tab" => window.focus_next(cx),
-                _ => return,
+            if ev.keystroke.key == "escape" && free {
+                layer::close_sheet(window, cx);
+                cx.stop_propagation();
             }
-            cx.stop_propagation();
         })
         .when(free, |d| d.on_mouse_down(MouseButton::Left, |_, window, cx| layer::close_sheet(window, cx)))
 }
@@ -445,7 +442,7 @@ pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool) -> Div {
         .child(orbiterm_ui::chrome::title_grid(cpx(1.0)))
         .when(with_lights, |d| d.child(lights()))
         .children(orbiterm_ui::pictures::title_logo(16.0, u))
-        .child(shape::spaced(&title.into(), 0.14, u(12.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).line_height(relative(1.4)))
+        .child(shape::spaced(&title.into(), 0.14).text_color(c("hi")).font_weight(FontWeight::BOLD).line_height(relative(1.4)))
 }
 
 /// The bar at a sheet's bottom: a note, then its buttons (`foot_button`).

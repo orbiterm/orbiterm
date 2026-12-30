@@ -156,7 +156,7 @@ impl InboxPage {
         let mut entries = vec![Entry::Pad];
         if m.notes.is_none() && !self.offline(cx) && self.items.is_empty() {
             entries.push(Entry::Skeleton);
-        } else if shown.is_empty() {
+        } else if shown.is_empty() && self.filter != Filter::All {
             entries.push(Entry::Plain(t(&format!("inbox.none.{}", self.filter.key()))));
         }
         if !shown.is_empty() {

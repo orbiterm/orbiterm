@@ -1,6 +1,12 @@
 //! What is typed and pressed: the search, adding a friend, the keys, the menu of a card.
 use super::*;
 
+/// Where to scroll to for a card to be in the view, no further than needed.
+fn into_view(offset: Pixels, card: std::ops::Range<Pixels>, view: std::ops::Range<Pixels>) -> Pixels {
+    let (from, to) = (view.start + px(12.0) - card.start, view.end - px(12.0) - card.end);
+    (offset + if from > px(0.0) { from } else { to.min(px(0.0)) }).min(px(0.0))
+}
+
 impl FriendsPage {
     pub(super) fn typed(&self, cx: &App) -> String {
         self.search.read(cx).value().trim().to_owned()
@@ -139,15 +145,14 @@ impl FriendsPage {
         let Some((card, bounds)) = next.cloned() else { return };
         drop(places);
         self.at = Some(card);
-        // Into view, no further than needed.
-        let (view, mut offset, room) = (self.scroll.bounds(), self.scroll.offset(), px(12.0));
-        if bounds.top() < view.top() + room {
-            offset.y += view.top() + room - bounds.top();
-        } else if bounds.bottom() > view.bottom() - room {
-            offset.y -= bounds.bottom() + room - view.bottom();
-        }
-        offset.y = offset.y.min(px(0.0));
+        let (view, mut offset) = (self.scroll.bounds(), self.scroll.offset());
+        offset.y = into_view(offset.y, bounds.top()..bounds.bottom(), view.top()..view.bottom());
         self.scroll.set_offset(offset);
+        if !matches!(self.at, Some(Card::Friend(_))) {
+            let (view, mut offset) = (self.shelf.bounds(), self.shelf.offset());
+            offset.x = into_view(offset.x, bounds.left()..bounds.right(), view.left()..view.right());
+            self.shelf.set_offset(offset);
+        }
         cx.notify();
     }
 

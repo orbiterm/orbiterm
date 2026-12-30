@@ -55,8 +55,3 @@ pub fn open_profile(id: &str, window: &mut Window, cx: &mut App) {
 pub fn open_profile_from(id: &str, from: &str, window: &mut Window, cx: &mut App) {
     profile::open_with(id, profile::Opts { from: Some(from.to_owned()), ..Default::default() }, window, cx);
 }
-
-/// Opens the leaderboard in a tab.
-pub fn open_leaderboard(window: &mut Window, cx: &mut App) {
-    leaderboard::open(window, cx);
-}

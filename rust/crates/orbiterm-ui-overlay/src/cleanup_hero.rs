@@ -33,7 +33,7 @@ fn stripes(color: Hsla, [strong, weak]: [f32; 2], wide: f32, dots: f32, round: i
 }
 
 fn eyebrow(text: &str, k: Hsla) -> Div {
-    div().flex().items_center().min_h(r(1.5)).text_color(k).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(r(0.6875)).line_height(relative(1.0)).child(shape::spaced(&upper(text), 0.14, px(0.0)))
+    div().flex().items_center().min_h(r(1.5)).text_color(k).font_family(sysmono()).font_weight(FontWeight::BOLD).text_size(r(0.6875)).line_height(relative(1.0)).child(shape::spaced(&upper(text), 0.14))
 }
 
 fn big(text: &str, narrow: bool) -> Div {

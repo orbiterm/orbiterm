@@ -23,12 +23,13 @@ static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     let undotted = r"(?![\w\-.~:\/?#@!$&*+;=%]*\.)";
     let dotted_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]*[\/.])*";
     let any_spaces = r"(?:(?<!:) (?!\w+:\/\/)(?!\.{0,2}\/)(?!~\/)[\w\-.~:\/?#@!$&*+;=%]+)*";
-    let rooted = r"(?:\.\.\/|\.\/|(?<!\w)~\/|(?:[\w][\w\-.]*\/)*(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))";
+    let rooted = r"(?:\.\.\/|\.\/|(?<!\w)~\/|(?:(?<!\w)(?:[\w][\w\-.]*\/)+)?(?<!\w)\$[A-Za-z_]\w*\/|\.[\w][\w\-.]*\/|(?<![\w~\/])\/(?!\/))";
     let scheme_url = format!("(?:{schemes})(?:{ipv6}|{scheme_chars}+{bracketed})+{no_trailing_punctuation}");
     let rooted_path = format!(
         "{rooted}(?:{dotted}{path_chars}+{dotted_spaces}{no_trailing_colon}|{undotted}{path_chars}+{any_spaces}{no_trailing_colon})"
     );
-    let bare_path = format!(r"{dotted}(?<!\$\d*)(?<!\w)[\w][\w\-.]*\/{path_chars}+{no_trailing_colon}");
+    // The quick looks come first: most places of a long line without a break end there.
+    let bare_path = format!(r"(?<!\w)(?<!\$\d*){dotted}[\w][\w\-.]*\/{path_chars}+{no_trailing_colon}");
     Regex::new(&format!("{scheme_url}|{rooted_path}|{bare_path}")).expect("link pattern")
 });
 
@@ -39,16 +40,44 @@ pub fn find(text: &str, at: usize) -> Option<Range<usize>> {
     {
         return Some(path);
     }
-    for m in PATTERN.find_iter(text) {
+    let near = around(text, at)?;
+    let (from, at) = (near.start, at - near.start);
+    for m in PATTERN.find_iter(&text[near]) {
         let m = m.ok()?;
         if m.start() > at {
             return None;
         }
         if at < m.end() {
-            return Some(m.range());
+            return Some(from + m.start()..from + m.end());
         }
     }
     None
+}
+
+/// The part of `text` round `at` that a link there could take: none goes over a sign no address has, or over two spaces. The
+/// pattern's time grows with the square of the text, and a program may have printed a whole file as one line: so no path longer
+/// than the system takes is looked for either, only an address.
+fn around(text: &str, at: usize) -> Option<Range<usize>> {
+    let bytes = text.as_bytes();
+    let stop = |b: u8| b.is_ascii() && !b.is_ascii_alphanumeric() && !b" _-.~:/?#@!$&*+,;=%()[]".contains(&b);
+    if bytes.get(at).is_none_or(|b| stop(*b)) {
+        return None;
+    }
+    let apart = |i: &usize| stop(bytes[*i]) || (bytes[*i] == b' ' && bytes[*i - 1] == b' ');
+    let mut start = (1..=at).rev().find(apart).map_or(usize::from(stop(bytes[0])), |i| i + usize::from(stop(bytes[i])));
+    let mut end = (at + 1..bytes.len()).find(apart).unwrap_or(bytes.len());
+    const LONGEST: usize = 1024;
+    let word = text[start..at].rfind(' ').map_or(start, |i| start + i + 1);
+    // Its scheme may be what the mouse is on.
+    match text[word..end.min(text.floor_char_boundary(at + 11))].rfind("://") {
+        Some(i) if at - start > LONGEST => start = text.floor_char_boundary(word + i.saturating_sub(10)),
+        Some(_) => {}
+        None => {
+            start = start.max(text.floor_char_boundary(at.saturating_sub(LONGEST)));
+            end = end.min(text.floor_char_boundary(at + LONGEST));
+        }
+    }
+    text[start..end].contains(['/', ':']).then_some(start..end)
 }
 
 /// Windows' own way of writing a path, which Ghostty's pattern doesn't know: the word at `at` when it has a backslash or a drive in

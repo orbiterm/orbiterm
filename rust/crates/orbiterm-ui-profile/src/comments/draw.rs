@@ -253,7 +253,7 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                     .line_height(p(16.0))
                     .font_weight(FontWeight::BOLD)
                     .tooltip(orbiterm_ui::tip(t("comments.pendingTip")))
-                    .child(orbiterm_ui::shape::spaced(&common::upper(&t("comments.pending")), 0.08, p(10.0))),
+                    .child(orbiterm_ui::shape::spaced(&common::upper(&t("comments.pending")), 0.08)),
             )
         })
         .child(acts);

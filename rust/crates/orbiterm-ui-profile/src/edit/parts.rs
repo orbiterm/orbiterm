@@ -95,7 +95,7 @@ pub(super) fn field(on: bool, bad: bool) -> Div {
 }
 
 pub(super) fn section_head(text: String) -> Div {
-    orbiterm_ui::shape::spaced(&common::upper(&text), 0.16, u(11.0)).mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
+    orbiterm_ui::shape::spaced(&common::upper(&text), 0.16).mb(u(12.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
 }
 
 /// What a field is for, over it.

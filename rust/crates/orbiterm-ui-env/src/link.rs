@@ -576,8 +576,6 @@ impl Render for LinkSheet {
                         "escape" => back(&this.model),
                         // On a button, Return is that button's.
                         "enter" if this.focus.is_focused(window) => go(&this.model),
-                        "tab" if k.modifiers.shift => window.focus_prev(cx),
-                        "tab" => window.focus_next(cx),
                         _ => return,
                     }
                     cx.stop_propagation();

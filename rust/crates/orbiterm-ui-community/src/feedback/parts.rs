@@ -5,7 +5,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::ease;
 use orbiterm_ui::scope::{base, cpx};
-use orbiterm_ui::{self as ui, c, ca, em};
+use orbiterm_ui::{self as ui, c, ca};
 use std::time::Duration;
 
 /// A CSS rem: the page's root is 16px.
@@ -177,5 +177,5 @@ pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &
                 .child(light(0x28c840, "+")),
         )
         .child(shining(icon, 16.0, 6.0, 0.8, cx))
-        .child(ui::shape::spaced(&crate::common::upper(&name), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
+        .child(ui::shape::spaced(&crate::common::upper(&name), 0.14).text_color(c("hi")).font_weight(FontWeight::BOLD))
 }

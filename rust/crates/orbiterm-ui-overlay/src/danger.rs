@@ -172,7 +172,7 @@ impl Alarm {
             .border_1()
             .font_weight(FontWeight::BOLD)
             .aria_label(format!("{label}: {}", r.name))
-            .child(shape::spaced(&label, 0.06, px(0.0)))
+            .child(shape::spaced(&label, 0.06))
             .map(|d| if sure { d.border_color(white()).bg(white()).text_color(look.sure) } else { d.border_color(look.k).bg(look.k).text_color(look.ink) });
         let end = if ending {
             end.opacity(0.6)
@@ -274,7 +274,7 @@ impl Alarm {
                 .line_height(relative(1.5))
                 .text_color(look.text)
                 .opacity(shown)
-                .child(div().flex().items_center().child(div().text_size(cpx(14.0)).text_color(look.title).font_weight(FontWeight::BOLD).child(shape::spaced(&format!("⚠ {title}"), 0.16, px(0.0)))).child(x))
+                .child(div().flex().items_center().child(div().text_size(cpx(14.0)).text_color(look.title).font_weight(FontWeight::BOLD).child(shape::spaced(&format!("⚠ {title}"), 0.16))).child(x))
                 .child(div().mt(cpx(4.0)).mb(cpx(2.0)).text_color(look.quiet).child(sub))
                 .children(rows)
                 .child(div().flex().justify_end().child(more))

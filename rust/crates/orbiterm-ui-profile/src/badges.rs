@@ -325,7 +325,7 @@ impl Inventory {
             .child(div().w_full().text_color(rgb(BODY)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(13.0)).text_center().line_height(p(16.0)).child(b.name.clone()))
             .child(div().w_full().text_color(art::bright(q)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).text_center().line_height(p(16.0)).child(line))
             .children(star.map(|star| div().absolute().top(p(5.0)).right(p(7.0)).child(star)))
-            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(8.06)).line_height(p(18.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12, p(8.06)))))
+            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(8.06)).line_height(p(18.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12))))
             .child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q).shadow(vec![light(q.opacity(0.8), 10.0)]))
             .child(spot.mark(px(1.0)))
             .tooltip_show_delay(Duration::ZERO)
@@ -422,7 +422,7 @@ impl Render for Inventory {
             .flex()
             .map(|d| if head.is_some() { d.items_center().gap(p(8.0)) } else { d.items_end().gap(p(12.0)) })
             .mb(p(14.0))
-            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16, p(11.0)).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).line_height(p(14.0)))
+            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).line_height(p(14.0)))
             .child(div().flex_1().min_w_0().min_h(p(18.0)).text_color(c("txt3")).font_family(common::sans()).text_size(p(13.0)).line_height(p(18.0)).children(hint))
             .children(head);
         let guest = (is_self && !signed_in).then(|| self.guest(cx));

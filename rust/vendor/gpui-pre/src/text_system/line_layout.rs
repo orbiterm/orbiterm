@@ -113,15 +113,12 @@ impl LineLayout {
             }
         }
 
-        if self.len == 1 {
-            if x > self.width / 2. {
-                return 1;
-            } else {
-                return 0;
-            }
+        // ORBITERM: the last letter has two halves too, as in a browser.
+        if x - prev_x < self.width - x {
+            prev_index
+        } else {
+            self.len
         }
-
-        self.len
     }
 
     /// The x position of the character at the given index

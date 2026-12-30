@@ -69,7 +69,7 @@ fn under_line(inner: impl IntoElement) -> Div {
 
 fn small_label(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
-    orbiterm_ui::shape::spaced(&text, 0.16, u(10.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(orbiterm_ui::line::normal(&mono(), 10.0))
+    orbiterm_ui::shape::spaced(&text, 0.16).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(orbiterm_ui::line::normal(&mono(), 10.0))
 }
 
 /// One place on the board: `v` is `{ pos, total, score }`, or none where they aren't ranked.
@@ -262,7 +262,7 @@ impl ProfilePage {
         let staff = who.admin.then(|| div().flex().items_center().gap(u(8.0)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(admin_mark(person::Mark::Large).mr(u(2.0))).child(t("social.team")));
         let nick = who.nick.as_ref().map(|n| div().mt(u(2.0)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).line_height(u(16.9)).child(common::rich_in(&tp("profile.nick.callThem", &[("nick", n)]), FontWeight::BOLD, c("txt3"))));
         // JONİN in Turkish, as in the top bar: profile.js writes JONIN here, by JavaScript's own capitals.
-        let rank = stats::dots_apart(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0, 0.0, who.rc).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
+        let rank = stats::dots_apart(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1)], 24.0, 0.0, who.rc).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
         let bar = div()
             .id("pp-xp")
             .role(Role::ProgressIndicator)

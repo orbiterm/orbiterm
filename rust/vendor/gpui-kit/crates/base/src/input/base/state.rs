@@ -481,6 +481,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) soft_wrap: bool,
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) scroll_beyond_last_line: Option<usize>,
+    /// ORBITERM: see `typing.rs`.
+    pub(super) typing: Option<super::TypingOf>,
     /// ORBITERM: see `beyond.rs`.
     pub(super) beyond: Option<super::Beyond>,
     pub(super) rooms: Option<super::RoomsOf>,
@@ -1055,6 +1057,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             soft_wrap: true,
             wrapping_indent: WrappingIndent::default(),
             scroll_beyond_last_line: None,
+            typing: None,
             beyond: None,
             rooms: None,
             pressed: false,
@@ -2405,6 +2408,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // ORBITERM: the program's rules for typing go first.
+        if self.typed(super::Typed::Backspace, window, cx) {
+            return;
+        }
+
         // Pair deletion follows automatic closing rules, independently of
         // structural brackets used by Enter.
         if self.mode.is_auto_close()
@@ -2581,7 +2589,9 @@ impl<M: InputModeKind> InputBaseState<M> {
         let insert_newline = self.is_multi_line() && (!self.submit_on_enter || action.shift);
 
         if insert_newline {
-            if !self.selections.is_single() {
+            // ORBITERM: the program's rules for typing go first.
+            if self.typed(super::Typed::NewLine, window, cx) {
+            } else if !self.selections.is_single() {
                 // Insert a newline (with per-line indent) at every cursor.
                 self.selections.merge_overlapping();
                 let selections: Vec<CursorSelection> = self.selections.iter().copied().collect();
@@ -3585,7 +3595,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// The intent of a batch the caller did not label: inserting text at
     /// collapsed cursors is typing, anything else stands on its own.
-    fn typing_intent(&self, edits: &[(Range<usize>, String)], new_text: &str) -> EditIntent {
+    pub(super) fn typing_intent(&self, edits: &[(Range<usize>, String)], new_text: &str) -> EditIntent {
         if !new_text.is_empty()
             && !new_text.contains(['\n', '\r'])
             && edits.iter().all(|(range, _)| range.is_empty())
@@ -4339,6 +4349,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(crate) fn show_cursor(&self, window: &Window, cx: &App) -> bool {
         (self.focus_handle.is_focused(window) || M::is_context_menu_open(self, cx))
             && !self.disabled
+            // ORBITERM: a browser's field has no caret while something in it is selected; an editor's has.
+            && (M::CODE_EDITOR || self.selected_range().is_empty())
             && self.blink_cursor.read(cx).visible()
             && window.is_window_active()
     }
@@ -5100,6 +5112,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             }))
             .unwrap_or(self.selected_range());
         let range = self.normalize_token_range(range);
+
+        // ORBITERM: the program's rules for typing go first.
+        if range_utf16.is_none()
+            && requested_intent.is_none()
+            && new_text.chars().count() == 1
+            && self.typed(super::Typed::Text(new_text), window, cx)
+        {
+            return;
+        }
 
         // Skip-over as a pure cursor move: a typed closer that already follows
         // the cursor moves past it without touching text or history, so Undo

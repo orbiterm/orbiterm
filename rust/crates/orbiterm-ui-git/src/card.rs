@@ -247,78 +247,18 @@ impl SourceControl {
     // ---------- the status bar ----------
 
     pub(crate) fn status_bar(&self, cx: &mut Context<Self>) -> Div {
-        let item = |id: &'static str, about: String| {
-            div()
-                .id(id)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(u(4.0))
-                .h_full()
-                .px(u(5.0))
-                .rounded(u(4.0))
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|s| s.bg(look::tool_hover()).text_color(look::icon_hi()))
-                .when(!about.is_empty(), |d| d.aria_label(about.clone()).tooltip(tip(about)))
-        };
-        // In the bar's own colour, so it lights up with the text beside it.
-        let small = |name: &str| ci(name, c("dim")).size(u(14.0)).text_size(u(14.0)).map(|mut d| {
-            d.style().text.color = None;
-            d
-        });
         let front = self.front(cx);
-        let diff = self.diff.as_ref().map(|(p, _)| p.read(cx));
-        let root = diff.map(|p| p.spec().root.clone()).or_else(|| self.graph_root.clone());
-        let mut left: Vec<Stateful<Div>> = vec![item("remote", t("git.sb.remote")).child(small("remote"))];
-        if let Some(r) = root.and_then(|root| self.repos.iter().find(|r| r.root == root)) {
-            let marks = [(r.files.iter().any(|f| !f.staged), "*"), (r.files.iter().any(|f| f.staged), "+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>();
-            left.push(item("branch", tp("git.sb.branchTip", &[("name", &r.name), ("branch", &r.branch)])).child(small("git-branch")).child(format!("{}{marks}", r.branch)));
-            let root = r.root.clone();
-            let (id, icon, about, what) = if r.ahead.is_none() { ("publish", "cloud-upload", "git.publishBranch", "publish") } else { ("sync", "sync", "git.syncChanges", "sync") };
-            let (ahead, behind) = (r.ahead.unwrap_or(0), r.behind.unwrap_or(0));
-            left.push(item(id, t(about)).child(small(icon)).when(ahead + behind > 0, |d| d.child(format!("{behind}\u{2193} {ahead}\u{2191}"))).act(cx, move |this, _, window, cx| this.network(&root, what, window, cx)));
-        }
         let file = match front {
             Some(Tab::File(id)) => self.files.read(cx).view(id).map(|v| (id, v.read(cx).facts(cx), self.files.read(cx).editor.encoding(id))),
             _ => None,
         };
-        let (errors, warnings) = file.as_ref().map_or((0, 0), |(_, f, _)| (f.errors, f.warnings));
-        let problems = item("problems", t(if errors + warnings > 0 { "git.sb.nextProblem" } else { "git.sb.noProblems" })).child(small("error")).child(errors.to_string()).child(small("warning")).child(warnings.to_string());
-        left.push(match &file {
-            Some((id, ..)) if errors + warnings > 0 => {
-                let id = *id;
-                problems.act(cx, move |this, _, window, cx| this.on_file(id, window, cx, |v, window, cx| v.next_problem(false, window, cx)))
-            }
-            _ => problems,
-        });
-        let place = |line: u32, col: u32| tp("git.sb.lnCol", &[("line", &line.to_string()), ("col", &col.to_string())]);
-        let language = |name: String| item("language", t("git.sb.language")).child("{ }").child(name);
-        let mut right: Vec<Stateful<Div>> = vec![];
-        if let Some((id, f, enc)) = file {
-            if f.preview {
-                right.push(item("preview", t("git.sb.previewTip")).child(small("open-preview")).child(t("git.sb.preview")));
-            } else {
-                let sel = if f.selected > 0 { format!(" ({})", tp("git.sb.selected", &[("n", &f.selected.to_string())])) } else { String::new() };
-                right.push(item("goto", t("git.sb.goto")).child(format!("{}{sel}", place(f.line, f.col))).act(cx, move |this, _, window, cx| this.on_file(id, window, cx, |v, window, cx| v.open_goto(window, cx))));
-                right.push(item("indent", t("git.sb.indent")).child(f.indent));
-            }
-            if let Some((encoding, eol)) = enc {
-                right.push(item("encoding", t("git.sb.encoding")).child(encoding));
-                right.push(item("eol", t("git.sb.eol")).child(eol));
-            }
-            right.push(language(f.language));
-        } else if let Some(f) = diff.filter(|_| front == Some(Tab::Diff)).map(|p| p.facts()).filter(|f| f.ready) {
-            if let Some(b) = &f.blame {
-                let about = if b.uncommitted { t("git.sb.uncommitted") } else { format!("{}, {}\n{}\n{}", b.author, b.when, b.summary, b.hash.get(..7).unwrap_or(&b.hash)) };
-                right.push(item("blame", about).child(small("git-commit")).child(format!("{}, {}", b.who, b.when)));
-            }
-            right.push(item("lncol", t("git.sb.goto")).child(place(f.line, f.col)));
-            right.push(item("indent", t("git.sb.indent")).child(f.indent));
-            right.push(item("encoding", t("git.sb.encoding")).child("UTF-8"));
-            right.push(item("eol", t("git.sb.eol")).child(f.eol));
-            right.push(language(f.language));
-        }
+        let mut left = self.sync_items(cx);
+        left.push(self.problems_item(file.as_ref().map(|(id, f, _)| (*id, f.errors, f.warnings)), cx));
+        let mut right = match file {
+            Some((id, f, encoding)) => self.file_items(id, f, encoding, cx),
+            None if front == Some(Tab::Diff) => self.diff.as_ref().map(|(p, _)| p.read(cx).facts()).filter(|f| f.ready).map(diff_items).unwrap_or_default(),
+            None => vec![],
+        };
         right.push(item("bell", t("git.sb.noNotifications")).child(small("bell")));
         div()
             .flex()
@@ -337,6 +277,93 @@ impl SourceControl {
             .child(div().flex().items_center().h_full().min_w_0().overflow_hidden().children(left))
             .child(div().flex().flex_none().items_center().h_full().children(right))
     }
+
+    /// The repository of what is open: its branch, and what there is to pull and push.
+    fn sync_items(&self, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let root = self.diff.as_ref().map(|(p, _)| p.read(cx).spec().root.clone()).or_else(|| self.graph_root.clone());
+        let mut left: Vec<Stateful<Div>> = vec![item("remote", t("git.sb.remote")).child(small("remote"))];
+        if let Some(r) = root.and_then(|root| self.repos.iter().find(|r| r.root == root)) {
+            let marks = [(r.files.iter().any(|f| !f.staged), "*"), (r.files.iter().any(|f| f.staged), "+")].iter().filter(|m| m.0).map(|m| m.1).collect::<String>();
+            left.push(item("branch", tp("git.sb.branchTip", &[("name", &r.name), ("branch", &r.branch)])).child(small("git-branch")).child(format!("{}{marks}", r.branch)));
+            let root = r.root.clone();
+            let (id, icon, about, what) = if r.ahead.is_none() { ("publish", "cloud-upload", "git.publishBranch", "publish") } else { ("sync", "sync", "git.syncChanges", "sync") };
+            let (ahead, behind) = (r.ahead.unwrap_or(0), r.behind.unwrap_or(0));
+            left.push(item(id, t(about)).child(small(icon)).when(ahead + behind > 0, |d| d.child(format!("{behind}\u{2193} {ahead}\u{2191}"))).act(cx, move |this, _, window, cx| this.network(&root, what, window, cx)));
+        }
+        left
+    }
+
+    /// How many errors and warnings the file in front has; a click goes to the next.
+    fn problems_item(&self, file: Option<(u64, usize, usize)>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (errors, warnings) = file.map_or((0, 0), |(_, e, w)| (e, w));
+        let problems = item("problems", t(if errors + warnings > 0 { "git.sb.nextProblem" } else { "git.sb.noProblems" })).child(small("error")).child(errors.to_string()).child(small("warning")).child(warnings.to_string());
+        match file {
+            Some((id, ..)) if errors + warnings > 0 => problems.act(cx, move |this, _, window, cx| this.on_file(id, window, cx, |v, window, cx| v.next_problem(false, window, cx))),
+            _ => problems,
+        }
+    }
+
+    fn file_items(&self, id: u64, f: crate::fileview::Facts, encoding: Option<(&'static str, &'static str)>, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let mut right = vec![];
+        if f.preview {
+            right.push(item("preview", t("git.sb.previewTip")).child(small("open-preview")).child(t("git.sb.preview")));
+        } else {
+            let sel = if f.selected > 0 { format!(" ({})", tp("git.sb.selected", &[("n", &f.selected.to_string())])) } else { String::new() };
+            right.push(item("goto", t("git.sb.goto")).child(format!("{}{sel}", cursor_at(f.line, f.col))).act(cx, move |this, _, window, cx| this.on_file(id, window, cx, |v, window, cx| v.open_goto(window, cx))));
+            right.push(item("indent", t("git.sb.indent")).child(f.indent));
+        }
+        if let Some((encoding, eol)) = encoding {
+            right.push(item("encoding", t("git.sb.encoding")).child(encoding));
+            right.push(item("eol", t("git.sb.eol")).child(eol));
+        }
+        right.push(language(f.language));
+        right
+    }
+}
+
+fn item(id: &'static str, about: String) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(4.0))
+        .h_full()
+        .px(u(5.0))
+        .rounded(u(4.0))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .hover(|s| s.bg(look::tool_hover()).text_color(look::icon_hi()))
+        .when(!about.is_empty(), |d| d.aria_label(about.clone()).tooltip(tip(about)))
+}
+
+/// A picture in the bar's own colour, so it lights up with the text beside it.
+fn small(name: &str) -> Div {
+    let mut d = ci(name, c("dim")).size(u(14.0)).text_size(u(14.0));
+    d.style().text.color = None;
+    d
+}
+
+fn cursor_at(line: u32, col: u32) -> String {
+    tp("git.sb.lnCol", &[("line", &line.to_string()), ("col", &col.to_string())])
+}
+
+fn language(name: String) -> Stateful<Div> {
+    item("language", t("git.sb.language")).child("{ }").child(name)
+}
+
+fn diff_items(f: crate::diffpane::Facts) -> Vec<Stateful<Div>> {
+    let mut right = vec![];
+    if let Some(b) = &f.blame {
+        let about = if b.uncommitted { t("git.sb.uncommitted") } else { format!("{}, {}\n{}\n{}", b.author, b.when, b.summary, b.hash.get(..7).unwrap_or(&b.hash)) };
+        right.push(item("blame", about).child(small("git-commit")).child(format!("{}, {}", b.who, b.when)));
+    }
+    right.push(item("lncol", t("git.sb.goto")).child(cursor_at(f.line, f.col)));
+    right.push(item("indent", t("git.sb.indent")).child(f.indent));
+    right.push(item("encoding", t("git.sb.encoding")).child("UTF-8"));
+    right.push(item("eol", t("git.sb.eol")).child(f.eol));
+    right.push(language(f.language));
+    right
 }
 
 /// What the card says while nothing is open.

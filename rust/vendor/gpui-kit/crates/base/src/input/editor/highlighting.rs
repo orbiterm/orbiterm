@@ -131,6 +131,8 @@ pub struct InputEditorStyle {
     pub placeholder_weight: Option<gpui::FontWeight>,
     /// ORBITERM: `text-shadow: 0 0 <px> <colour>` under the text of a one-line field.
     pub glow: Option<(Hsla, f32)>,
+    /// ORBITERM: how much is left of the text's colour in a field that is disabled.
+    pub off_alpha: f32,
 }
 
 impl InputEditorStyle {
@@ -188,6 +190,7 @@ impl Default for InputEditorStyle {
             placeholder_spacing: 0.,
             placeholder_weight: None,
             glow: None,
+            off_alpha: 0.5,
         }
     }
 }

@@ -76,8 +76,8 @@ impl ChatsView {
             .pb(em(0.35))
             .pl(em(0.5))
             .pr(em(0.1))
-            .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(shape::spaced(&shape::upper(&t("chats.fold.saved")), 0.14, em(0.78))))
-            .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(shape::spaced(&self.list.saved.to_string(), 0.04, em(0.78))))
+            .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(shape::spaced(&shape::upper(&t("chats.fold.saved")), 0.14)))
+            .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(shape::spaced(&self.list.saved.to_string(), 0.04)))
             .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.bg(ca("accent", 0.35))))
             .child(
                 div()
@@ -98,7 +98,7 @@ impl ChatsView {
                     .transition(ui::motion::ms_out(150).calm())
                     .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")).shadow(vec![light]))
                     .child(icon(UP, 0.9 * PILL, c("accent-soft")).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.text_color(c("hi"))))
-                    .child(shape::spaced(&t("chats.fold.hide"), 0.05, em(PILL)))
+                    .child(shape::spaced(&t("chats.fold.hide"), 0.05))
                     .when(!key.is_empty(), |d| d.child(key_cap(key, PILL)))
                     .relative()
                     .children(self.ring(&Stop::Fold, self.fs * 0.4 * PILL, 3.0)),

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use orbiterm_base::proc::{self, Info, Snapshot};
 use parking_lot::Mutex;
-use serde::Serialize;
 
 use crate::support::home_str;
 use orbiterm_base::ais::{is_claude, other_ai};
@@ -23,7 +22,7 @@ const LINE: f64 = 50.0;
 const SUSTAIN: f64 = 120.0;
 
 /// A process that burns a core.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Item {
     pub pid: i32,
     pub name: String,
@@ -35,14 +34,13 @@ pub struct Item {
     pub since: f64,
     pub started: f64,
     /// Seconds of CPU it has used in all.
-    #[serde(rename = "cpuTime")]
     pub cpu_time: f64,
 }
 
 /// Left behind by a terminal that closed: a dev server still holding its port after its tab went. The session it ran in
 /// has no leader any more (its shell is gone) and it hangs off launchd. The orbit shows it as a car whatever it burns,
 /// and ending it is a click there.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Left {
     pub pid: i32,
     /// ms since 1970, as Item's.

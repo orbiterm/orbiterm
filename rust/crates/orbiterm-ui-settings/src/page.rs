@@ -357,19 +357,6 @@ impl Render for SettingsPage {
             .line_height(relative(1.45))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key_down(ev, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| this.mouse_down(ev, cx)))
-            .on_key_down(cx.listener(|_, ev: &KeyDownEvent, window, cx| {
-                let m = ev.keystroke.modifiers;
-                let done = match ev.keystroke.key.as_str() {
-                    "tab" if !m.control && !m.alt && !m.platform => {
-                        if m.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
-                        true
-                    }
-                    _ => false,
-                };
-                if done {
-                    cx.stop_propagation();
-                }
-            }))
             // The page's own width decides whether the list has its names: a panel beside it takes room from it.
             .child(
                 canvas(
@@ -448,8 +435,8 @@ pub fn is_open(cx: &App) -> bool {
 
 /// Closes Settings.
 pub fn close(window: &mut Window, cx: &mut App) {
-    if is_open(cx) {
-        layer::close_sheet(window, cx);
+    if let Some(sheet) = cx.try_global::<Open>().map(|o| o.1) {
+        layer::close_view(sheet, window, cx);
     }
 }
 

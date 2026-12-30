@@ -135,10 +135,10 @@ impl TopBar {
                 .line_height(relative(1.12))
                 .whitespace_nowrap()
                 .child(if tracks {
-                    ui::shape::spaced(&ui::shape::upper(&t(label)), 0.12, em(0.66)).text_size(em(0.66)).text_color(c("dim"))
+                    ui::shape::spaced(&ui::shape::upper(&t(label)), 0.12).text_size(em(0.66)).text_color(c("dim"))
                 } else {
                     // `letter-spacing: 0.04em`, which the end of the text keeps too.
-                    ui::shape::spaced(&t(label), 0.04, em(0.78)).text_size(em(0.78)).text_color(c("dim"))
+                    ui::shape::spaced(&t(label), 0.04).text_size(em(0.78)).text_color(c("dim"))
                 })
                 .child(ui::motion::rolling(label, value, move |value, flash| number(say(value), hot, flash).into_any_element()))
                 .child(div().text_color(c("dim")).text_size(em(0.74)).child(note))
@@ -227,7 +227,7 @@ impl TopBar {
             .hover(move |s| s.border_color(lit(line)).bg(lit(ground)).text_color(lit(1.0)))
             .aria_label(chip.word.clone())
             .tooltip(ui::tip(chip.title))
-            .child(ui::shape::spaced(&chip.word, 0.02, cpx(12.0)))
+            .child(ui::shape::spaced(&chip.word, 0.02))
             .on_click(|_, window, cx| restrictions::open(window, cx));
         // `id-in`
         Some(chip.with_animation("restricted-in", Animation::new(Duration::from_millis(200)).with_easing(ui::ease::ease_out), |d, k| d.opacity(k)))
@@ -254,7 +254,7 @@ impl TopBar {
         let name = |id: &str| t(&format!("app.panel.{}", id.trim_start_matches("p-")));
         let part = |head: &str, area: Area| {
             let rows: Vec<_> = l.all(area).iter().map(|id| (*id, !l.hidden(id))).collect();
-            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(ui::shape::spaced(&t(head), 0.12, em(0.82)))).children(rows.into_iter().map(|(id, on)| {
+            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(ui::shape::spaced(&t(head), 0.12))).children(rows.into_iter().map(|(id, on)| {
                 let layout = self.layout.clone();
                 div()
                     .id(id)
@@ -509,7 +509,7 @@ impl Render for TopBar {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
             .child(self.corner(named, cx))
-            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08, em(1.15)).flex_none().text_color(c(if ui::shape::current().ruler { "txt2" } else { "accent-soft" })).text_size(em(1.15)))
+            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08).flex_none().text_color(c(if ui::shape::current().ruler { "txt2" } else { "accent-soft" })).text_size(em(1.15)))
             .child(self.counters(narrow, cx))
             .children(self.limits(window.viewport_size().width, cx))
             // A few letters of what goes by say nothing.
@@ -523,7 +523,9 @@ impl Render for TopBar {
 /// both sides. The counters' three rows, the limits' three with 2 px between, or your picture.
 pub fn height(window: &Window, cx: &App) -> Pixels {
     let width = window.viewport_size().width;
-    let mut inside = limits::line(0.78, width) + limits::line(1.28, width) + limits::line(0.74, width);
+    // The track theme's labels are smaller.
+    let label = if ui::shape::current().ruler { 0.66 } else { 0.78 };
+    let mut inside = limits::line(label, width) + limits::line(1.28, width) + limits::line(0.74, width);
     if let Some(s) = Hub::global(cx).read(cx).state.as_ref().filter(|s| !s.limits_by_ai.is_empty()) {
         inside = inside.max(limits::height(&s.limits_by_ai, width));
     }

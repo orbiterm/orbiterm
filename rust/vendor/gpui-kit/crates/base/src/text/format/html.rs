@@ -16,7 +16,7 @@ use crate::text::node::{
     Table, TableRow, TextMark,
 };
 
-const BLOCK_ELEMENTS: [&str; 34] = [
+const BLOCK_ELEMENTS: [&str; 39] = [
     "html",
     "body",
     "head",
@@ -24,11 +24,14 @@ const BLOCK_ELEMENTS: [&str; 34] = [
     "article",
     "aside",
     "blockquote",
+    "center",
+    "dd",
     "details",
     "summary",
     "dialog",
     "div",
     "dl",
+    "dt",
     "fieldset",
     "figcaption",
     "figure",
@@ -42,10 +45,12 @@ const BLOCK_ELEMENTS: [&str; 34] = [
     "h6",
     "header",
     "hr",
+    "li",
     "main",
     "nav",
     "ol",
     "p",
+    "pre",
     "section",
     "table",
     "ul",
@@ -251,6 +256,7 @@ fn attr_width_height(
 fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
     let mut row = TableRow::default();
     let mut count = 0;
+    let mut headless = table.children.is_empty();
     for child in node.children.borrow().iter() {
         match child.data {
             NodeData::Element {
@@ -258,10 +264,8 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
                 ref attrs,
                 ..
             } if name.local == local_name!("td") || name.local == local_name!("th") => {
-                if child.children.borrow().is_empty() {
-                    continue;
-                }
-
+                // ORBITERM: an empty cell keeps its place.
+                headless &= name.local == local_name!("td");
                 count += 1;
                 parse_table_cell(&mut row, child, attrs);
             }
@@ -270,6 +274,7 @@ fn parse_table_row(table: &mut Table, node: &Rc<Node>) {
     }
 
     if count > 0 {
+        table.headless |= headless;
         table.children.push(row);
     }
 }
@@ -391,8 +396,11 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("em") | local_name!("i") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().italic()));
             }
-            local_name!("strong") | local_name!("b") => {
+            local_name!("strong") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().bold()));
+            }
+            local_name!("b") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().bold().plain()));
             }
             local_name!("del") | local_name!("s") => {
                 merge_children_with_mark(
@@ -401,7 +409,7 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
                     Some(TextMark::default().strikethrough()),
                 );
             }
-            local_name!("u") => {
+            local_name!("u") | local_name!("ins") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().underline()));
             }
             local_name!("code") => {
@@ -532,10 +540,9 @@ fn parse_node(
                     Some(heading)
                 }
             }
+            // ORBITERM: a rule, and pictures beside one another, as in a browser.
+            local_name!("hr") => Some(BlockNode::HorizontalRule { span: None }),
             local_name!("img") => {
-                let mut children = vec![];
-                consume_paragraph(&mut children, paragraph);
-
                 let Some(src) = attr_value(attrs, local_name!("src")) else {
                     if cfg!(debug_assertions) {
                         tracing::warn!("image node missing src attribute");
@@ -547,7 +554,6 @@ fn parse_node(
                 let title = attr_value(&attrs, local_name!("title"));
                 let (width, height) = attr_width_height(&attrs);
 
-                let mut paragraph = HtmlParagraph::default();
                 paragraph.push_image(ImageNode {
                     url: src.into(),
                     title: title.map(Into::into),
@@ -556,16 +562,7 @@ fn parse_node(
                     height,
                     ..Default::default()
                 });
-
-                if children.len() > 0 {
-                    children.push(BlockNode::Paragraph(paragraph.take()));
-                    Some(BlockNode::Root {
-                        children,
-                        span: None,
-                    })
-                } else {
-                    Some(BlockNode::Paragraph(paragraph.take()))
-                }
+                None
             }
             local_name!("ul") | local_name!("ol") => {
                 let ordered = name.local == local_name!("ol");
@@ -588,7 +585,7 @@ fn parse_node(
                         children.push(child_node);
                         ends_with_break = false;
                     }
-                    if child_paragraph.content.text_len() > 0 {
+                    if !child_paragraph.content.is_empty() {
                         ends_with_break = child_paragraph.ends_with_break;
                         // If last child is paragraph, merge child
                         if let Some(last_child) = children.last_mut() {
@@ -690,14 +687,7 @@ fn parse_node(
             _ if surface(&name.local, attrs).is_some() => {
                 let mut before = vec![];
                 consume_paragraph(&mut before, paragraph);
-                let mut children = vec![];
-                for child in node.children.borrow().iter() {
-                    if let Some(child_node) = parse_node(child, paragraph, cx) {
-                        consume_paragraph(&mut children, paragraph);
-                        children.push(child_node);
-                    }
-                }
-                consume_paragraph(&mut children, paragraph);
+                let children = blocks_in(node, paragraph, cx);
                 if let Some(name) = surface(&name.local, attrs) {
                     before.push(BlockNode::Surface { name: name.into(), children, span: None });
                 }
@@ -715,12 +705,7 @@ fn parse_node(
                     consume_paragraph(&mut children, paragraph);
 
                     // Inner of the block element -- The "Inner text of block element"
-                    for child in node.children.borrow().iter() {
-                        if let Some(child_node) = parse_node(child, paragraph, cx) {
-                            children.push(child_node);
-                        }
-                    }
-                    consume_paragraph(&mut children, paragraph);
+                    children.extend(blocks_in(node, paragraph, cx));
 
                     if children.is_empty() {
                         None
@@ -799,13 +784,30 @@ fn consume_children_nodes(
 ) -> Vec<BlockNode> {
     let mut children = vec![];
     consume_paragraph(&mut children, paragraph);
-    for child in node.children.borrow().iter() {
-        if let Some(child_node) = parse_node(child, paragraph, cx) {
-            children.push(child_node);
-        }
-        consume_paragraph(&mut children, paragraph);
-    }
+    children.extend(blocks_in(node, paragraph, cx));
+    children
+}
 
+/// ORBITERM: the blocks in an element. What stands in its lines beside a block is a paragraph of its own.
+fn blocks_in(node: &Node, paragraph: &mut HtmlParagraph, cx: &mut NodeContext) -> Vec<BlockNode> {
+    let mut children = vec![];
+    for child in node.children.borrow().iter() {
+        if matches!(&child.data, NodeData::Element { name, .. } if BLOCK_ELEMENTS.contains(&name.local.trim())) {
+            if paragraph.content.text().trim().is_empty() && paragraph.content.children().iter().all(|part| part.as_image().is_none()) {
+                paragraph.take();
+            }
+            consume_paragraph(&mut children, paragraph);
+        }
+        children.extend(parse_node(child, paragraph, cx));
+    }
+    consume_paragraph(&mut children, paragraph);
+    if matches!(&node.data, NodeData::Element { name, .. } if name.local == local_name!("p")) {
+        for child in &mut children {
+            if let BlockNode::Paragraph(paragraph) = child {
+                paragraph.bare = false;
+            }
+        }
+    }
     children
 }
 
@@ -814,7 +816,7 @@ fn consume_paragraph(children: &mut Vec<BlockNode>, paragraph: &mut HtmlParagrap
         return;
     }
 
-    children.push(BlockNode::Paragraph(paragraph.take()));
+    children.push(BlockNode::Paragraph(Paragraph { bare: true, ..paragraph.take() }));
 }
 
 /// Drops one trailing HTML break after the parser has established its

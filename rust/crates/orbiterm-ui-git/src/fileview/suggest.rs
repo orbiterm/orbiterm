@@ -28,7 +28,7 @@ impl FileView {
         // One letter more, not two cursors' or a paste's; or, in a word the list is open for, one taken back.
         let step = |c: char| len == before + c.len_utf8() || (self.sug.is_some() && len < before);
         let typed = !given && last.is_some_and(|c| code::is_word(c) && step(c)) && s.presentation().focus_handle().is_focused(window);
-        let here = self.sug.is_some() || (self.lang.is_some_and(|l| l.id != "markdown") && !self.syntax.borrow().quiet(cursor));
+        let here = self.sug.is_some() || (self.lang.is_some_and(|l| l.id != "markdown") && self.syntax.borrow().quiet_at(cursor).is_none());
         if !typed || !here {
             self.sug = None;
             return;

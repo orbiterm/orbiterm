@@ -30,6 +30,14 @@ pub struct ShipAi {
     pub kind: String,
 }
 
+/// The terminal whose head a sheet is asked from.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    pub session: String,
+    /// The AI's chat in it: "Ask … to fix" asks that one.
+    pub chat: Option<String>,
+}
+
 /// What the app knows and does for the sheets. `top` is the worktree's folder.
 pub trait Host {
     /// Everything open in it or in a worktree inside it.
@@ -43,6 +51,14 @@ pub trait Host {
     /// Types the prompt to a chat and sends it; the error says why nothing was typed.
     fn ask_ai(&self, sid: &str, text: &str, cx: &mut App) -> Task<Result<(), String>>;
     fn show_chat(&self, sid: &str, window: &mut Window, cx: &mut App);
+    /// Where the terminals are that this one is among, under their head: a sheet asked for there hangs from it.
+    fn place(&self, _session: &str, _window: &Window, _cx: &App) -> Option<Bounds<Pixels>> {
+        None
+    }
+    /// The same of the folder picker, for the New sheet it opened.
+    fn picker(&self, _window: &Window, _cx: &App) -> Option<Bounds<Pixels>> {
+        None
+    }
     /// The folder is in the Trash; `kept`: the branch is still there.
     fn deleted(&self, top: &str, branch: &str, sha: &str, kept: bool, cx: &mut App);
 }
@@ -63,8 +79,8 @@ pub fn ship_action(id: &str, top: &str, window: &mut Window, cx: &mut App) {
     ship_action_from(id, top, None, window, cx);
 }
 
-/// The same for the menu in a chat's head: "Ask … to fix" then asks that chat.
-pub fn ship_action_from(id: &str, top: &str, chat: Option<&str>, window: &mut Window, cx: &mut App) {
+/// The same for the menu in a terminal's head.
+pub fn ship_action_from(id: &str, top: &str, asked: Option<Asked>, window: &mut Window, cx: &mut App) {
     let ship = model_source::ship();
     let kind = match id {
         "create" => ShipKind::Create,
@@ -90,6 +106,6 @@ pub fn ship_action_from(id: &str, top: &str, chat: Option<&str>, window: &mut Wi
     };
     if ship.busy(top).is_none() && (kind == ShipKind::Delete || !ship.is_deleted(top)) {
         ship.refresh(top, true, true);
-        open_sheet(kind, top, chat, window, cx);
+        open_sheet(kind, top, asked, window, cx);
     }
 }

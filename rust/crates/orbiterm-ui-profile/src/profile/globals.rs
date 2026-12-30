@@ -75,7 +75,15 @@ pub fn open_comments(window: &mut Window, cx: &mut App) {
     .detach();
 }
 
-pub(super) fn show(id: &str, opts: Opts, comments: bool, window: &mut Window, cx: &mut App) {
+/// The pages the Back button can name, each by its key and by main's name for it (`profile.back.*`).
+pub(super) const PLACES: [(&str, &str); 6] =
+    [(crate::leaderboard::KEY, "board"), ("friends", "friends"), ("themes", "themes"), (orbiterm_ui_community::inbox::KEY, "notifications"), (orbiterm_ui_community::roadmap::KEY, "roadmap"), ("notes", "notes")];
+
+pub(super) fn show(id: &str, mut opts: Opts, comments: bool, window: &mut Window, cx: &mut App) {
+    if opts.from.is_none() {
+        let front = pages::frame(cx).and_then(|f| f.front_page(cx));
+        opts.from = PLACES.iter().find(|(key, _)| front.as_ref().is_some_and(|f| f == key)).map(|(_, name)| (*name).into());
+    }
     let own = Messages::global(cx).is_some_and(|m| m.read(cx).me.id == id);
     let id = if id.is_empty() || own { "me" } else { id }.to_owned();
     let key = SharedString::from(format!("profile:{id}"));

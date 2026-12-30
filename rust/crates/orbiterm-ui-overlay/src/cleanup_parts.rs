@@ -146,7 +146,7 @@ pub(crate) fn raised(round: f32) -> Div {
 
 /// A heading with its letters closer together, broken between words.
 pub(crate) fn tight(text: &str, by: f32) -> Div {
-    div().flex().flex_wrap().children(text.split_inclusive(' ').map(|w| shape::spaced(w, by, px(0.0))))
+    div().flex().flex_wrap().children(text.split_inclusive(' ').map(|w| shape::spaced(w, by)))
 }
 
 /// The lit square with an icon at a group's and the summary's head (`.wt-ico`).

@@ -42,6 +42,10 @@ struct Holder(AnyView);
 
 impl Render for Holder {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // A window over all of a screen gets its size only once it is there: nothing is drawn for the one point it has before.
+        if window.viewport_size().width <= px(1.0) {
+            return div();
+        }
         let last = ui::scope::usual_size(window);
         div().size_full().text_color(c("txt")).text_size(em(1.0)).font_family(mono()).child(self.0.clone()).child(last)
     }

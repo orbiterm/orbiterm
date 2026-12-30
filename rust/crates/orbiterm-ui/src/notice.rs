@@ -180,7 +180,7 @@ pub fn whose() -> Div {
 
 /// The words of a plate: `letter-spacing: .1em`.
 pub fn tag_words(text: &str) -> Div {
-    shape::spaced(text, 0.1, pt(10.32))
+    shape::spaced(text, 0.1)
 }
 
 /// The strip at a card's top: the plate, then what `rest` puts beside it.

@@ -40,7 +40,7 @@ pub fn err(code: &str) -> String {
 /// `.hk-h`: a dialog's heading.
 pub(crate) fn heading(text: &str) -> Div {
     let size = em(0.82);
-    ui::shape::spaced(text, 0.18, size).mb(cpx(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(size)
+    ui::shape::spaced(text, 0.18).mb(cpx(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(size)
 }
 
 /// Whether the welcome has to be up: the API answers and there is no account yet, or one without its name.

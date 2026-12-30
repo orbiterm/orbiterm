@@ -144,17 +144,32 @@ pub fn screen<V: 'static>(panel: impl IntoElement, cx: &mut Context<V>) -> Crt {
 
 /// Closes the sheet on top.
 pub fn close_sheet(window: &mut Window, cx: &mut App) {
+    take(|_| true, window, cx);
+}
+
+/// Closes the sheet of this view and no other: for one that closes later than it was asked to (its picture goes off first, a server
+/// answers), as another sheet may lie over it by then. Nothing happens when it is gone.
+pub fn close_view(view: EntityId, window: &mut Window, cx: &mut App) {
+    take(|s| s.view.entity_id() == view, window, cx);
+}
+
+fn take(which: impl Fn(&Sheet) -> bool, window: &mut Window, cx: &mut App) {
     let id = window.window_handle().window_id();
     let layers = cx.global::<Global_>().0.clone();
     let Some((gone, back)) = layers.update(cx, |l, cx| {
         cx.notify();
-        let at = l.sheets.iter().rposition(|s| s.window == id)?;
+        let at = l.sheets.iter().rposition(|s| s.window == id && which(s))?;
         let gone = l.sheets.remove(at);
+        // The one over it keeps the keys, and gives them back to where this one had them from.
+        if let Some(over) = l.sheets[at..].iter_mut().find(|s| s.window == id) {
+            over.before = gone.before;
+            return None;
+        }
         let hidden = l.sheets.iter_mut().rfind(|s| s.window == id).filter(|_| gone.dialog());
         let back = hidden.map(|s| s.opened = Instant::now()).is_some();
         Some((gone, back))
     }) else {
-        return;
+        return window.refresh();
     };
     match &gone.before {
         Some(before) => window.focus(before, cx),

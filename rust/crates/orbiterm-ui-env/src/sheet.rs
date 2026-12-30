@@ -118,8 +118,6 @@ impl Sheet {
         }
         let stage = self.model.state().stage;
         match k.key.as_str() {
-            "tab" if k.modifiers.shift => window.focus_prev(cx),
-            "tab" => window.focus_next(cx),
             // It stays while it shares.
             "escape" if stage != Stage::Sharing => window.defer(cx, layer::close_sheet),
             // On a button, Return is that button's.

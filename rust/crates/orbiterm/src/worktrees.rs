@@ -24,7 +24,7 @@ use orbiterm_model::streamer;
 use orbiterm_notes::mcp::SHARED;
 use orbiterm_term::session;
 use orbiterm_ui::announce::{Weight, announce};
-use orbiterm_ui_git::{self as git, Moving, NewOptions};
+use orbiterm_ui_git::{self as git, Asked, Moving, NewOptions};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
@@ -86,9 +86,9 @@ fn live(b: &&SessionBrief) -> bool {
     b.live && b.status != "ended"
 }
 
-/// The linked worktree a folder is in.
+/// The linked worktree a folder is in, or was in until it was deleted from here.
 fn linked(cwd: &str) -> Option<WorktreeInfo> {
-    trees::info(cwd).filter(|i| i.linked)
+    trees::info(cwd).filter(|i| i.linked).or_else(|| model_source::ship().deleted_with(cwd))
 }
 
 /// The repo's name, for a folder in a linked worktree.
@@ -249,7 +249,7 @@ pub fn note(name: &str, width: f32, cx: &mut App) -> Option<AnyElement> {
 /// A step of a worktree from the head of one of its chats: "Ask … to fix" goes to that chat.
 fn step(id: &str, top: &str, session: &str, window: &mut Window, cx: &mut App) {
     let chat = Hub::global(cx).read(cx).brief_in(session).map(|b| b.id.clone());
-    git::ship_action_from(id, top, chat.as_deref(), window, cx);
+    git::ship_action_from(id, top, Some(Asked { session: session.to_owned(), chat }), window, cx);
 }
 
 fn open_menu(session: &str, top: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
@@ -447,6 +447,16 @@ impl git::Host for ForGit {
 
     fn show_chat(&self, sid: &str, window: &mut Window, cx: &mut App) {
         orbiterm_ui::pages::open_chat(sid, window, cx);
+    }
+
+    fn place(&self, session: &str, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let here = Desk::try_global(cx)?.read(cx).in_window(window.window_handle())?;
+        let here = here.read(cx);
+        here.by_session(session, cx).map(|_| here.under_head())
+    }
+
+    fn picker(&self, window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        orbiterm_ui_overlay::picker_under(window, cx)
     }
 
     fn deleted(&self, top: &str, branch: &str, sha: &str, kept: bool, cx: &mut App) {

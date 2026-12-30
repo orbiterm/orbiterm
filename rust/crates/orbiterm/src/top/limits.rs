@@ -80,7 +80,7 @@ fn tip(a: &Value) -> String {
 }
 
 fn head(text: String, color: &str, high: Pixels) -> Div {
-    ui::shape::spaced(&text, 0.04, em(0.78)).flex().items_center().h(high).text_color(c(color)).text_size(em(0.78))
+    ui::shape::spaced(&text, 0.04).flex().items_center().h(high).text_color(c(color)).text_size(em(0.78))
 }
 
 /// The name over a column. Claude with several accounts or a named one: their initials in the accounts' colours, and the labels.
@@ -117,7 +117,7 @@ fn name(a: &Value, high: Pixels) -> Div {
         .gap(em(SIZE * 0.35))
         .h(high)
         .text_size(em(SIZE))
-        .child(ui::shape::spaced("claude", 0.04, em(SIZE)).text_color(c("dim")))
+        .child(ui::shape::spaced("claude", 0.04).text_color(c("dim")))
         .children(list.iter().map(chip))
         .child(ui::shape::spaced_line(&label, 0.04).max_w(em(SIZE * 7.5)).text_color(c("txt2")))
 }

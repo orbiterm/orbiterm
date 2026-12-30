@@ -1,6 +1,18 @@
 //! The grid of friends: a tile, the header with the search, the columns.
 use super::*;
 
+/// A card's height, and what is between two.
+pub(super) const TILE: f32 = 84.0;
+const GAP: f32 = 10.0;
+
+/// Which of a list's cards (or rows of them) are on the screen, and two more each way. `start`: where the first begins in what
+/// scrolls; `step`: from one to the next.
+pub(super) fn seen(scroll: Pixels, start: Pixels, view: Pixels, step: Pixels, count: usize) -> std::ops::Range<usize> {
+    // A list that got shorter is scrolled back only when it is laid out.
+    let from = (-scroll - start).min(step * count as f32 - view);
+    ((from / step).floor() - 2.0).max(0.0) as usize..(((from + view) / step).ceil() + 2.0).max(0.0) as usize
+}
+
 /// Keeps a field to its longest, as the page's `maxlength` does.
 pub(super) fn shorten(input: &Entity<InputState>, max: usize, window: &mut Window, cx: &mut App) {
     let v = input.read(cx).value();
@@ -66,7 +78,7 @@ pub(super) fn section(title: &str, count: String, col: Hsla, count_col: Hsla) ->
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(u(11.0))
         .text_color(col)
-        .child(spaced(&upper(title), 0.07, u(11.0)))
+        .child(spaced(&upper(title), 0.07))
         .child(div().font_family(orbiterm_ui::sysmono()).text_color(count_col).child(upper(&count)))
 }
 
@@ -87,7 +99,7 @@ pub(super) fn skeleton(grid: Div, cx: &App) -> Stateful<Div> {
         div()
             .flex()
             .gap(u(12.0))
-            .h(u(84.0))
+            .h(u(TILE))
             .p(u(12.0))
             .rounded(u(10.0))
             .border_1()
@@ -131,6 +143,37 @@ impl FriendsPage {
         })))
     }
 
+    /// The rows of friends that are on the screen.
+    pub(super) fn rows_seen(&self, cards: usize, window: &Window) -> std::ops::Range<usize> {
+        let view = self.scroll.bounds().size.height;
+        let view = if view > px(0.0) { view } else { window.viewport_size().height };
+        seen(self.scroll.offset().y, self.top, view, u(TILE + GAP).to_pixels(window.rem_size()), cards.div_ceil(self.columns() as usize))
+    }
+
+    /// Finds where the cards begin, for `rows_seen`.
+    pub(super) fn find_top(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (this, scroll, known) = (cx.weak_entity(), self.scroll.clone(), self.top);
+        let find = move |b: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            let top = (b.top() - scroll.bounds().top() - scroll.offset().y).round();
+            if top != known {
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |p, cx| {
+                        p.top = top;
+                        cx.notify();
+                    });
+                });
+            }
+        };
+        canvas(find, |_, _, _, _| {}).w_full().h(px(0.0))
+    }
+
+    /// A card that isn't on the screen: only its place, which the keys go by.
+    pub(super) fn unseen(&self, card: Card, d: Div, window: &Window) -> Stateful<Div> {
+        let (Card::In(id) | Card::Out(id) | Card::Friend(id)) = &card;
+        let d = d.relative().id(SharedString::from(format!("off-{id}")));
+        self.placed(card, d, window)
+    }
+
     pub(super) fn tile(&self, i: usize, f: &Friend, query: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = f.on();
         let joined = self.store.read(cx).joined.contains_key(&f.id);
@@ -153,7 +196,7 @@ impl FriendsPage {
             .flex()
             .gap(u(12.0))
             .min_w_0()
-            .h(u(84.0))
+            .h(u(TILE))
             .p(u(12.0))
             .rounded(u(10.0))
             .border_1()
@@ -209,7 +252,7 @@ impl FriendsPage {
                     .child(name_tag(tag))
                     .when(f.admin, |d| d.child(admin_mark(Mark::Row)))
                     .children(badge.map(|b| div().flex_none().ml(u(6.0)).mr(u(4.0)).child(b)))
-                    .when(f.fire >= 2, |d| d.child(div().id("five").flex_none().px(u(5.0)).rounded(u(3.0)).border_1().border_color(rgba(0x96c8fff2)).bg(rgba(0x040a24d1)).text_color(white()).font_family(sans()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(10.0)).line_height(u(14.0)).tooltip(ui::tip(t("leaderboard.fire.fiveDays"))).child(spaced("5🔥", 0.02, u(10.0)))))
+                    .when(f.fire >= 2, |d| d.child(div().id("five").flex_none().px(u(5.0)).rounded(u(3.0)).border_1().border_color(rgba(0x96c8fff2)).bg(rgba(0x040a24d1)).text_color(white()).font_family(sans()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(10.0)).line_height(u(14.0)).tooltip(ui::tip(t("leaderboard.fire.fiveDays"))).child(spaced("5🔥", 0.02))))
                     .when(count > 0, |d| d.child(div().ml_auto().pl(u(4.0)).flex_none().child(person::unread(count, 12.8)))),
             )
             .child(self.sub(f))
@@ -234,7 +277,7 @@ impl FriendsPage {
                                 .gap(u(3.0))
                                 .tooltip(ui::tip(t("cloud.friends.last24")))
                                 .child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(11.5)).text_color(c("hi")).child(xp::dur(s)))
-                                .child(div().font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(9.5)).text_color(c("dim")).child(spaced(&upper(&t("cloud.friends.h24")), 0.06, u(9.5))))
+                                .child(div().font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(9.5)).text_color(c("dim")).child(spaced(&upper(&t("cloud.friends.h24")), 0.06)))
                         }))
                         .children(f.last.as_ref().map(|l| data::day_month(l.at))),
                 ),
@@ -389,6 +432,6 @@ impl FriendsPage {
     }
 
     pub(super) fn grid(&self) -> Div {
-        div().grid().grid_cols(self.columns()).gap(u(10.0))
+        div().grid().grid_cols(self.columns()).gap(u(GAP))
     }
 }

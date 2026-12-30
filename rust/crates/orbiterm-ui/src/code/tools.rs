@@ -7,6 +7,7 @@ mod edge;
 mod find;
 mod goto;
 mod guides;
+mod keys;
 mod marks;
 mod mini;
 mod replace;
@@ -125,6 +126,8 @@ pub struct Tools {
     owed: bool,
     goto: Option<Goto>,
     to: Option<To>,
+    /// ⌘K was pressed: the next key says what of.
+    waits: bool,
     _subs: [Subscription; 3],
 }
 
@@ -135,7 +138,7 @@ impl Tools {
             s.set_scroll_bounce(false, cx);
             s.set_show_whitespaces(true, window, cx);
             s.set_indent_guides(false, window, cx);
-            s.set_rooms(Rc::new(|line| colors(line).into_iter().map(|(at, _)| at).collect()));
+            s.set_rooms(Rc::new(|line| colors(line).into_iter().map(|(at, _)| at.start).collect()));
             s.set_scrollbar_renderer(Some(Rc::new(|_, _, _| Empty.into_any_element())));
             [(); 3].map(|()| s.create_range_decorations_collection(vec![], cx))
         });
@@ -181,6 +184,7 @@ impl Tools {
             owed: false,
             goto: None,
             to: None,
+            waits: false,
             _subs: subs,
         }
     }
@@ -291,90 +295,6 @@ impl Tools {
             self.state.update(cx, |s, cx| s.set_scroll_y_f64((s.scroll_y_f64() - by).min(0.0), cx));
         }
         cx.notify();
-    }
-
-    // ---------- the keys ----------
-
-    /// The editor's keys, before the app's. True: taken.
-    pub fn key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let m = &k.modifiers;
-        let mac = cfg!(target_os = "macos");
-        let command = if mac { m.platform && !m.control } else { m.control && !m.platform };
-        let (alone, bare) = (command && !m.alt && !m.shift, !m.control && !m.platform && !m.alt);
-        let lifted = m.alt && !m.control && !m.platform;
-        let writing = self.state.read(cx).presentation().focus_handle().is_focused(window);
-        match k.key.as_str() {
-            "f" if alone => self.open_find(false, window, cx),
-            "f" if mac && command && m.alt => self.open_find(true, window, cx),
-            "h" if !mac && alone => self.open_find(true, window, cx),
-            "g" if m.control && !m.platform && !m.alt && !m.shift => self.open_goto(window, cx),
-            "g" if mac && command && !m.alt => self.step(m.shift, window, cx),
-            "f3" if bare => self.step(m.shift, window, cx),
-            "escape" if bare && !m.shift && self.goto.is_some() => {
-                self.shut_goto(cx);
-                self.state.update(cx, |s, cx| s.focus(window, cx));
-            }
-            "escape" if bare && !m.shift && self.find.is_some() => self.shut(window, cx),
-            _ if !writing => return false,
-            "/" if alone => self.lines(LineOp::Comment, window, cx),
-            "up" if lifted => self.lines(if m.shift { LineOp::CopyUp } else { LineOp::Up }, window, cx),
-            "down" if lifted => self.lines(if m.shift { LineOp::CopyDown } else { LineOp::Down }, window, cx),
-            "k" if command && m.shift && !m.alt => self.lines(LineOp::Delete, window, cx),
-            "enter" if command && !m.alt => self.lines(if m.shift { LineOp::Above } else { LineOp::Below }, window, cx),
-            "l" if alone => self.whole_line(cx),
-            "d" if alone => self.next_same(cx),
-            _ => return false,
-        }
-        true
-    }
-
-    pub fn lines(&mut self, op: LineOp, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.writable(cx) {
-            return;
-        }
-        let mark = self.comment;
-        self.state.update(cx, |s, cx| {
-            if let Some((range, text, sel)) = lines::line_op(s.text(), s.selected_range(), op, mark) {
-                s.set_selected_range(range, cx);
-                s.replace(text, window, cx);
-                s.set_selected_range(sel, cx);
-            }
-        });
-    }
-
-    fn whole_line(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |s, cx| {
-            let (sel, text) = (s.selected_range(), s.text());
-            let last = text.offset_to_point(sel.end).row;
-            let from = text.line_start_offset(text.offset_to_point(sel.start).row);
-            let to = if last + 1 < text.lines_len() { text.line_start_offset(last + 1) } else { text.len() };
-            s.set_selected_range(from..to, cx);
-        });
-    }
-
-    /// The word at the cursor, then the next one like it, with a cursor each.
-    fn next_same(&mut self, cx: &mut Context<Self>) {
-        let (text, sel, all) = {
-            let s = self.state.read(cx);
-            (s.text().clone(), s.selected_range(), s.selected_ranges())
-        };
-        let to = if sel.is_empty() {
-            word_of(&text, &sel).map(|w| w.1)
-        } else {
-            let search = Search::new(&text.slice(sel.clone()).to_string(), self.how());
-            let places = search.map_or(vec![], |s| s.all(&text.to_string()));
-            let next = places.iter().find(|r| r.start >= sel.end).or(places.first()).cloned();
-            next.filter(|r| !all.contains(r))
-        };
-        let (Some(to), word) = (to, sel.is_empty() || self.word_only.is_some()) else { return };
-        self.word_only = self.state.update(cx, |s, cx| {
-            if sel.is_empty() {
-                s.set_selected_range(to, cx);
-            } else {
-                s.add_selection(to, cx);
-            }
-            word.then(|| s.selected_ranges())
-        });
     }
 }
 

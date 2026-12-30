@@ -72,7 +72,7 @@ fn eyebrow(left: String, right: String) -> Div {
         .gap(r(0.75))
         .mx(r(0.25))
         .mb(r(0.75))
-        .child(div().flex_none().whitespace_nowrap().text_color(c("accent-soft")).font_family(sysmono()).text_size(u(11.0)).line_height(u(15.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(&left), 0.14, u(11.0))))
+        .child(div().flex_none().whitespace_nowrap().text_color(c("accent-soft")).font_family(sysmono()).text_size(u(11.0)).line_height(u(15.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(&left), 0.14)))
         .child(one_line(right).text_color(c("txt3")).text_size(u(12.0)).line_height(u(15.0)).font_weight(FontWeight::MEDIUM))
 }
 
@@ -92,7 +92,7 @@ fn yours(number: String, word: String, place: Option<Div>) -> Div {
         .mt(r(0.25))
         // One line for the letters of all three: the last hangs a little below the number.
         .pb(u(3.5))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(26.0)).line_height(relative(1.05)).child(spaced(&number, -0.03, u(26.0))))
+        .child(div().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(26.0)).line_height(relative(1.05)).child(spaced(&number, -0.03)))
         .child(div().relative().top(u(1.5)).text_color(c("txt2")).text_size(u(15.0)).font_weight(FontWeight::MEDIUM).child(word))
         .children(place.map(|p| p.relative().top(u(3.5)).ml_auto()))
 }
@@ -362,7 +362,7 @@ impl Leaderboard {
                     .gap(r(0.5))
                     .h(u(side + 1.0))
                     .min_w_0()
-                    .child(div().relative().top(u(0.35 * side * (1.0 - tick))).opacity(tick).flex_none().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(side)).line_height(u(side)).child(spaced(&xp::num(n), -0.035, u(side))))
+                    .child(div().relative().top(u(0.35 * side * (1.0 - tick))).opacity(tick).flex_none().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(cm::tabular()).text_size(u(side)).line_height(u(side)).child(spaced(&xp::num(n), -0.035)))
                     .child(one_line(tp("leaderboard.coding", &[("count", &n.to_string())])).relative().top(u(1.0)).text_color(c("txt2")).text_size(u(if one { 14.0 } else { 15.0 })).font_weight(FontWeight::MEDIUM))
             }
         };

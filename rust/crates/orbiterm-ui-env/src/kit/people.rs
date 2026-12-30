@@ -8,7 +8,7 @@ pub(super) fn letters(p: &EnvPerson, size: f32, color: Hsla) -> Div {
     if ek::is_bot(&p.id) {
         return div().child(ic(icons::ROBOT, size * 0.55, color));
     }
-    div().text_size(r(size * 0.38)).line_height(relative(1.0)).font_family(sans()).font_weight(FontWeight::BOLD).text_color(color).child(shape::spaced(&shape::upper(&ek::initials(&p.name, if size <= 1.5 { 1 } else { 2 })), -0.02, r(size * 0.38)))
+    div().text_size(r(size * 0.38)).line_height(relative(1.0)).font_family(sans()).font_weight(FontWeight::BOLD).text_color(color).child(shape::spaced(&shape::upper(&ek::initials(&p.name, if size <= 1.5 { 1 } else { 2 })), -0.02))
 }
 
 /// A person's face: their picture when it is there, else initials on two of the theme's colours (Orbit Bot is a robot).

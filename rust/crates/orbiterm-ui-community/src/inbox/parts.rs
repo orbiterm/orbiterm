@@ -88,7 +88,7 @@ pub fn version_tile(version: &str) -> Div {
     let stops = [(0xffe08a, 0.0), (0xffb057, 0.28), (0xf88008, 0.62), (0xb83c00, 1.0)].map(|(k, at)| (Hsla::from(rgb(k)), at));
     glossy(&stops, vec![line_in(black().opacity(0.25), -1.0), line_in(white().opacity(0.45), 1.0)], rgba(0xf880084d).into())
         .text_size(u(13.0))
-        .child(div().relative().child(spaced(version, -0.03, u(13.0))))
+        .child(div().relative().child(spaced(version, -0.03)))
 }
 
 fn glossy(stops: &[(Hsla, f32)], lights: Vec<BoxShadow>, under: Hsla) -> Div {
@@ -129,7 +129,7 @@ pub fn week_tile(place: i64) -> Div {
         .font_family(orbiterm_ui::sysmono())
         .font_weight(FontWeight::EXTRA_BOLD)
         .text_size(u(13.0))
-        .child(spaced(&format!("#{place}"), -0.02, u(13.0)))
+        .child(spaced(&format!("#{place}"), -0.02))
 }
 
 /// A person's picture on a tile in their rank's colour, the first letter until the picture is there: its side, its corners
@@ -286,7 +286,7 @@ pub fn eyebrow(label: &str, at: f64, k: Hsla) -> Div {
         .items_center()
         .gap(em(0.5))
         .line_height(relative(1.0))
-        .child(spaced(&upper(label), 0.14, u(11.0)).text_color(k).font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::BOLD).text_size(u(11.0)))
+        .child(spaced(&upper(label), 0.14).text_color(k).font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::BOLD).text_size(u(11.0)))
         .when(at > 0.0, |d| d.child(time(at).font_weight(FontWeight::MEDIUM)))
 }
 
@@ -297,12 +297,12 @@ pub fn time(at: f64) -> Div {
 
 /// A small heading inside a sheet.
 pub fn h_small(text: &str) -> Div {
-    div().mt(em(2.0)).mb(em(0.75)).text_color(c("txt3")).text_size(u(11.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.12, u(11.0)))
+    div().mt(em(2.0)).mb(em(0.75)).text_color(c("txt3")).text_size(u(11.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.12))
 }
 
 /// A heading of a sheet, its letters `by` em closer: words that wrap, each piece in its colour.
 pub fn heading(pieces: &[(&str, Hsla)], by: f32) -> Div {
-    let words = pieces.iter().flat_map(|(text, k)| text.split_inclusive(' ').map(|word| spaced(word, by, u(16.0)).text_color(*k)));
+    let words = pieces.iter().flat_map(|(text, k)| text.split_inclusive(' ').map(|word| spaced(word, by).text_color(*k)));
     div().flex().flex_wrap().font_weight(FontWeight(750.0)).children(words)
 }
 

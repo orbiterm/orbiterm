@@ -825,6 +825,8 @@ pub struct TextMark {
     pub code: bool,
     /// ORBITERM: a key (`<kbd>`), drawn as one on a page (`page.rs`).
     pub key: bool,
+    /// ORBITERM: bold by `<b>`: on a page only `<strong>` has a colour of its own.
+    pub(super) plain: bool,
     /// Highlight (`<mark>`) the text with this background color.
     ///
     /// `None` means the text is not highlighted.
@@ -858,6 +860,11 @@ impl TextMark {
         self
     }
 
+    pub(super) fn plain(mut self) -> Self {
+        self.plain = true;
+        self
+    }
+
     pub(super) fn key(mut self) -> Self {
         self.key = true;
         self
@@ -881,6 +888,7 @@ impl TextMark {
         self.underline |= other.underline;
         self.code |= other.code;
         self.key |= other.key;
+        self.plain |= other.plain;
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -1614,6 +1622,9 @@ pub struct Paragraph {
     /// The key is the identifier, the value is the url.
     pub(super) link_refs: HashMap<SharedString, SharedString>,
 
+    /// ORBITERM: it stands in HTML without a `<p>` around it, so a page gives it no room of its own.
+    pub(super) bare: bool,
+
     pub(crate) state: Arc<Mutex<InlineState>>,
     /// What the render paths derive from `children`, kept between frames;
     /// see [`ParagraphRender`] and [`FlowRender`].
@@ -1770,6 +1781,7 @@ impl Paragraph {
             span: None,
             children: vec![InlineNode::new(&text)],
             link_refs: HashMap::new(),
+            bare: false,
             state: Arc::new(Mutex::new(InlineState::default())),
             render_cache: ParagraphRenderCache::default(),
         }
@@ -1822,7 +1834,7 @@ impl Paragraph {
                 if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
                     if link.is_some() {
-                        link_look(&mut highlight.style, style.bold, &node_cx.style);
+                        link_look(&mut highlight.style, style.bold && !style.plain, &node_cx.style);
                     }
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
@@ -2136,6 +2148,8 @@ impl Paragraph {
 pub struct Table {
     pub(crate) children: Vec<TableRow>,
     pub(crate) column_aligns: Vec<ColumnumnAlign>,
+    /// ORBITERM: its first row is one like the others (HTML without a `<th>`).
+    pub(super) headless: bool,
     pub(crate) span: Option<Span>,
     /// The [`TableData`] handed to the `table_actions` hook, kept between
     /// frames; see [`Table::cached_table_data`].
@@ -2436,6 +2450,7 @@ impl Paragraph {
                 span: None,
                 children: vec![],
                 link_refs: Default::default(),
+                bare: false,
                 state: Arc::new(Mutex::new(InlineState::default())),
                 render_cache: ParagraphRenderCache::default(),
             },
@@ -2493,14 +2508,6 @@ impl Paragraph {
                 .children
                 .iter()
                 .all(|node| node.text.is_empty() && node.image.is_none())
-    }
-
-    /// Return length of children text.
-    pub(crate) fn text_len(&self) -> usize {
-        self.children
-            .iter()
-            .map(|node| node.text.len())
-            .sum::<usize>()
     }
 
     pub(crate) fn merge(&mut self, other: Self) {
@@ -2973,7 +2980,7 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
-        highlight.color = node_cx.style.page().map(|page| page.strong);
+        highlight.color = node_cx.style.page().filter(|_| !mark.plain).map(|page| page.strong);
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3096,7 +3103,9 @@ impl Paragraph {
         let fades = node_cx.stream_fades(fade_key);
         let backgrounds = node_cx.range_backgrounds(fade_key);
 
-        if self.should_render_inline_flow() {
+        let has_image = children.iter().any(|child| child.image.is_some());
+        // ORBITERM: in a page a picture alone is laid out like one in a text: its height counts, and so does its text if it is missing.
+        if self.should_render_inline_flow() || (has_image && node_cx.style.page().is_some()) {
             return InlineFlow::new(
                 self.element_id(fade_key),
                 self.inline_flow_items(fade_key, fades, backgrounds, node_cx, cx),
@@ -3106,7 +3115,6 @@ impl Paragraph {
             .into_any_element();
         }
 
-        let has_image = children.iter().any(|child| child.image.is_some());
         // Text alone is one `Inline`, which needs no box of its own, and its
         // text, highlights and links are cached across frames.
         if !has_image {
@@ -3199,7 +3207,7 @@ impl Paragraph {
                     if let Some(link_mark) = style.link.as_ref()
                         && let Some(link) = node_cx.link(link_mark, cx)
                     {
-                        link_look(&mut highlight.style, style.bold, &node_cx.style);
+                        link_look(&mut highlight.style, style.bold && !style.plain, &node_cx.style);
                         links.push((inner_range.clone(), link));
                     }
 
@@ -3346,7 +3354,7 @@ impl Paragraph {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
                         object_link = Some(link);
-                        link_look(&mut object_style, mark.bold, &node_cx.style);
+                        link_look(&mut object_style, mark.bold && !mark.plain, &node_cx.style);
                     }
                 }
                 let rendered_node = node.clone();
@@ -3364,10 +3372,12 @@ impl Paragraph {
                 });
                 consumed += child.text.len();
             } else if let Some(image) = &child.image {
+                let link = image.link.as_ref().and_then(|link| node_cx.link(link, cx));
                 items.push(InlineFlowItem::Image {
                     source: node_cx.image_source(image),
-                    link: image.link.as_ref().and_then(|link| node_cx.link(link, cx)),
-                    title: image.title(),
+                    // ORBITERM: in a page a picture that is missing shows its text.
+                    alt: node_cx.style.page().map(|_| (image.alt.clone().unwrap_or_default(), link.as_ref().map(|_| node_cx.style.link()))),
+                    link,
                     width: image.width,
                     height: image.height,
                 });
@@ -3464,7 +3474,7 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        link_look(&mut highlight.style, style.bold, &node_cx.style);
+                        link_look(&mut highlight.style, style.bold && !style.plain, &node_cx.style);
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3640,7 +3650,12 @@ pub(super) fn measure_table_columns(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<f32> {
-    let text_styles = TableTextStyles::new(&node_cx.style, window);
+    let mut text_styles = TableTextStyles::new(&node_cx.style, window);
+    // ORBITERM: a page's table without a head.
+    if table.headless && node_cx.style.page().is_some() {
+        text_styles.head = text_styles.body.clone();
+        text_styles.head_refinement = text_styles.body_refinement.clone();
+    }
     let rem_size = window.rem_size();
     let mono_family = cx.theme().tokens.typography.mono;
     let inline_code = node_cx.style.inline_code_highlight();

@@ -57,7 +57,7 @@ impl<'a> Lexer<'a> {
         let (lang, id) = (self.lang, self.lang.id);
         let js = matches!(id, "javascript" | "typescript");
         let line = self.line;
-        let (before, after) = (&line[..self.at], &self.rest()[ch.len_utf8()..]);
+        let (before, after) = around(line, self.at, self.at + ch.len_utf8());
         let trimmed = before.trim_end();
         let next = after.chars().next().unwrap_or(' ');
         if js && self.script_sign(ch) {

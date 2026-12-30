@@ -42,7 +42,8 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
-pub use events::{OptionAsAlt, option_as_alt, set_option_as_alt};
+// ORBITERM: `leave_to_system`.
+pub use events::{OptionAsAlt, leave_to_system, option_as_alt, set_option_as_alt};
 // ORBITERM: `ask_before_quitting`.
 pub use platform::{MacPlatform, ask_before_quitting};
 

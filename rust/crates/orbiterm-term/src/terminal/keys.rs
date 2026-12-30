@@ -287,6 +287,11 @@ impl TerminalView {
             }
             return;
         }
+        // As with SwiftTerm the menus and the Mac itself come first (Command+` goes to the next window); what they leave comes again.
+        #[cfg(target_os = "macos")]
+        if ev.keystroke.modifiers.platform && gpui_macos::leave_to_system() {
+            return;
+        }
         if self.send_key_event(ev, cx) {
             cx.stop_propagation();
         }

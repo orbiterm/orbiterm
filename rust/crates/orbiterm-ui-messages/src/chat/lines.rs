@@ -34,7 +34,7 @@ pub(super) fn day_rule(at: i64, top: f32) -> Div {
 pub(super) fn new_marker(top: f32) -> Div {
     let line = || div().h(px(1.0)).bg(ca("accent", 0.5));
     let text = orbiterm_ui::shape::upper(&t("messages.newMessages"));
-    div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).line_height(u(18.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06, u(10.0))).child(line().flex_1())
+    div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).line_height(u(18.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06)).child(line().flex_1())
 }
 
 /// A rocket's line or a nudge's: a round mark, who did it, the time.

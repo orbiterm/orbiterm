@@ -109,6 +109,8 @@ impl Leaderboard {
     pub(super) fn load(&mut self, live: bool, enter: bool, cx: &mut Context<Self>) {
         self.seq += 1;
         let seq = self.seq;
+        // The minute's refresh isn't due while a board is on its way.
+        self.timer = None;
         let q = self.query();
         let key = self.key_of(&q);
         let (metric, friends) = (if self.tokens { "tokens" } else { "xp" }, self.friends());
@@ -124,11 +126,14 @@ impl Leaderboard {
                 if fresh && self.weeks_kept.contains_key(&weeks_key) {
                     return;
                 }
+                // It is asked for now: the next minute counts from here.
+                self.loaded_at = Some(Instant::now());
                 quiet = true;
             } else {
                 // The week pane keeps the bounds it knows while the new board is on its way.
                 self.board = Value::Null;
                 self.all.clear();
+                self.items.clear();
                 self.shown = Shown::Loading;
                 cx.notify();
             }

@@ -3,9 +3,9 @@
 
 use std::{ops::Range, rc::Rc};
 
-use gpui::{Corners, LineLayout, Path, PathBuilder, Pixels, Point, ShapedLine, point, px};
+use gpui::{Context, Corners, LineLayout, Path, PathBuilder, Pixels, Point, ShapedLine, point, px};
 
-use super::{InputModeKind, state::InputBaseState};
+use super::{InputModeKind, cursor::CursorSelection, state::InputBaseState};
 
 /// Room at the edges of an editor's text, besides its paddings. Its last line can be scrolled up to the top.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -108,6 +108,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Every selection, the active one first.
     pub fn selected_ranges(&self) -> Vec<Range<usize>> {
         self.selections.iter().map(|s| s.start..s.end).collect()
+    }
+
+    /// Selects each of these places, the first as the active one.
+    pub fn select_places(&mut self, places: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        let mut places = places.into_iter();
+        let Some(first) = places.next() else { return };
+        self.set_selected_range(first, cx);
+        for place in places {
+            let id = self.selections.generate_id();
+            self.selections.add(CursorSelection::new(id, place.start, place.end));
+        }
+        self.selections.merge_overlapping();
+        cx.notify();
     }
 
     /// Where every cursor is, the active one first.

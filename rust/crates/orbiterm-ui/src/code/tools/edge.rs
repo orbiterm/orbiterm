@@ -168,7 +168,7 @@ impl Square {
         for row in (line(first)..=line(last - 1)).filter(|row| !map.is_buffer_line_hidden(*row)) {
             let start = text.line_start_offset(row);
             for (at, color) in colors(&text.slice_line(row).to_string()) {
-                let Some(letter) = state.range_to_bounds(&(start + at..start + at + 1)) else { continue };
+                let Some(letter) = state.range_to_bounds(&(start + at.start..start + at.start + 1)) else { continue };
                 let x = f32::from(letter.left()) - self.em * Self::GAP - side;
                 let y = f32::from(letter.top()) + (line_h - self.em * 0.8) / 2.0 - border;
                 let (left, top) = (whole(x), y.round());

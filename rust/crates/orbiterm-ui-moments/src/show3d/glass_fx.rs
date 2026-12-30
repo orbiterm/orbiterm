@@ -33,6 +33,11 @@ pub struct GlassFx {
     clear: bool,
 }
 
+/// A field with nothing in it: every point is far from a crack.
+fn no_field() -> Texture {
+    Texture::from_rgba16f(1, 1, vec![9.0, 0.0, 0.0, 0.0])
+}
+
 impl GlassFx {
     /// `cracks` supplies the geometry; `size` is the show's picture size.
     pub fn new(gpu: &Arc<Gpu>, cracks: &CrackFx, size: (u32, u32)) -> GlassFx {
@@ -43,9 +48,10 @@ impl GlassFx {
         let hits: Vec<HitInfo> = (0..3).map(|i| glass::hit_info(super::flight::HITS[i], super::flight::HIT_DEFS[i].2, cracks.geometry(i), hc)).collect();
         let mut tex: Vec<Texture> = std::thread::scope(|s| {
             let fields = [0, 1, 2].map(|i| s.spawn(move || glass::build_field(cracks.geometry(i), i, wc, hc, u)));
-            fields.into_iter().map(|f| f.join().unwrap()).map(|f| Texture::from_rgba16f(f.w as u32, f.h as u32, f.data)).collect()
+            // A field that could not be reckoned is the empty one: that hit's glass stays still.
+            fields.into_iter().map(|f| f.join().map_or_else(|_| no_field(), |f| Texture::from_rgba16f(f.w as u32, f.h as u32, f.data))).collect()
         });
-        tex.push(Texture::from_rgba16f(1, 1, vec![9.0, 0.0, 0.0, 0.0]));
+        tex.push(no_field());
         let wisp = Texture::from_rgba32f(9, 40, vec![0.0; 9 * 40 * 4]);
         tex.push(wisp.clone());
         let quad = Quad::new(WGSL, &tex, Blending::None);

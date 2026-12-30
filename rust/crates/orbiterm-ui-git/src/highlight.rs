@@ -36,6 +36,8 @@ pub enum Kind {
     Times,
     /// A line a patch takes away.
     Gone,
+    /// What a JSON file can't have: a word without quotes.
+    Wrong,
 }
 
 impl Kind {
@@ -60,6 +62,7 @@ pub fn style(kind: Kind) -> HighlightStyle {
         Kind::Comment => "a8",
         Kind::Escape => "a2",
         Kind::Gone => "a9",
+        Kind::Wrong => return HighlightStyle { color: Some(c("a9")), font_style: Some(FontStyle::Italic), ..Default::default() },
     };
     HighlightStyle { color: Some(c(token)), font_weight: matches!(kind, Kind::Escape | Kind::Heading).then_some(FontWeight::BOLD), ..Default::default() }
 }

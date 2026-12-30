@@ -10,7 +10,7 @@ impl ShipSheet {
             (None, "base") => tp("ship.del.whyBase", &[("base", &base)]),
             _ => ship_sheet::delete_why(s, page),
         };
-        let mut body = vec![head(TRASH, tp("ship.del.title", &[("branch", &branch_name)]), sub(&d.nm(&d.folder), &format!("\u{00b7} {why}"), vec![]))];
+        let mut body = vec![head(TRASH_HEAD, self.title(d), Some(sub(&d.nm(&d.folder), &format!("\u{00b7} {why}"), &[]))).into_any_element()];
         let mut rows = vec![if s.gone { note(TRASH, t("ship.del.folderGone")) } else { note(TRASH, rich("ship.del.folderGoes", &[("trash", &trash)], c("txt2"))) }];
         if !s.gone && s.dirty > 0 {
             rows.push(note_warn(rich("ship.del.dirty", &[("count", &s.dirty.to_string()), ("trash", &trash)], c("amber"))));
@@ -40,23 +40,22 @@ impl ShipSheet {
             }
         }
         if let Some(w) = &st.working {
-            body.push(call(true, BAD, rich("ship.del.working", &[("name", &w.name), ("branch", &branch_name)], c("hi"))));
+            body.push(call(true, INFO, rich("ship.del.working", &[("name", &w.name), ("branch", &branch_name)], c("hi"))));
         } else if let Some(o) = &st.outside {
-            body.push(call(true, BAD, rich(if o.working { "ship.del.outsideWorking" } else { "ship.del.outsideOpen" }, &[("name", &o.name), ("branch", &branch_name)], c("hi"))));
+            body.push(call(true, INFO, rich(if o.working { "ship.del.outsideWorking" } else { "ship.del.outsideOpen" }, &[("name", &o.name), ("branch", &branch_name)], c("hi"))));
         }
-        let with_code = |text: Rich, code: String| div().child(text).child(div().text_color(c("txt2")).font_family(code_font()).child(code));
         if page.orphans > 0 {
             let sha = if page.orphan_sha.is_empty() { "HEAD" } else { &page.orphan_sha };
-            body.push(call(true, WARN, with_code(rich("ship.del.orphans", &[("count", &page.orphans.to_string())], c("hi")), format!("git branch <name> {sha}"))));
+            body.push(call(true, WARN, rich("ship.del.orphans", &[("count", &page.orphans.to_string())], c("hi")).then_code(&format!("git branch <name> {sha}"))));
         }
         if let Some(inside) = page.nested.first() {
-            body.push(call(true, BAD, rich("ship.del.nested", &[("path", &d.nm(inside)), ("trash", &trash)], c("hi"))));
+            body.push(call(true, INFO, rich("ship.del.nested", &[("path", &d.nm(inside)), ("trash", &trash)], c("hi"))));
         }
         if s.locked {
-            body.push(call(true, BAD, with_code(rich("ship.del.locked", &[("branch", &branch_name)], c("hi")), format!("git worktree unlock {}", d.nm(&s.top)))));
+            body.push(call(true, INFO, rich("ship.del.locked", &[("branch", &branch_name)], c("hi")).then_code(&format!("git worktree unlock {}", d.nm(&s.top)))));
         }
         if page.unknown {
-            body.push(call_said(t("gitship.err.deleteRead.title"), t("gitship.err.deleteRead.text"), String::new()));
+            body.push(call_said(INFO, &t("gitship.err.deleteRead.title"), &t("gitship.err.deleteRead.text"), String::new()));
         }
         if self.busy() || self.fail.as_ref().is_some_and(|f| f.at.is_some()) {
             body.push(self.steps_view(d, cx));
@@ -64,18 +63,18 @@ impl ShipSheet {
         body.extend(self.fail_view(d));
         let mut foot = foot();
         if let Some(w) = st.working.as_ref().filter(|_| !self.busy()) {
-            let sid = w.id.clone();
+            let (sid, view) = (w.id.clone(), cx.entity_id());
             foot = foot.child(self.left_btn("show-chat", None, tp("ship.del.show", &[("name", &w.name)]), cx, move |_, window, cx| {
                 let sid = sid.clone();
                 window.defer(cx, move |window, cx| {
-                    layer::close_sheet(window, cx);
+                    layer::close_view(view, window, cx);
                     if let Some(h) = app::host(cx) {
                         h.show_chat(&sid, window, cx);
                     }
                 });
             }));
         }
-        let text = t(if self.fail.as_ref().is_some_and(|f| f.at.is_some()) { "ship.tryAgain" } else if d.live.is_empty() { "ship.del.btn" } else { "ship.del.btnEnd" });
+        let text = t(if self.fail.is_some() { "ship.tryAgain" } else if d.live.is_empty() { "ship.del.btn" } else { "ship.del.btnEnd" });
         let kind = if st.loses { Btn::Danger } else { Btn::Go };
         let foot = foot.child(self.cancel_btn("ship.cancel", cx)).child(self.go_btn(text, "ship.del.deleting", kind, cx));
         (body, foot.into_any_element())
@@ -84,8 +83,27 @@ impl ShipSheet {
     /// "Delete branch … too": off, the branch stays and nothing is lost.
     pub(super) fn branch_box(&mut self, name: &str, only: u32, cx: &mut Context<Self>) -> AnyElement {
         let (on, busy) = (self.also_branch, self.busy());
-        let f = self.stops.get("also-branch", cx);
+        let f = self.stops.get("also-branch", !self.busy(), cx);
         let text = tp("ship.del.alsoBranch", &[("branch", name)]);
+        let bold = Piece { text: text.clone(), color: Some(c("hi")), weight: Some(FontWeight::SEMIBOLD), ..Piece::default() };
+        let tick = div()
+            .id("box")
+            .role(Role::CheckBox)
+            .aria_label(text)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .track_focus(&f)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(u(15.2))
+            .mt(u(0.8))
+            .rounded(u(4.0))
+            .border(cpx(1.5))
+            .border_color(if on { c("accent") } else { c("txt3") })
+            .bg(if on { c("accent") } else { black().opacity(0.34) })
+            .focus_visible(|s| s.shadow(focus_ring()))
+            .when(on, |x| x.child(art(TICK, 12.0, c("ink"))));
         div()
             .id("also-branch")
             .flex()
@@ -93,31 +111,23 @@ impl ShipSheet {
             .gap(u(8.0))
             .mt(u(16.0))
             .text_size(u(12.0))
-            .aria_label(text.clone())
-            .child(
-                div()
-                    .id("box")
-                    .track_focus(&f)
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .size(u(15.0))
-                    .mt(u(1.0))
-                    .rounded(u(4.0))
-                    .border_1()
-                    .border_color(if on { c("accent") } else { c("txt3") })
-                    .bg(if on { c("accent") } else { black().opacity(0.34) })
-                    .focus_visible(|s| s.border_color(c("accent-soft")))
-                    .when(on, |x| x.child(art(CHECK, 11.0, c("ink")))),
-            )
-            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(text)).when(!on, |x| x.child(div().text_color(c("txt3")).child(tp("ship.del.offHint", &[("count", &only.to_string())])))))
-            .when(!busy, |x| {
-                x.cursor(shape::pointer()).on_click(cx.listener(|this, _, _, cx| {
-                    this.also_branch = !this.also_branch;
-                    cx.notify();
-                }))
-            })
+            .line_height(high(12.0, 1.45))
+            .text_color(c("txt2"))
+            .child(if busy { tick } else { tick.on_key_down(cx.listener(Self::tick_key)) })
+            .child(div().flex_1().min_w_0().child(flow(vec![bold])).when(!on, |x| x.child(div().text_color(c("txt3")).child(tp("ship.del.offHint", &[("count", &only.to_string())])))))
+            .when(!busy, |x| x.cursor(shape::pointer()).on_click(cx.listener(|this, _, _, cx| this.tick(cx))))
             .into_any_element()
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.also_branch = !self.also_branch;
+        cx.notify();
+    }
+
+    fn tick_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if ev.keystroke.key == "space" {
+            cx.stop_propagation();
+            self.tick(cx);
+        }
     }
 }

@@ -64,15 +64,12 @@ impl Global for Current {}
 /// Takes the open Ring away at once, wherever it is.
 pub(crate) fn clear(window: &mut Window, cx: &mut App) {
     let Some(Current(at, ring)) = cx.try_global::<Current>() else { return };
-    let (at, ring) = (*at, ring.clone());
-    if ring.upgrade().is_none() {
-        return;
-    }
+    let (at, Some(ring)) = (*at, ring.upgrade()) else { return };
     cx.remove_global::<Current>();
     if at == window.window_handle() {
-        layer::close_sheet(window, cx);
+        layer::close_view(ring.entity_id(), window, cx);
     } else {
-        let _ = at.update(cx, |_, window, cx| layer::close_sheet(window, cx));
+        let _ = at.update(cx, |_, window, cx| layer::close_view(ring.entity_id(), window, cx));
     }
 }
 
@@ -165,7 +162,7 @@ impl Ring {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(ms as u64)).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                layer::close_sheet(window, cx);
+                layer::close_view(cx.entity_id(), window, cx);
                 then(this, window, cx);
             });
         })
@@ -365,15 +362,21 @@ struct Word {
     color: Hsla,
 }
 
+/// The size of letters and icons while the wheel grows and shrinks. In steps: each size of a letter is drawn once and kept for good.
+fn in_steps(scale: f32) -> f32 {
+    (scale * 32.0).round() / 32.0
+}
+
 fn write(word: &Word, window: &mut Window, cx: &mut App) {
     let font = Font { weight: word.weight, ..window.text_style().font() };
     let size = px(word.size);
-    let pieces: Vec<String> = if word.by == 0.0 { vec![word.text.clone()] } else { word.text.chars().map(String::from).collect() };
+    let text = orbiterm_ui::shape::in_one_line(word.text.clone());
+    let pieces: Vec<SharedString> = if word.by == 0.0 { vec![text] } else { text.chars().map(|c| c.to_string().into()).collect() };
     let lines: Vec<ShapedLine> = pieces
         .into_iter()
         .map(|text| {
             let run = TextRun { len: text.len(), font: font.clone(), color: word.color, background_color: None, underline: None, strikethrough: None };
-            window.text_system().shape_line(text.into(), size, &[run], None)
+            window.text_system().shape_line(text, size, &[run], None)
         })
         .collect();
     let step = size * word.by;
@@ -469,7 +472,7 @@ impl Ring {
             let plus = empty.then(|| (icon_at - point(px(0.0), px(6.0)), if hot { spin } else { 0.0 }, alpha, hot));
             pieces.push(Piece { a0: m - step / 2.0 + GAP, a1: m + step / 2.0 - GAP, away, fill: fill.opacity(alpha), stroke: line.opacity(alpha), dashed: empty && !hot, plus });
 
-            let size = wheel.scale * away.scale;
+            let size = in_steps(wheel.scale * away.scale);
             let down = |p: Point<Pixels>, dy: f32| p + point(px(0.0), px(dy * size));
             let mut word = |at: Point<Pixels>, text: String, size: f32, weight: FontWeight, color: Hsla| words.push(Word { at, text, size, weight, by: 0.0, color: color.opacity(alpha) });
             // A screen reader finds a slice where its name stands.
@@ -613,7 +616,7 @@ impl Render for Ring {
 
         let (title, sub) = self.hub_words(any);
         let mut hub = |dy: f32, text: String, size: f32, weight: FontWeight, by: f32, color: &str| {
-            words.push(Word { at: center + point(px(0.0), px(dy * wheel.scale)), text, size: size * wheel.scale, weight, by, color: c(color).opacity(shown) });
+            words.push(Word { at: center + point(px(0.0), px(dy * wheel.scale)), text, size: size * in_steps(wheel.scale), weight, by, color: c(color).opacity(shown) });
         };
         hub(-12.0, "ORBITERM".into(), 7.5, FontWeight::BOLD, 0.32, "accent");
         hub(3.0, title, 11.0, FontWeight::BOLD, 0.0, "hi");

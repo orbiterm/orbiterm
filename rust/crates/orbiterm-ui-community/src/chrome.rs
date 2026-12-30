@@ -6,7 +6,7 @@ use gpui::*;
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::cpx;
-use orbiterm_ui::{self as ui, c, ca, em, layer};
+use orbiterm_ui::{self as ui, c, ca, layer};
 use std::time::Duration;
 
 /// The frame: `width` in em. Put `pk_title`, a body, `pk_foot` and, over them, `pk_edge` in it.
@@ -57,7 +57,7 @@ pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>
                 .child(ui::chrome::title_grid(cpx(1.0))),
         )
         .children(ui::pictures::title_logo(16.0, cpx))
-        .child(ui::shape::spaced(&crate::common::upper(&name.into()), 0.14, em(1.0)).text_color(c("hi")).font_weight(FontWeight::BOLD))
+        .child(ui::shape::spaced(&crate::common::upper(&name.into()), 0.14).text_color(c("hi")).font_weight(FontWeight::BOLD))
         .when(!for_text.is_empty(), |d| d.child(ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("accent-soft")))))
 }
 

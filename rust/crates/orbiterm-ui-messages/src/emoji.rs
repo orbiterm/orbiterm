@@ -110,6 +110,8 @@ pub struct Picker {
     list: ListState,
     /// Whose words the list uses: the chat's (`messages.emoji`) or the profile comments' (`comments.emoji`).
     words: &'static str,
+    /// The words of the search box, as it has them now.
+    holder: String,
     _search: Subscription,
 }
 
@@ -133,7 +135,8 @@ impl Picker {
     }
 
     fn worded(words: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let find = cx.new(|cx| InputState::new(window, cx).placeholder(t(&format!("{words}.find"))));
+        let holder = t(&format!("{words}.find"));
+        let find = cx.new(|cx| InputState::new(window, cx).placeholder(holder.clone()));
         find.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: ui::plain_hint(), ..InputEditorStyle::default() }));
         let sub = cx.subscribe_in(&find, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
@@ -147,7 +150,7 @@ impl Picker {
             }
             _ => {}
         });
-        let mut picker = Picker { search: find, rows: Vec::new(), columns: 10, tabs: Vec::new(), list: ListState::new(0, ListAlignment::Top, px(200.0)), words, _search: sub };
+        let mut picker = Picker { search: find, rows: Vec::new(), columns: 10, tabs: Vec::new(), list: ListState::new(0, ListAlignment::Top, px(200.0)), words, holder, _search: sub };
         picker.show("", cx);
         picker
     }
@@ -189,7 +192,7 @@ impl Picker {
     }
 
     fn heading(name: &str) -> Div {
-        div().w_full().flex_none().h(u(HEAD)).pt(u(6.0)).px(u(2.0)).bg(c("bg")).text_size(u(10.0)).line_height(u(18.0)).text_color(c("dim")).child(spaced(&upper(name), 0.08, u(10.0)))
+        div().w_full().flex_none().h(u(HEAD)).pt(u(6.0)).px(u(2.0)).bg(c("bg")).text_size(u(10.0)).line_height(u(18.0)).text_color(c("dim")).child(spaced(&upper(name), 0.08))
     }
 
     /// The name of the group in view stays at the top (`position: sticky`) until the next one pushes over it.
@@ -243,8 +246,18 @@ impl Render for Picker {
         // As wide as it was drawn last, without its 6 at both sides.
         let room = self.list.viewport_bounds().size.width / u(1.0).to_pixels(window.rem_size()) - 12.0;
         let columns = (room / CELL) as usize;
-        if columns > 0 && columns != self.columns {
-            self.columns = columns;
+        // The words follow the language the app has now.
+        let holder = t(&format!("{}.find", self.words));
+        let said = self.holder != holder;
+        if said {
+            self.search.update(cx, |s, cx| s.set_placeholder(holder.clone(), window, cx));
+            self.holder = holder;
+        }
+        let wider = columns > 0 && columns != self.columns;
+        if said || wider {
+            if wider {
+                self.columns = columns;
+            }
             let q = self.search.read(cx).value().trim().to_owned();
             self.show(&q, cx);
         }

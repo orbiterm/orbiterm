@@ -94,7 +94,7 @@ pub fn rich(text: &str, values: &[(&str, &str)], look: &Look) -> Div {
 
 /// The small label over a title, in capitals (`.bld-lbl`).
 pub fn label(text: &str) -> Div {
-    div().text_color(c("accent")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.06, p(12.0)))
+    div().text_color(c("accent")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.06))
 }
 
 /// A status icon at `size` px in a colour. Shipped is a disc with the check cut out of it.

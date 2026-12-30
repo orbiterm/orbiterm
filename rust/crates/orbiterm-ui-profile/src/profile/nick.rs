@@ -90,7 +90,7 @@ pub(super) fn moderation_tag() -> Div {
             .inset_0(),
         )
         .child(div().relative().flex().items_center().justify_center().w(u(10.0)).h(u(13.0)).bg(rgb(0xff8a1a)).text_color(rgb(0x1a0d00)).font_weight(FontWeight::EXTRA_BOLD).line_height(relative(1.0)).child("#"))
-        .child(orbiterm_ui::shape::spaced(&t("profile.admin.tag"), 0.04, orbiterm_ui::em(1.0)).relative())
+        .child(orbiterm_ui::shape::spaced(&t("profile.admin.tag"), 0.04).relative())
 }
 
 impl NickPop {

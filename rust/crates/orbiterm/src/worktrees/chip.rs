@@ -25,17 +25,17 @@ fn checks(kind: ChecksKind, still: bool) -> Option<AnyElement> {
     }
 }
 
+fn quiet(key: &str) -> Div {
+    div().text_color(c("dim")).child(t(key))
+}
+
 /// What follows the branch's name in the chip.
-fn tail(s: &WorktreeStatus, deleted: bool, compact: bool, still: bool) -> Option<Div> {
+fn tail(s: &WorktreeStatus, compact: bool, still: bool) -> Option<Div> {
     let row = || div().flex().flex_none().items_center();
     let word = |text: String| div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(text);
-    let quiet = |key: &str| Some(row().text_color(c("dim")).child(t(key)));
-    if deleted {
-        return quiet("wtship.chip.deleted");
-    }
     let number = s.pr.as_ref().map_or(0, |p| p.number).to_string();
     match (phase(s), &s.pr) {
-        (Phase::Gone, _) => quiet("wtship.chip.folderGone"),
+        (Phase::Gone, _) => Some(quiet("wtship.chip.folderGone")),
         (Phase::Work, Some(pr)) if pr.state == "CLOSED" => Some(row().child(word(tp("wtship.chip.closed", &[("number", &number)])))),
         (Phase::Work, _) if !compact => {
             let numbers = row().gap(cpx(if cfg!(windows) { 4.0 } else { 5.0 }));
@@ -59,7 +59,8 @@ pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
     let can = !gone && status.as_ref().is_some_and(|s| phase(s) != Phase::Nothing);
     let (soft, dim) = (c("accent-soft"), c("dim"));
     let ink = if gone { dim } else { soft };
-    let tail = status.as_ref().and_then(|s| tail(s, deleted, compact, cx.reduce_motion()));
+    let tail = if deleted { Some(quiet("wtship.chip.deleted")) } else { status.as_ref().and_then(|s| tail(s, compact, cx.reduce_motion())) };
+    let branch = if hidden { streamer::fake("branch", &branch) } else { branch };
     let label = words.as_ref().map_or_else(|| tp("wtship.chip.name", &[("branch", &branch)]), |w| w.label.clone());
     // The line takes room of its own on Windows.
     let (sides, after) = if cfg!(windows) { (7.0, 4.0) } else { (6.0, 5.0) };
@@ -74,7 +75,6 @@ pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
             .items_center()
             .gap(cpx(5.0))
             .h(cpx(20.0))
-            .max_w(cpx(width * 0.4))
             .px(cpx(sides))
             .rounded(cpx(3.0))
             .when(!gone, |d| d.bg(ca("accent", 0.06)))
@@ -92,7 +92,7 @@ pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
             })
             .child(marks::BRANCH.draw(cut(9.0, FontWeight::NORMAL, 10.0, 1.4), ink))
             .when(width >= 960.0, |d| d.child(div().flex_none().text_color(c("txt3")).child(format!("{} \u{b7}", t("wtship.chip.worktree")))))
-            .child(one_line(if hidden { streamer::fake("branch", &branch) } else { branch }).font_weight(FontWeight::SEMIBOLD))
+            .child(one_line(branch).font_weight(FontWeight::SEMIBOLD))
             .when_some(tail, |d, t| {
                 let line = div().flex_none().w(cpx(1.0)).h(cpx(10.0)).bg(soft.opacity(if gone { 0.24 } else { 0.4 }));
                 d.child(div().flex().flex_none().items_center().gap(cpx(after)).child(line).child(t))

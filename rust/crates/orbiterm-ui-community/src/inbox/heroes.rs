@@ -70,7 +70,7 @@ pub fn emblem(level: i64, k: Hsla) -> Div {
         .w(em(9.0))
         .h(em(10.0))
         .child(drawing(plate).absolute().inset_0().size_full())
-        .child(div().relative().text_color(dark()).text_size(em(4.0)).font_weight(FontWeight::EXTRA_BOLD).child(spaced(&level.to_string(), -0.04, em(4.0))))
+        .child(div().relative().text_color(dark()).text_size(em(4.0)).font_weight(FontWeight::EXTRA_BOLD).child(spaced(&level.to_string(), -0.04)))
 }
 
 /// The little roof over the number on a level's tile.

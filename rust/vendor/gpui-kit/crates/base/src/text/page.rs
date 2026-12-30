@@ -1,9 +1,11 @@
 //! ORBITERM: a text laid out as a web page lays it out. Two blocks under one another share the larger of their margins, lists
 //! have a browser's markers, a table is as wide as its cells, long code scrolls, and the page scrolls with its edges.
+use std::collections::{HashMap, HashSet};
+
 use gpui::{
-    AnyElement, App, Axis, Bounds, Edges, ElementId, FontWeight, Hsla, InteractiveElement as _, IntoElement, Overflow,
-    ParentElement as _, PathBuilder, Pixels, ScrollHandle, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Edges, Entity, FontWeight, GlobalElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathBuilder, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -33,15 +35,25 @@ pub struct PageStyle {
     pub key: StyleRefinement,
 }
 
+/// What the page keeps of its blocks, by their place on it: a row out of sight isn't drawn, and forgets.
+#[derive(Default)]
+pub(super) struct Kept {
+    /// The `<details>` that are open.
+    opened: HashSet<GlobalElementId>,
+    /// How far code and tables are scrolled sideways.
+    across: HashMap<GlobalElementId, ScrollHandle>,
+}
+
 struct Page<'a> {
     style: &'a PageStyle,
+    kept: &'a Entity<Kept>,
     node_cx: &'a NodeContext,
     em: Pixels,
 }
 
 /// One block of the page, on its own row of the list: under the block before it, in the middle of the view.
-pub(super) fn row(blocks: &[BlockNode], ix: usize, style: &PageStyle, node_cx: &NodeContext, window: &mut Window, cx: &mut App) -> AnyElement {
-    let page = Page { style, node_cx, em: body_font_size(node_cx, window) };
+pub(super) fn row(blocks: &[BlockNode], ix: usize, style: &PageStyle, kept: &Entity<Kept>, node_cx: &NodeContext, window: &mut Window, cx: &mut App) -> AnyElement {
+    let page = Page { style, kept, node_cx, em: body_font_size(node_cx, window) };
     let block = &blocks[ix];
     let before = blocks[..ix].iter().rev().find(|block| !block.draws_nothing());
     let gap = match before {
@@ -49,9 +61,10 @@ pub(super) fn row(blocks: &[BlockNode], ix: usize, style: &PageStyle, node_cx: &
         _ => Pixels::ZERO,
     };
     let options = NodeRenderOptions { ix, is_last: true, is_first: before.is_none(), ..Default::default() };
-    let shown = page.block(block, None, options, window, cx);
+    let shown = window.with_id(ix, |window| page.block(block, None, options, window, cx));
     let below = style.padding.bottom + page.margins(block, None, window).1;
     div()
+        .id(ix)
         .w_full()
         .flex()
         .justify_center()
@@ -91,6 +104,7 @@ impl Page<'_> {
             (of(first).0, of(last.or(first)).1)
         };
         match block {
+            BlockNode::Paragraph(paragraph) if paragraph.bare => Default::default(),
             BlockNode::Paragraph(_) => match item {
                 Some(true) => (em * 0.4, em * 0.4),
                 Some(false) => Default::default(),
@@ -119,6 +133,12 @@ impl Page<'_> {
 
     /// Blocks under one another.
     fn flow(&self, blocks: &[BlockNode], item: Option<bool>, options: NodeRenderOptions, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
+        let rows = self.stack(blocks, item, options, window, cx);
+        rows.into_iter().map(|(gap, shown)| if gap > Pixels::ZERO { div().w_full().pt(gap).child(shown).into_any_element() } else { shown }).collect()
+    }
+
+    /// Blocks and the room over each.
+    fn stack(&self, blocks: &[BlockNode], item: Option<bool>, options: NodeRenderOptions, window: &mut Window, cx: &mut App) -> Vec<(Pixels, AnyElement)> {
         let mut below = None;
         let mut rows = vec![];
         for (ix, block) in blocks.iter().enumerate().filter(|(_, block)| !block.draws_nothing()) {
@@ -126,8 +146,7 @@ impl Page<'_> {
             let gap = below.map_or(Pixels::ZERO, |below: Pixels| below.max(top));
             let options = NodeRenderOptions { ix, is_last: true, is_first: below.is_none(), ..options };
             below = Some(bottom);
-            let shown = self.block(block, item, options, window, cx);
-            rows.push(if gap > Pixels::ZERO { div().w_full().pt(gap).child(shown).into_any_element() } else { shown });
+            rows.push((gap, window.with_id(ix, |window| self.block(block, item, options, window, cx))));
         }
         rows
     }
@@ -136,13 +155,7 @@ impl Page<'_> {
         let style = &self.node_cx.style;
         match block {
             BlockNode::Paragraph(paragraph) => {
-                let text = paragraph.render(paragraph.span.map(|span| TextLeafKey::block(span.start)), self.node_cx, window, cx);
-                // A picture stands on the line, with the line's lower part under it.
-                let mut shown = paragraph.children().iter().filter(|part| part.as_image().is_some() || !part.text().is_empty());
-                if matches!((shown.next(), shown.next()), (Some(only), None) if only.as_image().is_some()) {
-                    return div().pb(self.style.line_height - self.baseline(window).0).child(text).into_any_element();
-                }
-                text
+                paragraph.render(paragraph.span.map(|span| TextLeafKey::block(span.start)), self.node_cx, window, cx)
             }
             BlockNode::Heading { level, children, span } => {
                 let size = heading_size(*level, self.node_cx, window);
@@ -163,16 +176,16 @@ impl Page<'_> {
                 div().w_full().text_color(style.muted_foreground()).refine_style(style.blockquote_style()).children(blocks).into_any_element()
             }
             BlockNode::Surface { name, children, .. } if name == CENTER || name == RIGHT => {
-                let blocks = self.flow(children, item, options, window, cx);
+                let blocks = self.stack(children, item, options, window, cx);
                 div()
                     .w_full()
-                    .children(blocks.into_iter().map(|block| {
+                    .children(blocks.into_iter().map(|(gap, block)| {
                         // The text's own width, moved: a text aligned inside its box isn't found under the pointer.
-                        div().w_full().flex().flex_col().map(|this| if name == CENTER { this.items_center().text_center() } else { this.items_end().text_right() }).child(block)
+                        div().w_full().pt(gap).flex().flex_col().map(|this| if name == CENTER { this.items_center().text_center() } else { this.items_end().text_right() }).child(block)
                     }))
                     .into_any_element()
             }
-            BlockNode::Surface { name, children, span } if name == DETAILS => self.details(children, block_element_id("details", *span, options.ix), options, window, cx),
+            BlockNode::Surface { name, children, .. } if name == DETAILS => self.details(children, options, window, cx),
             BlockNode::Root { children, .. } => div().w_full().children(self.flow(children, item, options, window, cx)).into_any_element(),
             BlockNode::List { children, ordered, start, .. } => {
                 div().w_full().min_w_0().children(self.list(children, ordered.then_some(start.unwrap_or(1)), options, window, cx)).into_any_element()
@@ -200,7 +213,7 @@ impl Page<'_> {
             let (top, bottom) = self.margins(item, Some(loose), window);
             let gap = below.map_or(Pixels::ZERO, |below: Pixels| below.max(top).max(em * 0.25));
             below = Some(bottom);
-            let inside = self.flow(children, Some(loose), NodeRenderOptions { depth: options.depth + 1, ..options }, window, cx);
+            let inside = window.with_id(n, |window| self.flow(children, Some(loose), NodeRenderOptions { depth: options.depth + 1, ..options }, window, cx));
             // A task's box stands before its text; in a loose list it is the text's first letter, after the marker.
             let mark = (checked.is_none() || loose).then(|| self.marker(first.map(|first| first.saturating_add(n as u32)), options.depth, window));
             let shift = em * if loose { 19.7 / 14. } else { 4.4 / 14. };
@@ -276,9 +289,9 @@ impl Page<'_> {
     }
 
     /// `<details>`: its summary, and the rest once it is clicked.
-    fn details(&self, children: &[BlockNode], id: ElementId, options: NodeRenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
-        let open = window.use_keyed_state(id.clone(), cx, |_, _| false);
-        let shown = *open.read(cx);
+    fn details(&self, children: &[BlockNode], options: NodeRenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
+        let place = window.with_global_id("details".into(), |id, _| id.clone());
+        let (kept, shown) = (self.kept.clone(), self.kept.read(cx).opened.contains(&place));
         let (unit, color, baseline) = (self.em / 14., window.text_style().color, self.baseline(window).0);
         let Some((summary, rest)) = children.split_first() else { return div().into_any_element() };
         let title = self.block(summary, Some(false), options, window, cx);
@@ -304,14 +317,16 @@ impl Page<'_> {
             .pb(below)
             .child(
                 div()
-                    .id(id)
+                    .id(SharedString::from(place.to_string()))
                     .w_full()
                     .relative()
                     .pl(unit * 14.4)
                     .child(arrow.absolute().left_0().top_0().size_full())
                     .child(title)
-                    .on_click(move |_, _, cx| open.update(cx, |open, cx| {
-                        *open = !*open;
+                    .on_click(move |_, _, cx| kept.update(cx, |kept, cx| {
+                        if !kept.opened.remove(&place) {
+                            kept.opened.insert(place.clone());
+                        }
                         cx.notify();
                     })),
             )
@@ -322,7 +337,7 @@ impl Page<'_> {
     /// A block of code: its lines aren't broken, the block scrolls sideways.
     fn code(&self, code: &CodeBlock, options: NodeRenderOptions, window: &mut Window, cx: &mut App) -> AnyElement {
         let style = &self.node_cx.style;
-        let scroll = scroll_state("code-scroll", code.span, options.ix, window, cx);
+        let scroll = self.across("code-scroll", code.span, options.ix, window, cx);
         let size = style.code_block().text.font_size.map_or(self.em, |size| size.to_pixels(window.rem_size()));
         // A line is as high as the page's own letters make it, and the code's stand where those would.
         let height = line(self.em * 1.45);
@@ -338,14 +353,15 @@ impl Page<'_> {
         // The code scrolls under the block's padding, not under its round corners.
         let mut frame = style.code_block().clone();
         let padding = StyleRefinement { padding: std::mem::take(&mut frame.padding), ..Default::default() };
-        let text = div().flex().line_height(height).whitespace_nowrap().refine_style(&padding).child(div().flex_none().relative().top(lower).child(code.text_element(self.node_cx)));
+        // As wide as its longest line: in a block it would be as wide as the page, with nothing to scroll.
+        let text = div().flex().flex_none().min_w_full().line_height(height).whitespace_nowrap().refine_style(&padding).child(div().flex_none().relative().top(lower).child(code.text_element(self.node_cx)));
         div()
             .w_full()
             .bg(style.code_background())
             .border_1()
             .border_color(style.border())
             .refine_style(&frame)
-            .child(horizontal_scroll_area(block_element_id("code", code.span, options.ix), &scroll, &StyleRefinement::default(), text))
+            .child(horizontal_scroll_area(block_element_id("code", code.span, options.ix), &scroll, &StyleRefinement::default().flex(), text))
             .into_any_element()
     }
 
@@ -365,13 +381,15 @@ impl Page<'_> {
         let whole = most.iter().sum::<f32>() + 1.;
         let room = f32::from(self.style.width - self.style.padding.left - self.style.padding.right).min(f32::from(window.viewport_size().width));
         let least = if whole <= room / 2. { most.clone() } else { self.words(table, &most, window) };
-        let scroll = scroll_state("table-scroll", table.span, options.ix, window, cx);
+        let scroll = self.across("table-scroll", table.span, options.ix, window, cx);
         // WebKit paints a line between two cells twice, once for each.
         let (line, row_count) = (style.border(), table.children.len());
         let between = if cfg!(target_os = "macos") { line.alpha(line.a * (2. - line.a)) } else { line };
         let mut ordinal = 0;
         let mut rows = Vec::with_capacity(table.children.len());
         for (row_ix, row) in table.children.iter().enumerate() {
+            // Its place under the head.
+            let n = row_ix + usize::from(table.headless);
             let mut cells = Vec::with_capacity(count);
             for ix in 0..count {
                 let content = row.children.get(ix).map(|cell| {
@@ -382,7 +400,7 @@ impl Page<'_> {
                 // The table's own frame has the last line.
                 let (last, outer) = (ix + 1 == count, if ix + 1 == count { 1. } else { 0. });
                 let (most, least) = (most[ix] - outer, least[ix] - outer);
-                let align = if row_ix == 0 { ColumnumnAlign::Left } else { table.column_align(ix) };
+                let align = if n == 0 { ColumnumnAlign::Left } else { table.column_align(ix) };
                 cells.push(
                     div()
                         .flex()
@@ -410,8 +428,8 @@ impl Page<'_> {
                 div()
                     .w_full()
                     .flex()
-                    .when(row_ix == 0, |this| this.refine_style(style.table_head()))
-                    .when(row_ix > 0 && row_ix % 2 == 0, |this| this.bg(self.style.stripe))
+                    .when(n == 0, |this| this.refine_style(style.table_head()))
+                    .when(n > 0 && n % 2 == 0, |this| this.bg(self.style.stripe))
                     .children(cells),
             );
         }
@@ -438,7 +456,7 @@ impl Page<'_> {
                 let Some(word) = text.split_whitespace().max_by_key(|word| word.chars().count()) else { continue };
                 let count = word.chars().count();
                 if count > slot.0 {
-                    *slot = (count, word.to_owned(), row_ix == 0);
+                    *slot = (count, word.to_owned(), row_ix == 0 && !table.headless);
                 }
             }
         }
@@ -454,8 +472,9 @@ impl Page<'_> {
             })
             .collect()
     }
-}
 
-fn scroll_state(name: &'static str, span: Option<super::node::Span>, ix: usize, window: &mut Window, cx: &mut App) -> ScrollHandle {
-    window.use_keyed_state(block_element_id(name, span, ix), cx, |_, _| ScrollHandle::default()).read(cx).clone()
+    fn across(&self, name: &'static str, span: Option<super::node::Span>, ix: usize, window: &mut Window, cx: &mut App) -> ScrollHandle {
+        let place = window.with_global_id(block_element_id(name, span, ix), |id, _| id.clone());
+        self.kept.update(cx, |kept, _| kept.across.entry(place).or_default().clone())
+    }
 }

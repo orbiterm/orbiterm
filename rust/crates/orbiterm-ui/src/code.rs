@@ -25,6 +25,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 pub use brackets::{Bracket, Brackets, BracketsOf, join};
+pub use colors::colors;
 pub use lines::{LineOp, line_height, put_text, whole_lines};
 pub use minimap::Cells;
 pub use palette::{Command, Palette, PaletteEvent};

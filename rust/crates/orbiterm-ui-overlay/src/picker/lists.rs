@@ -10,7 +10,7 @@ impl Picker {
         let head = |text: String, first: bool| {
             // A long one goes on in a second line, word by word.
             let last = text.split(' ').count() - 1;
-            let words = text.split(' ').enumerate().map(|(i, w)| spaced(&if i < last { format!("{w} ") } else { w.into() }, 0.18, px(SMALL)));
+            let words = text.split(' ').enumerate().map(|(i, w)| spaced(&if i < last { format!("{w} ") } else { w.into() }, 0.18));
             let d = div().flex().flex_wrap().flex_none().mx(px(8.0)).mt(px(if first { 2.0 } else { 10.0 })).mb(px(4.0)).text_color(c("accent"));
             d.text_size(px(SMALL)).line_height(px(13.0)).font_weight(FontWeight::BOLD).children(words)
         };

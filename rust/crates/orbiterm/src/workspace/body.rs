@@ -325,7 +325,7 @@ pub(super) fn frosted() -> Div {
 pub(super) fn badge_drawn(text: SharedString) -> Div {
     let badge = div().absolute().right(cpx(10.0)).bottom(cpx(6.0)).font_family(ui::sysmono()).text_size(cpx(10.5)).text_color(c("accent")).bg(black().opacity(0.55));
     if cfg!(windows) {
-        let letters = ui::shape::spaced(&text, 0.06, cpx(10.5));
+        let letters = ui::shape::spaced(&text, 0.06);
         badge.px(cpx(7.0)).py(cpx(2.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(ca("accent", 0.45)).font_weight(FontWeight::BOLD).child(letters)
     } else {
         badge.px(cpx(2.0)).font_weight(FontWeight::SEMIBOLD).child(text)

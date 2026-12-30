@@ -27,7 +27,7 @@ const FIRE: i64 = 5 * H;
 /// A small capital label of a part ("TODAY", "THIS WEEK").
 pub fn label(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
-    orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
+    orbiterm_ui::shape::spaced(&text, 0.16).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
 }
 
 /// A part's heading (`.pp-h`, `.ps-ch`): the accent, bold, small, with a quiet note after it.
@@ -40,7 +40,7 @@ pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
         .gap(u(8.0))
         .child({
             let text: SharedString = text.into();
-            orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
+            orbiterm_ui::shape::spaced(&text, 0.16).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
         })
         .children(note.map(|n| div().min_w_0().text_color(c("txt3")).text_size(u(12.0)).line_height(u(14.0)).font_family(sans()).child(n)))
         .h(u(tall))
@@ -202,7 +202,7 @@ impl Hours<'_> {
         }
         let cell = |name: String, value: String, note: Div| {
             div()
-                .child(orbiterm_ui::shape::spaced(&name, 0.16, u(11.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)))
+                .child(orbiterm_ui::shape::spaced(&name, 0.16).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)))
                 .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).font_features(common::tabular()).whitespace_nowrap().child(value))
                 .child(note.text_size(u(13.0)).line_height(u(18.0)))
         };

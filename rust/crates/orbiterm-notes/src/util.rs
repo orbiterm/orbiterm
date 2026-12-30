@@ -35,6 +35,46 @@ pub fn slice16(s: &str, a: usize, z: usize) -> &str {
     &s[a.min(z)..z]
 }
 
+/// `u16_of` and `slice16` for many places of one text that come in order: each is counted from the one before, where those two
+/// count from the start every time.
+pub struct Walk<'a> {
+    s: &'a str,
+    /// Where it is: bytes, and UTF-16 units.
+    b: usize,
+    n: usize,
+}
+
+impl<'a> Walk<'a> {
+    pub fn new(s: &'a str) -> Self {
+        Self { s, b: 0, n: 0 }
+    }
+
+    /// The UTF-16 offset of byte offset `b`.
+    pub fn u16_of(&mut self, b: usize) -> usize {
+        let b = b.min(self.s.len());
+        if b < self.b {
+            self.n -= len16(&self.s[b..self.b]);
+        } else {
+            self.n += len16(&self.s[self.b..b]);
+        }
+        self.b = b;
+        self.n
+    }
+
+    /// The text from here to UTF-16 offset `at` (rounded down to a character), which is then "here".
+    pub fn upto(&mut self, at: usize) -> &'a str {
+        let from = self.b;
+        for c in self.s[from..].chars() {
+            if self.n + c.len_utf16() > at {
+                break;
+            }
+            self.n += c.len_utf16();
+            self.b += c.len_utf8();
+        }
+        &self.s[from..self.b]
+    }
+}
+
 /// A cheap hash of a text as JavaScript's notes.js made it (FNV-1a over UTF-16 units, base 36): a note's `version`.
 pub fn hash_of(s: &str) -> String {
     let mut h: u32 = 2_166_136_261;

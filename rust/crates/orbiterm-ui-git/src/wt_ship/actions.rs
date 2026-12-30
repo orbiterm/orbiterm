@@ -19,7 +19,7 @@ impl ShipSheet {
                     layer::toast(t("wtship.err.notWorktree"), cx);
                     return close(window, cx);
                 };
-                this.show(Data::new(r, &this.top, this.from.as_deref(), cx), fail, window, cx);
+                this.show(Data::new(r, &this.top, this.from.as_ref().and_then(|f| f.chat.as_deref()), cx), fail, window, cx);
             });
         })
         .detach();
@@ -38,9 +38,16 @@ impl ShipSheet {
         self.data = Some(Rc::new(d));
         self.set_phase(Phase::Form, cx);
         if types {
+            // WebKit selects all of a field that is focused and shows its end; Chromium only the title, which its page selects.
+            let webkit = cfg!(target_os = "macos");
+            let whole = self.kind == ShipKind::Create;
             self.line.update(cx, |i, cx| {
                 i.focus(window, cx);
-                i.select_all(window, cx);
+                if webkit {
+                    i.set_selected_range(0..i.value().len(), cx);
+                } else if whole {
+                    i.select_all(window, cx);
+                }
             });
         } else {
             self.focus_main(window, cx);
@@ -72,10 +79,11 @@ impl ShipSheet {
         matches!(self.phase, Phase::Busy)
     }
 
-    /// The keyboard on the main button, but never on a red one.
+    /// The keyboard on the main button; on the other one where it is off or red.
     pub(super) fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let red = self.kind == ShipKind::Delete && self.data.as_ref().and_then(|d| d.delete_state(self.also_branch)).is_some_and(|(s, _)| s.loses || s.blocked);
-        let h = if red { self.focus.clone() } else { self.stops.get("go", cx) };
+        let red = self.kind == ShipKind::Delete && self.data.as_ref().and_then(|d| d.delete_state(self.also_branch)).is_some_and(|(s, _)| s.loses);
+        let form = matches!(self.phase, Phase::Form);
+        let h = self.stops.find(if form && (red || self.off()) { "close" } else { "go" }, cx);
         window.focus(&h, cx);
     }
 
@@ -94,8 +102,7 @@ impl ShipSheet {
 
     pub(super) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu {
-            self.menu = false;
-            cx.notify();
+            self.leave_into(window, cx);
         } else if !self.busy() {
             close(window, cx);
         }
@@ -342,11 +349,12 @@ impl ShipSheet {
         self.unsent = None;
         let (Some(h), Some(sid)) = (app::host(cx), self.data.as_ref().and_then(|d| d.ai.as_ref()).map(|a| a.sid.clone())) else { return };
         let sent = h.ask_ai(&sid, &prompt, cx);
+        let view = cx.entity_id();
         cx.spawn_in(window, async move |this, cx| {
             let sent = sent.await;
             let _ = this.update_in(cx, |this, window, cx| match sent {
                 Ok(()) => window.defer(cx, move |window, cx| {
-                    layer::close_sheet(window, cx);
+                    layer::close_view(view, window, cx);
                     h.show_chat(&sid, window, cx);
                 }),
                 Err(why) => {
@@ -394,8 +402,9 @@ impl ShipSheet {
 
     /// Source Control on a folder, with the sheet gone.
     pub(super) fn show_changes(&mut self, root: String, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity_id();
         window.defer(cx, move |window, cx| {
-            layer::close_sheet(window, cx);
+            layer::close_view(view, window, cx);
             crate::open_repo(&root, window, cx);
         });
     }

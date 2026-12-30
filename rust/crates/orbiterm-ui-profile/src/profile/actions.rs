@@ -19,7 +19,7 @@ impl ProfilePage {
                 this.edit = None;
                 window.focus(&this.edit_button, cx);
                 if std::mem::take(&mut this.leaving) {
-                    pages::close(&this.key, window, cx);
+                    this.go_back(window, cx);
                 }
                 cx.notify();
             }
@@ -37,7 +37,16 @@ impl ProfilePage {
     /// Back: closes the tab, after the panel's question when something in it isn't saved.
     pub(super) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.may_close(window, cx) {
-            pages::close(&self.key.clone(), window, cx);
+            self.go_back(window, cx);
+        }
+    }
+
+    /// Closes the tab and shows the page it was opened from, else the dashboard.
+    fn go_back(&self, window: &mut Window, cx: &mut App) {
+        pages::close(&self.key, window, cx);
+        let from = PLACES.iter().find(|(_, name)| self.opts.from.as_deref() == Some(*name));
+        if let (Some((key, _)), Some(frame)) = (from, pages::frame(cx)) {
+            frame.show_page(key, window, cx);
         }
     }
 

@@ -45,7 +45,7 @@ fn cell() -> Div {
 
 fn stat(name: String, tokens: f64) -> Div {
     cell()
-        .child(orbiterm_ui::shape::spaced(&name, 0.16, u(10.14)).text_color(c("dim")).font_weight(FontWeight::BOLD).text_size(u(10.14)))
+        .child(orbiterm_ui::shape::spaced(&name, 0.16).text_color(c("dim")).font_weight(FontWeight::BOLD).text_size(u(10.14)))
         .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(14.95)).child(common::tokens(tokens)))
 }
 
@@ -56,7 +56,7 @@ pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla, narrow: bool, wh
         return None;
     }
     let sub = tok.map(|_| div().min_w_0().text_color(c("txt3")).child(t("profile.tokens.sub")));
-    let title = orbiterm_ui::shape::spaced(&t("profile.tokens.title"), 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
+    let title = orbiterm_ui::shape::spaced(&t("profile.tokens.title"), 0.16).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
     let head = div().flex().items_center().gap(u(8.0)).child(div().flex().items_baseline().flex_1().min_w_0().gap(u(8.0)).child(title).children(sub)).children(who);
     let part = |d: Div, share: f32| if narrow { d } else { d.flex_grow(share).flex_basis(px(0.0)).min_w_0() };
     let frame = |stats: [Div; 4], list: Option<Div>| {

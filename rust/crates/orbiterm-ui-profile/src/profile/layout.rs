@@ -17,7 +17,7 @@ impl ProfilePage {
     }
 
     pub(super) fn top_bar(&mut self, person: &Person, room: Room, cx: &mut Context<Self>) -> Div {
-        let from = self.opts.from.as_deref().filter(|f| ["board", "friends", "dash", "themes", "notifications", "roadmap", "notes"].contains(f)).unwrap_or(if self.opts.list.is_empty() { "dash" } else { "board" });
+        let from = self.opts.from.as_deref().filter(|f| PLACES.iter().any(|(_, name)| name == f)).unwrap_or("dash");
         let back = round_button("pv-back", Some(PREV), t(&format!("profile.back.{from}")), false).tooltip(tip(t("profile.backEsc"))).on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)));
         let unavailable = self.unavailable();
         let mode = (!person.me && self.admin(cx)).then(|| Mode::global(cx));

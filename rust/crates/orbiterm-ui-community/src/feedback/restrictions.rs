@@ -419,7 +419,7 @@ fn section_box(border: Hsla) -> Div {
 }
 
 fn heading(text: String, color: Hsla) -> Div {
-    spaced(&upper(&text), 0.04, cpx(13.0)).mb(cpx(6.0)).text_color(color).font_weight(FontWeight::SEMIBOLD).text_size(cpx(13.0)).line_height(relative(1.3))
+    spaced(&upper(&text), 0.04).mb(cpx(6.0)).text_color(color).font_weight(FontWeight::SEMIBOLD).text_size(cpx(13.0)).line_height(relative(1.3))
 }
 
 fn fact(label: String, label_w: f32, value: String) -> Div {

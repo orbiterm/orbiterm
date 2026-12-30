@@ -76,7 +76,30 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Names in the order people read them: numbers by their value ("a2" before "a10"), case aside.
+/// Where a character stands among the others, as in the browser's order: blanks and marks, digits, letters. An accent doesn't count.
+fn rank(c: char) -> (u8, u32) {
+    let marks = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    let c = c.to_lowercase().next().unwrap_or(c);
+    if !c.is_alphanumeric() {
+        return (0, marks.find(c).map_or(c as u32, |i| i as u32));
+    }
+    let (letter, behind) = match c {
+        'à'..='å' => ('a', 0),
+        'ç' => ('c', 0),
+        'è'..='ë' => ('e', 0),
+        'ğ' => ('g', 0),
+        'ì'..='ï' => ('i', 0),
+        'ı' => ('i', 1),
+        'ñ' => ('n', 0),
+        'ò'..='ö' => ('o', 0),
+        'ş' => ('s', 0),
+        'ù'..='ü' => ('u', 0),
+        c => (c, 0),
+    };
+    (1 + u8::from(!c.is_ascii_digit()), letter as u32 * 2 + behind)
+}
+
+/// Names in the order people read them: numbers by their value ("a2" before "a10"), case and accents aside.
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
     // The digits that come next, without the zeros in front.
@@ -92,7 +115,7 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             }
             (Some(c), Some(d)) => {
                 (x.next(), y.next());
-                c.to_lowercase().cmp(d.to_lowercase())
+                rank(c).cmp(&rank(d))
             }
             (left, right) => return left.is_some().cmp(&right.is_some()),
         };

@@ -278,9 +278,18 @@ fn inline_html_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
 
 fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
     Some(match name {
-        "strong" | "b" => TextMark::default().bold(),
+        "strong" => TextMark::default().bold(),
+        "b" => TextMark::default().bold().plain(),
         "em" | "i" => TextMark::default().italic(),
-        "u" => TextMark::default().underline(),
+        "u" | "ins" => TextMark::default().underline(),
+        "a" => {
+            let of = |name| inline_html_attr(attrs, name).map(|value| value.replace("&amp;", "&"));
+            TextMark::default().link(LinkMark {
+                url: of("href").unwrap_or_default().into(),
+                title: of("title").map(Into::into),
+                ..Default::default()
+            })
+        }
         "s" | "del" | "strike" => TextMark::default().strikethrough(),
         "code" => TextMark::default().code(),
         "kbd" => TextMark::default().key(),

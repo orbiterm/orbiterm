@@ -80,6 +80,8 @@ mod state;
 mod letters;
 #[path = "base/beyond.rs"]
 mod beyond;
+#[path = "base/typing.rs"]
+mod typing;
 #[path = "base/selected.rs"]
 mod selected;
 #[path = "base/tab_stops.rs"]
@@ -136,6 +138,7 @@ pub use lsp::{
 };
 pub use lsp_types::Position;
 pub use beyond::{Beyond, RoomsOf};
+pub use typing::{Typed, TypedEdit, TypingOf};
 pub use letters::paint_glow;
 pub use mask_pattern::MaskPattern;
 #[cfg(target_os = "macos")]

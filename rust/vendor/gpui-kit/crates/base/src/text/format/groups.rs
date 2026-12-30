@@ -2,7 +2,6 @@
 //! `<details>`, and a `<div>` in the middle of the page. (A `<p>` ends where the next block begins.)
 use markdown::mdast::Node;
 
-use super::html;
 use crate::text::{
     node::{BlockNode, NodeContext},
     page::{CENTER, DETAILS, RIGHT},

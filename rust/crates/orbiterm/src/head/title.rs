@@ -39,6 +39,12 @@ fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> 
     let (worktree, account, ship) = (worktrees::chip(f, narrow, cx), accounts::chip(front, narrow, cx), worktrees::button(f, cx));
     let name = (!(narrow && worktree.is_some())).then(|| fmt::clip(&name, 40));
     let row = div().relative().flex().items_center().gap(cpx(8.0)).h(cpx(32.0)).px(cpx(12.0)).text_size(cpx(12.0));
+    // Where the branch and the title are both too long, each has about half of what the rest leaves (a letter is 7.2 wide). Windows
+    // gives the branch what it needs, up to two fifths of the row.
+    let width = f.width * ui::TEXT;
+    let half = (width - 372.0 - 7.2 * name.as_ref().map_or(0, |n| n.chars().count()) as f32) / 2.0;
+    let title_room = if cfg!(windows) { 0.0 } else { (7.25 * title.chars().count() as f32).min(half).max(0.0) };
+    let worktree = worktree.map(|chip| if cfg!(windows) { pressed(chip).max_w(cpx(width * 0.4)) } else { pressed(chip).flex_shrink(1.0).min_w_0() });
     // MUR47: its mark in place of the hexagon, the name in stencil on the walnut.
     let (row, line) = match (shape::title_ground(), shape::current().stamp) {
         (Some(ground), Some(mark)) => {
@@ -49,9 +55,9 @@ fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> 
                 .child(stencil().text_size(cpx(15.0)).text_color(c("accent")).child(glow::glow(mark, 12.0, ca("accent", 0.7))))
                 .children(name.map(|name| {
                     let name = shape::upper(&name);
-                    stencil().child(shadowed(hi, 0.7, move || div().child(shape::spaced(&name, 1.4 / 12.0, cpx(12.0)))))
+                    stencil().child(shadowed(hi, 0.7, move || div().child(shape::spaced(&name, 1.4 / 12.0))))
                 }))
-                .children(worktree.map(pressed))
+                .children(worktree)
                 .children(account.map(pressed))
                 .child(div().flex_none().text_color(hi.opacity(0.6)).child("\u{b7}"));
             (row, shadowed(hi, 0.6, move || one_line(title.clone())))
@@ -61,13 +67,13 @@ fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> 
                 .child(light(color))
                 .child(hexagon(color))
                 .children(name.map(|name| div().flex_none().text_color(c("accent")).font_weight(FontWeight::BOLD).child(glow::glow(name, 12.0, ca("accent", 0.6)))))
-                .children(worktree.map(pressed))
+                .children(worktree)
                 .children(account.map(pressed))
                 .child(div().flex_none().text_color(c("dim2")).child("\u{b7}"));
             (row, one_line(title).text_color(c("hi")))
         }
     };
-    row.child(line.flex_1().mr(cpx(16.0))).children(ship.map(pressed)).child(pill(f, color))
+    row.child(line.flex_1().min_w(cpx(title_room)).mr(cpx(16.0))).children(ship.map(pressed)).child(pill(f, color))
 }
 
 /// Something in the title row that is pressed itself: the window isn't dragged by it.
@@ -122,7 +128,7 @@ fn pill(f: &Facts, color: Hsla) -> Stateful<Div> {
     let around = |light: f32| vec![BoxShadow { color: color.opacity(light), offset: point(px(0.0), px(0.0)), blur_radius: cpx(16.0), spread_radius: px(0.0), inset: false }];
     if status == "waiting" {
         let k = if dark_second(now) { 0.45 } else { 1.0 };
-        let pill = ui::faded(pill, color, c("ink"), c("code-bg"), k).shadow(around(0.6 * k)).child(shape::spaced(&words, spacing, cpx(10.5)));
+        let pill = ui::faded(pill, color, c("ink"), c("code-bg"), k).shadow(around(0.6 * k)).child(shape::spaced(&words, spacing));
         return framed(pill, color.opacity(k));
     }
     // The light of its faint ground and frame lies in the pill too.

@@ -4,7 +4,7 @@ use orbiterm_ui::person::dot;
 
 /// The small capitals over a number or a group of tiles.
 fn caps(label: &str) -> Div {
-    div().text_color(txt3()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).line_height(fs(14.0)).child(shape::spaced(&upper(label), 0.16, fs(10.0)))
+    div().text_color(txt3()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).line_height(fs(14.0)).child(shape::spaced(&upper(label), 0.16))
 }
 
 impl Console {

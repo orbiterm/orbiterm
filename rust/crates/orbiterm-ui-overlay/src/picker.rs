@@ -83,6 +83,8 @@ pub struct Picker {
     menu: Option<(Entity<Menu>, Subscription)>,
     /// Where the account's chip stands, for its menu.
     chip_at: ButtonPlace,
+    /// Where its window stands, for the name sheet that hangs in it.
+    window_at: ButtonPlace,
     scroll: UniformListScrollHandle,
     requests: usize,
     asking: Option<Task<()>>,
@@ -112,9 +114,9 @@ fn current(cx: &App) -> Option<(AnyWindowHandle, Entity<Picker>)> {
 /// The worktree asked for in the picker is there: the picker, which stayed under the name sheet, goes. Without one it does nothing.
 /// Call it when the name sheet has closed and before the new terminal opens (the terminal takes the keyboard after it).
 pub fn close_picker(window: &mut Window, cx: &mut App) {
-    if current(cx).is_some_and(|(at, _)| at == window.window_handle()) {
+    if let Some((_, picker)) = current(cx).filter(|(at, _)| *at == window.window_handle()) {
         cx.remove_global::<Current>();
-        layer::close_sheet(window, cx);
+        layer::close_view(picker.entity_id(), window, cx);
     }
 }
 
@@ -127,6 +129,13 @@ pub fn open_picker(options: Options, window: &mut Window, cx: &mut App) {
 /// Whether the window has the folder picker open (a name sheet over it says "Back" where it would say "Cancel").
 pub fn picker_open(window: &Window, cx: &App) -> bool {
     current(cx).is_some_and(|(at, _)| at == window.window_handle())
+}
+
+/// Where the open picker is, under its title bar.
+pub fn picker_under(window: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+    let (_, picker) = current(cx).filter(|(at, _)| *at == window.window_handle())?;
+    let at = picker.read(cx).window_at.bounds();
+    Some(Bounds::from_corners(at.origin + point(px(0.0), px(view::TITLE)), at.bottom_right()))
 }
 
 /// The picker to choose one folder (the Ring's empty slice): `on_pick` gets it, `on_cancel` runs when it is left.
@@ -149,7 +158,7 @@ fn show(picker: Entity<Picker>, window: &mut Window, cx: &mut App) {
             // Asked for again while it is open: it stays, with what was looked for in it.
             return window.focus(&old.focus_handle(cx), cx);
         }
-        let _ = at.update(cx, |_, window, cx| layer::close_sheet(window, cx));
+        let _ = at.update(cx, |_, window, cx| layer::close_view(old.entity_id(), window, cx));
     }
     cx.set_global(Current(window.window_handle(), picker.downgrade()));
     layer::sheet_bare(picker, window, cx);
@@ -196,6 +205,7 @@ impl Picker {
                 account_picked: false,
                 menu: None,
                 chip_at: ButtonPlace::default(),
+                window_at: ButtonPlace::default(),
                 scroll: UniformListScrollHandle::new(),
                 requests: 0,
                 asking: None,
@@ -366,7 +376,7 @@ impl Picker {
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                layer::close_sheet(window, cx);
+                layer::close_view(cx.entity_id(), window, cx);
                 then(this, window, cx);
             });
         })

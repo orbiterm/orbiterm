@@ -153,7 +153,7 @@ impl ChatsView {
                     .border_1()
                     .text_size(em(0.84))
                     .map(|d| if waiting { d.border_color(c("warn")).bg(c("warn")).text_color(ui::shape::badge_ink()) } else { d.border_color(ink).text_color(ink) })
-                    .child(ui::shape::spaced(&pill, 0.05, em(0.84))),
+                    .child(ui::shape::spaced(&pill, 0.05)),
             )
     }
 

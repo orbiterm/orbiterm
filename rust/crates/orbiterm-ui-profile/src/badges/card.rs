@@ -276,7 +276,7 @@ impl Card {
             .text_size(p(12.0))
             .line_height(relative(1.35))
             .child(div().text_color(orbiterm_ui::lit(self.q, 1.3)).font_weight(FontWeight::BOLD).text_size(p(15.6)).child(self.name.clone()))
-            .child(orbiterm_ui::shape::spaced(&self.tier, 0.04, p(11.04)).text_color(rgb(MUTED)).text_size(p(11.04)))
+            .child(orbiterm_ui::shape::spaced(&self.tier, 0.04).text_color(rgb(MUTED)).text_size(p(11.04)))
             .when(!self.how.is_empty(), |d| d.child(div().my(p(3.0)).text_color(rgb(BODY)).line_height(relative(1.45)).child(self.how.clone())))
             .children(self.progress.as_ref().map(|(label, share, text)| {
                 div()

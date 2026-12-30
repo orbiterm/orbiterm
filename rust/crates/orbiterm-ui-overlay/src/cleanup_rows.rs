@@ -62,7 +62,7 @@ fn worded(text: String) -> AnyElement {
 
 /// `.pill` in a row.
 fn pill(key: &str, color: Hsla) -> Div {
-    div().flex_none().px(cpx(5.0)).border_1().text_color(color).font_family(mono()).text_size(r(0.6875)).line_height(relative(1.4)).child(shape::spaced(&t(key), 0.05, px(0.0)))
+    div().flex_none().px(cpx(5.0)).border_1().text_color(color).font_family(mono()).text_size(r(0.6875)).line_height(relative(1.4)).child(shape::spaced(&t(key), 0.05))
 }
 
 impl CleanupPage {

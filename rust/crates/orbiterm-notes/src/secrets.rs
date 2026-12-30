@@ -2,7 +2,7 @@
 //! value after a password-like name and ":" or "=" (English and Turkish), and keys in the well-known formats. Places are in
 //! UTF-16 units (a document's unit), in order, none overlapping. A plain git hash (hex) is left alone.
 
-use crate::util::{len16, u16_of};
+use crate::util::{Walk, len16, u16_of};
 use fancy_regex::Regex;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -107,10 +107,11 @@ pub fn secrets_in(text: &str) -> Found {
 fn look(text: &str) -> Vec<(usize, usize)> {
     let mut all: Vec<(usize, usize)> = Vec::new();
     // (The patterns are slow, some milliseconds each for a long text: only for a text that can have what they need.)
+    let mut walk = Walk::new(text);
     if text.contains([':', '=']) && NAMES.is_match(text).unwrap_or(true) {
         for c in NAMED.captures_iter(text).map_while(Result::ok) {
             let Some(v) = c.get(3).or_else(|| c.get(4)).or_else(|| c.get(5)).or_else(|| c.get(6)) else { continue };
-            all.push((u16_of(text, v.start()), u16_of(text, v.end())));
+            all.push((walk.u16_of(v.start()), walk.u16_of(v.end())));
         }
     }
     let bearer = text.as_bytes().windows(6).any(|w| w.eq_ignore_ascii_case(b"bearer"));
@@ -121,7 +122,7 @@ fn look(text: &str) -> Vec<(usize, usize)> {
                 Some(v) => (v.start(), v.end()),
                 None => (whole.start(), whole.end()),
             };
-            all.push((u16_of(text, start), u16_of(text, end)));
+            all.push((walk.u16_of(start), walk.u16_of(end)));
         }
     }
     all.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
@@ -137,13 +138,13 @@ fn look(text: &str) -> Vec<(usize, usize)> {
 /// A text where it is only read (previews, titles): its secrets as dots of one length, not even the length shown.
 pub fn veil(text: &str) -> String {
     let mut out = String::new();
-    let mut at = 0;
+    let mut walk = Walk::new(text);
     for &(s, e) in secrets_in(text).iter() {
-        out.push_str(crate::util::slice16(text, at, s));
+        out.push_str(walk.upto(s));
         out.push_str("••••••••");
-        at = e;
+        walk.upto(e);
     }
-    out.push_str(crate::util::slice16(text, at, len16(text)));
+    out.push_str(walk.upto(usize::MAX));
     out
 }
 
@@ -187,14 +188,16 @@ pub fn masks(text: &str, hide: &Runs, show: &Runs) -> Vec<Run> {
 pub fn veil_of(text: &str, hide: &Runs, show: &Runs) -> String {
     let mut out = String::new();
     let mut at = 0;
+    let mut walk = Walk::new(text);
     for k in masks(text, hide, show) {
-        out.push_str(crate::util::slice16(text, at, k.s));
+        out.push_str(walk.upto(k.s));
         if !(k.s == at && at > 0) {
             out.push_str("••••••••");
         }
         at = k.e;
+        walk.upto(at);
     }
-    out.push_str(crate::util::slice16(text, at, len16(text)));
+    out.push_str(walk.upto(usize::MAX));
     out
 }
 
@@ -222,9 +225,13 @@ pub fn holes(text: &str, hide: &Runs, show: &Runs) -> String {
     let m = masks(text, hide, show);
     let mut out = String::with_capacity(text.len());
     let mut n = 0;
+    let mut next = 0;
     for c in text.chars() {
         let l = c.len_utf16();
-        if c != '\n' && m.iter().any(|k| n < k.e && n + l > k.s) {
+        while m.get(next).is_some_and(|k| k.e <= n) {
+            next += 1;
+        }
+        if c != '\n' && m.get(next).is_some_and(|k| n + l > k.s) {
             out.extend(std::iter::repeat_n(HOLE, l));
         } else {
             out.push(c);

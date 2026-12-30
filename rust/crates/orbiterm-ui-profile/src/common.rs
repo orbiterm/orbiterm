@@ -225,10 +225,10 @@ pub fn molten(text: impl Into<SharedString>, size: f32, (tall, apart): (f32, f32
         .line_height(u(line))
         .child(around.child(halo))
         // Gives the box its width.
-        .child(div().text_color(transparent_black()).child(orbiterm_ui::shape::spaced(&text, apart, u(size))))
+        .child(div().text_color(transparent_black()).child(orbiterm_ui::shape::spaced(&text, apart)))
         .children((0..SLICES).map(|i| {
             let top = slice * i as f32;
-            let inner = div().absolute().left_0().top(u(-top)).h(u(line)).text_color(color((i as f32 + 0.5) / SLICES as f32)).child(orbiterm_ui::shape::spaced(&text, apart, u(size)));
+            let inner = div().absolute().left_0().top(u(-top)).h(u(line)).text_color(color((i as f32 + 0.5) / SLICES as f32)).child(orbiterm_ui::shape::spaced(&text, apart));
             // A little over its share: neither side of an edge that falls inside a pixel would draw it.
             div().absolute().left_0().w_full().top(u(top)).h(u(slice + 0.5)).overflow_hidden().child(inner)
         }))

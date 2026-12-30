@@ -254,7 +254,7 @@ impl Leave {
                 this.busy = false;
                 cx.notify();
                 if gone {
-                    layer::close_sheet(window, cx);
+                    layer::close_view(cx.entity_id(), window, cx);
                 }
             });
         })
@@ -356,7 +356,7 @@ impl Merge {
             .tab_index(0)
             .map(|d| if on { d.border_color(c("accent")).bg(ca("accent", 0.14)).shadow(vec![common::inner(2.0, 0.0, c("accent"))]) } else { d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))) })
             .focus_visible(|s| s.border_color(c("accent-pale")))
-            .child(ui::shape::spaced(&common::upper(&label), 0.08, u(size * 0.8)).text_color(c("dim")).text_size(u(size * 0.8)))
+            .child(ui::shape::spaced(&common::upper(&label), 0.08).text_color(c("dim")).text_size(u(size * 0.8)))
             .child(div().flex().items_baseline().min_w_0().text_size(u(size * 1.15)).child(one_line(s(who, "name")).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(common::tag(int(who, "tag")))))
             .child(div().text_color(c("accent-soft")).child(format!("{} · {}", tp("account.merge.level", &[("level", &int(who, "level").to_string())]), s(who, "rank"))))
             .child(div().text_color(c("dim")).child(format!("{hours} · {} · {}", count("account.merge.friends", "friends"), count("account.merge.computers", "devices"))))
@@ -374,7 +374,7 @@ impl Merge {
         }
         self.busy = merge;
         cx.notify();
-        let (id, back) = (self.p.id.clone(), b(&self.p.theirs, "deleted"));
+        let (id, back, me) = (self.p.id.clone(), b(&self.p.theirs, "deleted"), cx.entity_id());
         let task = online::ask(cx, move |c| if merge { account::merge(c, &id, keep == Some(true)) } else { account::merge_cancel(c, &id) });
         if !merge {
             layer::close_sheet(window, cx);
@@ -384,7 +384,7 @@ impl Merge {
                 let got = task.await;
                 let _ = cx.update(|window, cx| {
                     if merge {
-                        layer::close_sheet(window, cx);
+                        layer::close_view(me, window, cx);
                     }
                     match got {
                         Ok(info) => {

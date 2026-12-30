@@ -427,7 +427,7 @@ impl ShareSheet {
                         .pb(pt(6.0))
                         .border_b_1()
                         .border_color(crate::hair())
-                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).line_height(pt(16.0)).font_weight(FontWeight(650.0)).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t("notes.sheet.hereNow")), 0.06, pt(10.0))))
+                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).line_height(pt(16.0)).font_weight(FontWeight(650.0)).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t("notes.sheet.hereNow")), 0.06)))
                         .children(here),
                 )
             })

@@ -198,9 +198,9 @@ fn details(o: &Orb) -> Div {
                 .gap(u(6.0))
                 .mb(u(10.0))
                 .child(coin(24.0).mt(u(1.5)))
-                .child(spaced(&tx(units(o.balance)), 0.01, u(26.0)).text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(common::tabular()).text_size(u(26.0)).line_height(relative(1.0)))
+                .child(spaced(&tx(units(o.balance)), 0.01).text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(common::tabular()).text_size(u(26.0)).line_height(relative(1.0)))
                 // Its line begins lower, so that both words stand on one line.
-                .child(spaced("ORB", 0.08, u(13.0)).mt(u(8.7)).text_color(c("txt3")).font_weight(FontWeight::BOLD)),
+                .child(spaced("ORB", 0.08).mt(u(8.7)).text_color(c("txt3")).font_weight(FontWeight::BOLD)),
         )
         .child(row(t("cloud.orb.earning"), format!("{} ORB/h", tx(units(o.rate_per_hour))), Some(t(if done { "cloud.orb.limitReached" } else { "cloud.orb.onlyWork" }))))
         .children(o.earned_today.map(|e| {
@@ -273,7 +273,7 @@ impl OrbChip {
         let (change, turn) = (self.change.as_ref(), self.turn);
         // The change stands in the number's place, so nothing moves: one fades as the other comes.
         let fade = || Animation::new(Duration::from_millis(160)).with_easing(ease_out);
-        let number = spaced(&orbs::orb_num(self.number()), 0.01, u(14.0)).font_weight(FontWeight(650.0));
+        let number = spaced(&orbs::orb_num(self.number()), 0.01).font_weight(FontWeight(650.0));
         let number = match change {
             Some(c) if c.shown => number.with_animation(("orb-out", turn), fade(), |d, k| d.opacity(1.0 - k)).into_any_element(),
             Some(_) => number.with_animation(("orb-back", turn), fade(), |d, k| d.opacity(k)).into_any_element(),
@@ -282,7 +282,7 @@ impl OrbChip {
         let tick = change.map(|change| {
             let shown = change.shown;
             let text = format!("{}{}", if change.delta < 0 { '\u{2212}' } else { '+' }, orbs::orb_num(change.delta.abs()));
-            let text = spaced(&text, 0.01, u(14.0)).text_color(c(if change.delta > 0 { "amber" } else { "red-soft" })).font_weight(FontWeight(750.0));
+            let text = spaced(&text, 0.01).text_color(c(if change.delta > 0 { "amber" } else { "red-soft" })).font_weight(FontWeight(750.0));
             div().absolute().inset_0().flex().justify_center().child(text).with_animation((if shown { "tick" } else { "tick-out" }, turn), fade(), move |d, k| d.opacity(if shown { k } else { 1.0 - k }))
         });
         div().relative().text_size(u(14.0)).text_color(c("hi")).font_features(common::tabular()).child(number).children(tick)

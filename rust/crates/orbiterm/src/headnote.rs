@@ -71,7 +71,7 @@ pub fn line(kind: Kind, main: String, rest: &str, spoken: String, width: f32) ->
     } else {
         // Two lines of text fit in it, three in the higher one of a narrow window.
         let (high, lines) = if width < 700.0 { (50.0, 3) } else { (34.0, 2) };
-        bar.gap(cpx(8.0)).h(cpx(high)).child(icon).child(text.line_height(cpx(16.0)).line_clamp(lines))
+        bar.gap(cpx(8.0)).h(cpx(high)).child(icon).child(text.line_height(cpx(17.0)).line_clamp(lines))
     };
     bar.child(rule(over).top_0()).child(rule(under).bottom_0())
 }

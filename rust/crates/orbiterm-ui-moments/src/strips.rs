@@ -82,7 +82,7 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool, shelf: &mut Shelf, window: &Wi
     let line = warm([106.0, 26.0], [192.0, 74.0], pulse);
     let taunt = "hahaha yowai mo";
     let who = pieces(&t("attack.danger.who"), &[("name", &d.name)]).into_iter().map(|(text, tone)| {
-        spaced(&text, 0.02, px(17.0)).when(tone == Tone::Bold, |d| d.text_color(hex(0xffd9a8)).font_weight(FontWeight::EXTRA_BOLD))
+        spaced(&text, 0.02).when(tone == Tone::Bold, |d| d.text_color(hex(0xffd9a8)).font_weight(FontWeight::EXTRA_BOLD))
     });
     // The big letters with their light, and the dark edge under them.
     let mut big = |place, text: String| {
@@ -120,7 +120,7 @@ fn danger(d: &Danger, w: f32, h: f32, calm: bool, shelf: &mut Shelf, window: &Wi
                         .child(big(1, t("attack.danger"))),
                 )
                 .child(div().mt(z(8.0)).flex().justify_center().w_full().overflow_hidden().whitespace_nowrap().text_size(z(17.0)).line_height(relative(1.25)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).children(d.admin.then(|| admin_mark(Mark::Danger).mt(z(6.6)))).children(who))
-                .child(div().mt(z(4.0)).text_size(z(15.0)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).italic().text_color(hex(AMBER)).child(spaced(&format!("\u{201c}{taunt}\u{201d}"), 0.02, px(15.0)))),
+                .child(div().mt(z(4.0)).text_size(z(15.0)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).italic().text_color(hex(AMBER)).child(spaced(&format!("\u{201c}{taunt}\u{201d}"), 0.02))),
         );
     put(banner, shown, x, h * 0.12 + 64.0 * (1.0 - k) - 14.0 * out)
 }
@@ -155,7 +155,7 @@ fn lock(r: &Run, w: f32, h: f32, calm: bool) -> Div {
                 .font_weight(FontWeight::EXTRA_BOLD)
                 .text_color(hex(if lost { 0xffd9a8 } else { AMBER }))
                 .child(edge(&t(text), 0.2, 2.0 * k))
-                .child(spaced(&t(text), 0.2, px(28.0))),
+                .child(spaced(&t(text), 0.2)),
         );
     put(strip, shown, x, h * 0.12 + 22.5 * (1.0 - k) - 14.0 * out)
 }
@@ -178,7 +178,7 @@ fn hit(p: &Plate, w: f32, h: f32, calm: bool, cx: &mut App) -> Div {
         .aria_label(plain(&t("attack.hitToast"), &[("name", &name)]))
         .children(photo.map(|p| img(p).relative().size(z(24.0)).rounded(z(2.0)).object_fit(ObjectFit::Cover)))
         .child(svg().data(crate::strike::CROSS.as_bytes()).relative().top(z(0.5)).mx(z(1.0)).size(z(8.2)).flex_none().text_color(hex(AMBER)))
-        .child(div().relative().text_size(z(16.0)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child(spaced(&t("attack.hit"), 0.16, px(16.0))))
+        .child(div().relative().text_size(z(16.0)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child(spaced(&t("attack.hit"), 0.16)))
         .child(div().relative().min_w_0().truncate().text_size(z(15.0)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).child(name));
     put(strip, shown, x, h * 0.12 + 18.0 * (1.0 - k))
 }
@@ -191,7 +191,7 @@ fn warm(from: [f32; 2], to: [f32; 2], k: f32) -> Hsla {
 
 /// The dark edge under big letters: the same letters a little lower, behind them.
 fn edge(text: &str, by: f32, down: f32) -> Div {
-    spaced(text, by, px(0.0)).absolute().left_0().top(px(down)).text_color(black().opacity(0.6))
+    spaced(text, by).absolute().left_0().top(px(down)).text_color(black().opacity(0.6))
 }
 
 /// How far the slanted plates lean, for each point of their height.

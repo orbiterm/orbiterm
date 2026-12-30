@@ -311,7 +311,7 @@ impl Files {
                 let (dir, name) = path.rsplit_once(['/', '\\']).unwrap_or(("", &path));
                 let home = orbiterm_base::paths::home().to_string_lossy();
                 let dir = dir.strip_prefix(&*home).map_or(dir.to_string(), |rest| format!("~{rest}"));
-                let (title, text) = (tp("chat.file.save.title", &[("name", name)]), tp("chat.file.save.text", &[("from", &from), ("folder", &dir)]));
+                let (title, text) = (tp("chat.file.save.title", &[("name", name)]), tp("chat.file.save.text", &[("from", &from.text()), ("folder", &dir)]));
                 let this = cx.weak_entity();
                 ask::system(Look::Plain).ask(title, text, vec![(t("common.cancel"), Kind::Plain), (t("editor.save"), Kind::Main)], window, cx, move |answer, _, cx| {
                     let _ = this.update(cx, |this, cx| {

@@ -246,7 +246,7 @@ impl Render for GhCal {
                 .when(!on, |d| d.child(div().flex().items_center().gap(u(6.0)).when(narrow, |d| d.mr_auto()).text_color(c("txt3")).child(icon(LOCK, 1.04, c("txt3"))).child(t("profile.gh.onlyYou"))))
                 .child(div().flex().items_center().gap(u(8.0)).child(div().id("gh-show").cursor(pointer()).on_click(move |_, _, cx| by_text(!on, cx)).child(t("profile.gh.show"))).child(orbiterm_ui_settings::kit::switch("gh-sw", on, true, t("profile.gh.showTip"), move |v, _, cx| set(v, cx))))
         });
-        let title = shape::spaced("GITHUB", 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
+        let title = shape::spaced("GITHUB", 0.16).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
         let head = div().flex().flex_wrap().items_center().justify_between().gap_x(u(16.0)).gap_y(u(8.0)).min_h(u(28.0)).mb(u(12.0)).child(div().flex().items_baseline().gap(u(8.0)).min_w_0().child(title).children(who)).children(vis);
 
         let nothing = |key: &str| div().flex().items_center().justify_center().min_h(u(120.0)).text_center().text_color(c("txt3")).child(t(key)).into_any_element();

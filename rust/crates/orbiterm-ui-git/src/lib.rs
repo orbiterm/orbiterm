@@ -5,8 +5,10 @@ mod data;
 pub mod diffpane;
 pub mod fileedit;
 pub mod fileview;
+mod flow;
 mod graph;
 mod highlight;
+mod json;
 mod languages;
 mod look;
 mod parts;
@@ -14,14 +16,13 @@ mod parts_sheet;
 pub mod scm;
 mod side;
 mod syntax;
+mod typing;
 mod worktree_ui;
 mod wt_new;
 mod wt_ship;
 
 pub use data::{Last, badge, last, look_for_badge};
-#[doc(hidden)]
-pub use data::stand_in;
-pub use worktree_ui::{Host, Live, ShipAi, set_host, ship_action, ship_action_from};
+pub use worktree_ui::{Asked, Host, Live, ShipAi, set_host, ship_action, ship_action_from};
 pub use wt_new::{Moving, NewOptions, Opened, new_worktree};
 pub use wt_ship::on_ship_event;
 

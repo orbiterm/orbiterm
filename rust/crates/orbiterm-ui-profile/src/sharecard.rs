@@ -7,6 +7,7 @@ use crate::leaderboard::{glass, part};
 use crate::{badge_art, card, mine};
 use gpui::prelude::*;
 use gpui::*;
+use gpui_base::FocusTrapElement;
 use image::RgbaImage;
 use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
@@ -595,6 +596,7 @@ impl ShareCard {
             .child(self.picture(if narrow { 15.0 } else { 22.0 }, cx))
             .child(side)
             .child(close)
+            .focus_trap("share-trap", &self.focus)
             .with_animation("rise", Animation::new(Duration::from_millis(260)).with_easing(|k| ui::ease::bezier(0.22, 1.0, 0.36, 1.0, k)), |d, k| d.opacity(k).top(px(8.0 * (1.0 - k))))
     }
 }

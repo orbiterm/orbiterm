@@ -420,6 +420,12 @@ pub fn language_of(path: &str) -> Option<&'static Lang> {
     lang(id)
 }
 
+/// The language a file is typed in: none where the original has no grammar, it takes such a file for plain text.
+pub(crate) fn typed_as(path: &str) -> Option<&'static Lang> {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
+    scope_of(&name).and_then(|_| language_of(path))
+}
+
 /// The language a code block's fence names.
 pub fn by_name(name: &str) -> Option<&'static Lang> {
     let name = name.to_lowercase();

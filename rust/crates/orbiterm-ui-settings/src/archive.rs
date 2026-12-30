@@ -76,7 +76,10 @@ impl ArchiveSheet {
             rows.push(Row::Folder { cwd: text(&f["cwd"]), label: text(&f["label"]), count: chats.len() });
             rows.extend(chats.iter().map(|ch| Row::Chat { id: text(&ch["id"]), title: text(&ch["title"]), tool: text(&ch["tool"]), days: ch["days"].as_i64().unwrap_or(1) }));
         }
+        // The list stays where it was scrolled to: chats change by themselves while it is open.
+        let at = self.list.logical_scroll_top();
         self.list.reset(rows.len());
+        self.list.scroll_to(at);
         self.rows = Rc::new(rows);
         cx.notify();
     }

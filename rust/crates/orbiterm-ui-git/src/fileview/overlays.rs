@@ -1,5 +1,11 @@
-//! What is drawn over the code: the banner, sticky lines, hover popover, the code itself, and the minimap's colours.
+//! What is drawn over the code: the banner, sticky lines, the code itself, and the minimap's colours.
 use super::*;
+
+/// Where a box goes that tells of something in the text: over it where the window has the room, else under it.
+pub(super) fn beside(what: Bounds<Pixels>, tall: f32) -> Pixels {
+    let tall = look::cpx(tall);
+    if what.top() - look::cpx(30.0) >= tall { what.top() - tall } else { what.bottom() }
+}
 
 impl FileView {
     pub(super) fn banner(&self, banner: Banner, cx: &mut Context<Self>) -> Div {
@@ -11,7 +17,7 @@ impl FileView {
                 .py(u(3.0))
                 .rounded(u(5.0))
                 .border_1()
-                .border_color(hair())
+                .border_color(ca("accent", 0.32))
                 .cursor_pointer()
                 .hover(|s| s.border_color(c("accent")))
                 .child(label)
@@ -32,6 +38,7 @@ impl FileView {
             .border_color(ca("amber", 0.35))
             .bg(ca("amber", 0.09))
             .text_size(u(12.0))
+            .line_height(look::line_of(12.0))
             .child(div().flex_1().min_w_0().child(text))
             .children(buttons)
     }
@@ -88,34 +95,15 @@ impl FileView {
         Some(div().absolute().top_0().left_0().right(look::cpx(14.0) + px(tools.mini_w())).h(height).overflow_hidden().children(lines))
     }
 
-    /// The problem under the mouse.
-    pub(super) fn popover(&self, cx: &App) -> Option<Div> {
-        let s = self.state.read(cx);
-        let told = self.told.filter(|at| *at == s.cursor()).and_then(|at| self.problems.iter().find(|p| p.0.start == at));
-        let (range, message): (_, SharedString) = match (told, s.diagnostic_popover()) {
-            (Some((range, _, key)), _) => (range.clone(), t(key).into()),
-            (_, Some(e)) if !self.typed => (e.range.clone(), e.message.clone()),
-            _ => return None,
-        };
-        let at = s.range_to_bounds(&range)?;
-        let origin = s.input_bounds().origin;
-        Some(
-            div()
-                .absolute()
-                .left(at.left() - origin.x)
-                .top(at.bottom() - origin.y + px(2.0))
-                .max_w(u(420.0))
-                .px(u(8.0))
-                .py(u(4.0))
-                .rounded(u(5.0))
-                .border_1()
-                .border_color(hair())
-                .bg(c("panel"))
-                .shadow_md()
-                .font_family(shape::family_of("system"))
-                .text_size(u(12.0))
-                .child(message),
-        )
+    /// The corner of what the code is in: the text begins under the room of the find bar.
+    pub(super) fn corner(&self, cx: &App) -> Point<Pixels> {
+        self.state.read(cx).input_bounds().origin - point(px(0.0), px(self.tools.read(cx).above()))
+    }
+
+    /// The light behind what a box is open for.
+    fn told_of(&self, cx: &App) -> Option<Div> {
+        let (at, corner) = (self.state.read(cx).range_to_bounds(self.colored().or(self.lain_on())?)?, self.corner(cx));
+        Some(div().absolute().left(at.left().floor() - corner.x).top(at.top() - corner.y).w(at.size.width.round()).h(at.size.height).bg(rgba(0x264f7840)))
     }
 
     pub(super) fn code(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -145,17 +133,30 @@ impl FileView {
             .text_color(look::code_fg())
             .children(ruler.map(|x| div().absolute().top_0().bottom_0().left(x).w(px(1.0)).bg(look::code_fg().opacity(0.1))))
             .child(self.tools.read(cx).under(cx))
+            .children(self.told_of(cx))
             .child(EditorView::new(&self.state))
             .child(self.tools.clone())
             .children(self.sticky(cx))
             .children(self.suggest_box(window, cx))
             .children(self.palette.as_ref().map(|(p, _)| deferred(p.clone())))
+            .children(self.problem(cx).map(deferred))
             .children(self.popover(cx).map(deferred))
-            .on_mouse_move(cx.listener(|this, _, _, cx| {
+            .children(self.color_box(cx).map(deferred))
+            .on_hover(cx.listener(|this, over: &bool, window, cx| {
+                if !over {
+                    this.unhovered(window, cx);
+                    this.leave_color(cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 if std::mem::take(&mut this.typed) {
                     cx.notify();
                 }
+                if ev.pressed_button.is_none() {
+                    this.over_color(ev.position, false, cx);
+                }
             }))
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _, cx| this.over_color(ev.position, true, cx)))
             .into_any_element()
     }
 

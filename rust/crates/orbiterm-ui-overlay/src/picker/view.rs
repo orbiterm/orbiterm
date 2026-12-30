@@ -9,6 +9,9 @@ use orbiterm_base::paths;
 use orbiterm_ui::crt::crt;
 use orbiterm_ui::edge;
 
+/// How high the window's title bar is.
+pub(super) const TITLE: f32 = 34.0;
+
 impl Picker {
     pub(super) fn key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() || self.closing.is_some() {
@@ -61,7 +64,7 @@ impl Picker {
             .flex_none()
             .items_center()
             .gap(px(9.0))
-            .h(px(34.0))
+            .h(px(TITLE))
             .px(px(14.0))
             .relative()
             .rounded_t(px(12.0))
@@ -77,7 +80,7 @@ impl Picker {
                     .child(light(0x28c840)),
             )
             .child(hexagon())
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(spaced(&t(self.title), 0.14, px(12.0))))
+            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(spaced(&t(self.title), 0.14)))
             .child(div().text_color(c("accent-soft")).child(label))
     }
 
@@ -178,7 +181,7 @@ impl Picker {
             .child(main)
             .child(foot);
         let picture = div().relative().size_full().child(panel).child(edge::turning(5.0, 12.0, 2.0));
-        div().relative().flex_none().w(px(w)).h(px(h)).child(crt(picture, self.opened, self.closing))
+        div().relative().flex_none().w(px(w)).h(px(h)).child(crt(picture, self.opened, self.closing)).child(self.window_at.mark())
     }
 
     fn crumbs(&self, shown: &str, home: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {

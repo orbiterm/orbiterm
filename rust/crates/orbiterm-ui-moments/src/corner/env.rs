@@ -116,7 +116,7 @@ impl Corner {
             .text_size(u(11.0))
             .line_height(relative(1.0))
             .child(icon(SHARE, 14.0 / orbiterm_ui::TEXT, soft))
-            .child(orbiterm_ui::shape::spaced(&upper(&t("messages.envInvite.tag")), 0.1, u(11.0)).font_weight(FontWeight::BOLD))
+            .child(orbiterm_ui::shape::spaced(&upper(&t("messages.envInvite.tag")), 0.1).font_weight(FontWeight::BOLD))
             .child(div().ml_auto().font_weight(FontWeight::MEDIUM).text_color(c("txt3")).child(passed(at as f64)))
             .child(self.close(c("accent")).my(u(-4.0)).mr(u(-4.0)).font_weight(FontWeight::BOLD));
         let said = div()

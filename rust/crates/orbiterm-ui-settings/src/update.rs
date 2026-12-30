@@ -29,7 +29,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         // Without an update left to take there is nothing to show any more.
         let sub = cx.observe_in(&online, window, |_, online, window, cx| {
             let state = &online.read(cx).state;
-            if state.update.is_none() && state.updating.is_none() { layer::close_sheet(window, cx) } else { cx.notify() }
+            if state.update.is_none() && state.updating.is_none() { layer::close_view(cx.entity_id(), window, cx) } else { cx.notify() }
         });
         UpdateSheet { focus: cx.focus_handle(), _sub: Some(sub) }
     });
@@ -119,7 +119,7 @@ fn links(text: &str) -> Vec<(Range<usize>, String)> {
 
 /// `.hk-h`
 fn heading(title: &str) -> Div {
-    shape::spaced(title, 0.18, u(9.84)).mb(u(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(u(9.84)).line_height(relative(1.4))
+    shape::spaced(title, 0.18).mb(u(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(u(9.84)).line_height(relative(1.4))
 }
 
 impl Focusable for UpdateSheet {

@@ -260,8 +260,6 @@ impl HubPage {
             return;
         }
         match k.key.as_str() {
-            "tab" if k.modifiers.shift => window.focus_prev(cx),
-            "tab" => window.focus_next(cx),
             "escape" => {
                 if !self.step_back() {
                     return;

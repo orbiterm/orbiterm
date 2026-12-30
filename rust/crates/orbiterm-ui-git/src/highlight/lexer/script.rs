@@ -1,6 +1,8 @@
 //! JavaScript's and TypeScript's own: tags in the code, regular expressions, documentation comments.
 use super::*;
 
+/// What may stand before the name of a class's field.
+pub(super) const MODIFIERS: &[&str] = &["private", "public", "protected", "readonly", "static", "declare"];
 /// The tags of a documentation comment whose type is followed by a name.
 const NAMED: &[&str] = &["param", "arg", "argument", "property", "prop"];
 
@@ -31,7 +33,7 @@ impl<'a> Lexer<'a> {
     /// The signs that mean something else than in other languages. False: they don't here.
     pub(super) fn script_sign(&mut self, ch: char) -> bool {
         let line = self.line;
-        let (before, after) = (&line[..self.at], &line[self.at + ch.len_utf8()..]);
+        let (before, after) = around(line, self.at, self.at + ch.len_utf8());
         let trimmed = before.trim_end();
         let next = after.chars().next().unwrap_or(' ');
         // (a, b) => …
@@ -225,8 +227,7 @@ impl<'a> Lexer<'a> {
         }
         // A field of a class: private name = …
         let first = before.trim_start();
-        let modifiers = ["private", "public", "protected", "readonly", "static", "declare"];
-        if first.ends_with(' ') && first.split_whitespace().all(|w| modifiers.contains(&w)) && !modifiers.contains(&word) && next.starts_with(['=', ';', '?', ':', '!']) {
+        if first.ends_with(' ') && first.split_whitespace().all(|w| MODIFIERS.contains(&w)) && !MODIFIERS.contains(&word) && next.starts_with(['=', ';', '?', ':', '!']) {
             return is(Kind::Type);
         }
         // A field of a type or a class: name?: string;

@@ -249,7 +249,7 @@ impl SettingsPage {
                     p.record(&id, window, cx);
                 }
             }))
-            .child(shape::spaced(&text, 0.06, u(13.0)));
+            .child(shape::spaced(&text, 0.06));
         if !waits || cx.reduce_motion() {
             return cap.into_any_element();
         }
@@ -315,6 +315,8 @@ impl SettingsPage {
         div()
             .mt(u(16.0))
             .flex()
+            // With large text in a narrow window the controls go below: the words would have a letter or two a line.
+            .flex_wrap()
             .items_center()
             .gap(u(16.0))
             .px(u(16.0))
@@ -327,7 +329,7 @@ impl SettingsPage {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(u(140.0))
                     .flex()
                     .flex_col()
                     .gap(u(3.0))
@@ -338,6 +340,7 @@ impl SettingsPage {
             .child(
                 div()
                     .flex_none()
+                    .ml_auto()
                     .flex()
                     .flex_col()
                     .gap(u(6.0))

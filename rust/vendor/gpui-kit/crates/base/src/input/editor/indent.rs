@@ -238,11 +238,17 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     pub(super) fn indent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_indent(IndentDirection::Indent, block, window, cx);
+        // ORBITERM: the program's rules for typing go first.
+        if !self.typed(if block { super::Typed::Indent } else { super::Typed::Tab }, window, cx) {
+            self.apply_indent(IndentDirection::Indent, block, window, cx);
+        }
     }
 
     pub(super) fn outdent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.apply_indent(IndentDirection::Outdent, block, window, cx);
+        // ORBITERM: the program's rules for typing go first.
+        if !self.typed(super::Typed::Outdent, window, cx) {
+            self.apply_indent(IndentDirection::Outdent, block, window, cx);
+        }
     }
 
     /// Apply an indent or outdent across all selections as one batch edit.

@@ -20,7 +20,7 @@ struct Start {
 impl Global for Start {}
 
 /// The shortcuts the tips name, as they are set now.
-pub fn keys(_: &App) -> Keys {
+pub fn keys() -> Keys {
     let set = Shortcuts::new(Platform::current());
     let labels = ["shortcutsWheel", "copyReply", "undoClose"].map(|id| (id.to_owned(), set.label(&set.combo(id)))).to_vec();
     Keys { labels, fingers: Some(Shortcuts::ring_fingers() as u8) }

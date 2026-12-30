@@ -33,6 +33,29 @@ thread_local! {
     static OPTION_AS_ALT: Cell<Option<OptionAsAlt>> = const { Cell::new(Some(OptionAsAlt::None)) };
 }
 
+thread_local! {
+    // ORBITERM: whether a key is offered before the menus and the system had their turn, and was left to them.
+    static OFFERED: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// ORBITERM: a view gets a key with Command before the menus and the system's own shortcuts. A view that wants it only when those
+/// have no use for it asks here, and leaves it when this says so: the key comes once more then.
+pub fn leave_to_system() -> bool {
+    let offered = OFFERED.get().is_some();
+    if offered {
+        OFFERED.set(Some(true));
+    }
+    offered
+}
+
+pub(crate) fn offer_key(first: bool) {
+    OFFERED.set(first.then_some(false));
+}
+
+pub(crate) fn key_was_left() -> bool {
+    OFFERED.take() == Some(true)
+}
+
 /// HERDR: Which Option keys act as terminal Alt rather than native text input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionAsAlt {

@@ -18,6 +18,15 @@ impl Bracket {
         Bracket { at, byte, nest: 0, level: 0, paired: false }
     }
 
+    pub fn byte(self) -> u8 {
+        self.byte
+    }
+
+    /// Whether no other one belongs to it.
+    pub fn alone(self) -> bool {
+        !self.paired
+    }
+
     fn opens(self) -> bool {
         matches!(self.byte, b'(' | b'[' | b'{' | b'<')
     }

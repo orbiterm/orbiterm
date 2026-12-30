@@ -169,7 +169,7 @@ pub fn tips(window: &mut Window, cx: &mut App) {
     if taken(cx) {
         return;
     }
-    welcome::whatsnew::open_tips(start::keys(cx), window, cx);
+    welcome::whatsnew::open_tips(start::keys, window, cx);
 }
 
 pub fn friends(window: &mut Window, cx: &mut App) {

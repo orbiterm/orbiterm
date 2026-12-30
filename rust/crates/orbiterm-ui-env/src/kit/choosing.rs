@@ -9,14 +9,14 @@ pub fn section(text: String, count: Option<String>, hot: bool, rule: bool) -> Di
         .gap(r(0.5))
         .text_size(r(0.6875))
         .when(hot, |d| d.child(div().flex_none().size(r(0.375)).rounded_full().bg(c("accent")).shadow(vec![glow(0.9, 8.0, 0.0)])))
-        .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(if hot { c("accent-soft") } else { c("txt3") }).child(shape::spaced(&shape::upper(&text), 0.1, r(0.6875))))
+        .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(if hot { c("accent-soft") } else { c("txt3") }).child(shape::spaced(&shape::upper(&text), 0.1)))
         .children(count.map(|n| tally(&n, 0.02)))
         .child(div().flex_1().when(rule, |d| d.h(px(1.0)).bg(hair())))
 }
 
 /// What stands beside a section's letters, with `by` em between its own.
 pub fn tally(text: &str, by: f32) -> Div {
-    div().flex_none().text_size(r(0.6875)).font_weight(FontWeight::MEDIUM).text_color(c("dim")).child(shape::spaced(text, by, r(0.6875)))
+    div().flex_none().text_size(r(0.6875)).font_weight(FontWeight::MEDIUM).text_color(c("dim")).child(shape::spaced(text, by))
 }
 
 /// The corners of a `card`'s first and last row that are filled: a box doesn't cut its rows to its own round corners.

@@ -294,7 +294,7 @@ fn code_box(id: String, name: &str, code: &str, styled: Div, folded: Option<usiz
                 .text_size(u(11.0))
                 .line_height(relative(1.4))
                 .text_color(c("dim"))
-                .child(orbiterm_ui::shape::spaced(name, 0.04, u(11.0)))
+                .child(orbiterm_ui::shape::spaced(name, 0.04))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-copy")))

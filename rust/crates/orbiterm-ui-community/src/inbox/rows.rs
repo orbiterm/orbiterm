@@ -370,8 +370,8 @@ fn section(key: &str, new: usize, first: bool) -> Div {
         .pb(em(0.375))
         .pl(em(1.875))
         .text_size(u(11.0))
-        .child(spaced(&upper(&t(&format!("inbox.sec.{key}"))), 0.1, u(11.0)).text_color(c("accent-soft")).font_weight(FontWeight::BOLD))
-        .when(new > 0, |d| d.child(spaced(&tp("inbox.newCount", &[("n", &new.to_string())]), 0.04, u(11.0)).text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD)))
+        .child(spaced(&upper(&t(&format!("inbox.sec.{key}"))), 0.1).text_color(c("accent-soft")).font_weight(FontWeight::BOLD))
+        .when(new > 0, |d| d.child(spaced(&tp("inbox.newCount", &[("n", &new.to_string())]), 0.04).text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD)))
 }
 
 /// The rows' shapes while the list loads, breathing.

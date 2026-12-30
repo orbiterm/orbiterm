@@ -84,7 +84,7 @@ fn tile(i: usize, l: &notes::Line) -> Div {
             .line_height(relative(1.0))
             .font_weight(FontWeight::BOLD)
             .child(icon(STAR, 0.625, c("ink")))
-            .child(orbiterm_ui::shape::spaced(&t("inbox.votedCaps"), 0.1, em(0.625)));
+            .child(orbiterm_ui::shape::spaced(&t("inbox.votedCaps"), 0.1));
         div().relative().flex().mb(em(0.625)).child(tag)
     });
     base.relative()
@@ -564,7 +564,7 @@ impl InboxPage {
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(orbiterm_ui::sysmono())
                 .child(icon(PAPER, 0.75, c("txt3")))
-                .child(orbiterm_ui::shape::spaced(f, -0.01, em(0.75)))
+                .child(orbiterm_ui::shape::spaced(f, -0.01))
         };
         let yes = if items::guest(cx) {
             self.button("nf-e-in", t("inbox.envInvite.signIn"), Pill::Main, Act::EnvSignIn(id.clone()), cx)

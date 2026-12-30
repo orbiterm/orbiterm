@@ -60,7 +60,7 @@ impl ChatsView {
 
     pub(super) fn section(&self, label: String, count: Option<usize>, svg_text: Option<&'static str>, need: Option<String>) -> Div {
         const SMALL: f32 = 0.78;
-        let spaced = |text: &str, by: f32| ui::shape::spaced(text, by, em(SMALL));
+        let spaced = |text: &str, by: f32| ui::shape::spaced(text, by);
         div()
             .flex()
             .items_center()
@@ -367,5 +367,5 @@ fn state_word(word: &str, r: &RowItem) -> Div {
         .text_size(em(0.8))
         .line_height(relative(1.5))
         .map(|d| if r.front || r.state == "waiting" { d.bg(color).text_color(c("ink")) } else { d.text_color(color) })
-        .child(ui::shape::spaced(&ui::shape::upper(word), 0.06, em(0.8)))
+        .child(ui::shape::spaced(&ui::shape::upper(word), 0.06))
 }

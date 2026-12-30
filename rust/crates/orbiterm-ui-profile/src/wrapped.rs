@@ -487,7 +487,7 @@ fn title(text: &str, size: f32, room: Option<f32>, window: &Window, cx: &App) ->
         (line.width() + big * APART * s.chars().count() as f32).as_f32()
     };
     let lines = room.map_or_else(|| vec![text.to_owned()], |most| balanced(text, r(most).to_pixels(rem).as_f32(), wide));
-    div().flex().flex_col().font_family(family).font_weight(FontWeight::BOLD).text_size(big).line_height(relative(1.15)).children(lines.iter().map(|l| shape::spaced(l, APART, big)))
+    div().flex().flex_col().font_family(family).font_weight(FontWeight::BOLD).text_size(big).line_height(relative(1.15)).children(lines.iter().map(|l| shape::spaced(l, APART)))
 }
 
 impl Render for EntryCard {
@@ -563,7 +563,7 @@ impl EntryCard {
     fn whole(card: Stateful<Div>, season: &str, title: Div, sub: String, (high, wide): (f32, bool), sun: f32, cx: &mut App) -> Stateful<Div> {
         let scale = high * 16.0 / 114.0;
         let art = common::svg_picture(&sky(), 984, cx);
-        let head = shape::spaced(&format!("ORBITED · {season}"), 0.14, r(0.625)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625));
+        let head = shape::spaced(&format!("ORBITED · {season}"), 0.14).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625));
         card.flex()
             .flex_col()
             .justify_center()

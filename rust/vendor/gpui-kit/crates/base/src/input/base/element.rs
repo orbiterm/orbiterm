@@ -3735,7 +3735,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let text_style = window.text_style();
         let disabled = state.disabled;
-        let dim = |color: Hsla| if disabled { color.opacity(0.5) } else { color };
+        let dim = |color: Hsla| {
+            if disabled { color.opacity(state.editor_style.off_alpha) } else { color }
+        };
         let fg = dim(text_style.color);
         let (display_text, text_color) = if is_empty {
             (

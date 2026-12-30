@@ -146,7 +146,7 @@ impl Render for Rivalry {
                     .flex()
                     .flex_wrap()
                     .gap_x(em(0.64))
-                    .child(ui::shape::spaced(&tp("community.h2h.title", &[("name", &upper(&their))]), 0.16, px(11.0)).mt(px(3.0)).text_color(c("accent")).text_size(px(11.0)).line_height(px(14.0)).font_family(ui::mono()).font_weight(FontWeight::BOLD))
+                    .child(ui::shape::spaced(&tp("community.h2h.title", &[("name", &upper(&their))]), 0.16).mt(px(3.0)).text_color(c("accent")).text_size(px(11.0)).line_height(px(14.0)).font_family(ui::mono()).font_weight(FontWeight::BOLD))
                     .child(div().min_w_0().text_color(c("txt3")).text_size(px(13.0)).line_height(px(18.0)).child(t("community.h2h.sub"))),
             )
             .child(
@@ -177,7 +177,7 @@ impl Render for Rivalry {
                                     .text_color(c("txt3"))
                                     .children([number(you, you > them), div().child(":"), number(them, them > you)].map(|d| d.flex().flex_grow(1.0).justify_center())),
                             )
-                            .child(ui::shape::spaced(&upper(&t("community.h2h.weeksWon")), 0.1, em(0.8)).text_color(c("txt3")).text_size(em(0.8)).line_height(em(0.96)).font_weight(FontWeight::SEMIBOLD)),
+                            .child(ui::shape::spaced(&upper(&t("community.h2h.weeksWon")), 0.1).text_color(c("txt3")).text_size(em(0.8)).line_height(em(0.96)).font_weight(FontWeight::SEMIBOLD)),
                     )
                     .child(div().flex().map(|d| if narrow { d } else { d.flex_row_reverse().flex_1().text_right() }).min_w_0().items_center().gap(em(0.96)).child(their_av).child(side(their.clone(), xp_them))),
             )

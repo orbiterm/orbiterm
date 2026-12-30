@@ -263,8 +263,8 @@ impl FeedbackWindow {
         self.same = None;
         self.body.update(cx, |b, cx| b.set_value(SharedString::default(), window, cx));
         layer::toast(t(if failed { "cloud.feedback.sentSome" } else { "cloud.feedback.sent" }), cx);
-        if cx.try_global::<Kept>().is_some_and(|k| k.shown.upgrade().is_some()) {
-            cx.defer_in(window, |_, window, cx| layer::close_sheet(window, cx));
+        if let Some(shown) = cx.try_global::<Kept>().and_then(|k| k.shown.upgrade()) {
+            cx.defer_in(window, move |_, window, cx| layer::close_view(shown.entity_id(), window, cx));
         }
     }
 }

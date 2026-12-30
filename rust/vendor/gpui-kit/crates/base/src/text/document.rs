@@ -273,6 +273,8 @@ impl ParsedDocument {
         if list_state.item_count() != blocks.len() {
             list_state.reset(blocks.len());
         }
+        // ORBITERM: see `page.rs`.
+        let kept = window.use_keyed_state("page-kept", cx, |_, _| super::page::Kept::default());
 
         div().size_full().child(
             gpui::list(list_state, {
@@ -280,7 +282,7 @@ impl ParsedDocument {
                 let blocks = blocks.clone();
                 move |ix, window, cx| {
                     if let Some(page) = node_cx.style.page() {
-                        return super::page::row(&blocks, ix, page, &node_cx, window, cx);
+                        return super::page::row(&blocks, ix, page, &kept, &node_cx, window, cx);
                     }
                     let is_last = ix + 1 == blocks.len();
                     let (is_first, prev) = flow_position(&blocks, ix);

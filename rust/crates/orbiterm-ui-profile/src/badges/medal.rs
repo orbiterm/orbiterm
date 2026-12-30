@@ -62,7 +62,7 @@ pub(super) fn gold(id: &'static str, label: String, now: f32, busy: bool) -> Sta
         .font_weight(FontWeight::BLACK)
         .whitespace_nowrap()
         .aria_label(label.clone())
-        .child(div().relative().child(shape::spaced(&label, 0.14, p(13.0))))
+        .child(div().relative().child(shape::spaced(&label, 0.14)))
         .when(k > 0.55, |d| d.child(gleam(ease_in_out((k - 0.55) / 0.45), 5.2, 0.75, track(&[(0.55, 0.0), (0.6, 1.0), (1.0, 0.0)], ease_in_out, k), 6.0)))
 }
 
@@ -234,7 +234,7 @@ impl Render for Medal {
                     .flex()
                     .flex_col()
                     .gap(p(6.0))
-                    .child(div().text_color(rgb(0xffd76a)).text_size(p(10.14)).font_weight(FontWeight::EXTRA_BOLD).child(shape::spaced(&t("badges.medal.level60"), 0.3, p(10.14))))
+                    .child(div().text_color(rgb(0xffd76a)).text_size(p(10.14)).font_weight(FontWeight::EXTRA_BOLD).child(shape::spaced(&t("badges.medal.level60"), 0.3)))
                     .child(title)
                     .child(div().text_color(rgb(0xd4d7dc)).child(if have > 0 { tp("badges.medal.textNext", &[("level", &next.to_string())]) } else { t("badges.medal.textFirst") }))
                     .child(div().flex().items_center().mt(p(2.0)).h(p(16.0)).ml(p(-2.25)).gap(p(2.5)).children(pips(&id, have, now)).child(div().ml(p(10.25)).text_color(rgb(MUTED)).text_size(p(11.05)).child(tp("badges.medal.pips", &[("have", &have.to_string())])))),

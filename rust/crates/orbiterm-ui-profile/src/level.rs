@@ -229,7 +229,7 @@ impl LevelChip {
                 .text_color(color)
                 .font_weight(FontWeight::BOLD)
                 .text_size(u(11.0))
-                .child(shape::spaced(&text, 0.09, u(11.0)))
+                .child(shape::spaced(&text, 0.09))
                 .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(far.curve(orbiterm_ui::ease::rest).calm()))
         });
         let name = div()
@@ -239,7 +239,7 @@ impl LevelChip {
             .gap(u(5.0))
             .child(shape::spaced_line(&me.name, -0.005).max_w(u(152.0)).text_color(c("hi")).font_weight(FontWeight(650.0)).text_size(u(15.0)).line_height(relative(1.15)))
             // The rows end where their boxes do; its letters stand 1.5 px lower in a smaller one.
-            .child(shape::spaced(&xp::tag_text(me.tag), 0.02, u(12.0)).relative().top(u(-1.5)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).font_features(common::tabular()).text_size(u(12.0)));
+            .child(shape::spaced(&xp::tag_text(me.tag), 0.02).relative().top(u(-1.5)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).font_features(common::tabular()).text_size(u(12.0)));
         div().flex().flex_col().min_w_0().gap(u(4.0)).child(name).children(line)
     }
 }

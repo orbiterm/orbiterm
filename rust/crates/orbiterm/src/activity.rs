@@ -288,7 +288,7 @@ fn ring(place: Stateful<Div>) -> Stateful<Div> {
                         .line_height(relative(1.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(c("accent-soft"))
-                        .child(ui::shape::spaced(&t("git.ab.feedbackLabel"), 0.04, cpx(8.0))),
+                        .child(ui::shape::spaced(&t("git.ab.feedbackLabel"), 0.04)),
                 ),
         )
 }

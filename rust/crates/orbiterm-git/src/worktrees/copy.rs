@@ -191,13 +191,7 @@ pub fn copy_list(top: &str) -> (Vec<String>, bool) {
 /// The files the sheet says it copies: all of them joined as a list when up to three, else the first three and "and N more".
 pub fn copy_names(list: &[String]) -> String {
     if list.len() <= 3 {
-        let and = if orbiterm_base::i18n::lang() == "tr" { "ve" } else { "and" };
-        return match list.len() {
-            0 => String::new(),
-            1 => list[0].clone(),
-            2 => format!("{} {and} {}", list[0], list[1]),
-            _ => format!("{}, {and} {}", list[..list.len() - 1].join(", "), list[list.len() - 1]),
-        };
+        return crate::text::and_list(list);
     }
     tp("worktree.copy.andMore", &[("names", &list[..3].join(", ")), ("count", &(list.len() - 3).to_string())])
 }

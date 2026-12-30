@@ -233,7 +233,7 @@ impl NoteEditor {
         let list = if rows.is_empty() {
             list.child(div().px(em(0.7)).py(em(0.5)).text_color(c("dim")).child(t("notes.menu.none")))
         } else {
-            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px((13.5 * u).floor())).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14, px(10.0 * u)))).children(rows)
+            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px((13.5 * u).floor())).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14))).children(rows)
         };
         // Under the letters, or over them where there is no room below.
         let height = px((if s.items.is_empty() { 40.0 } else { (32.0 + 38.0 * s.items.len() as f32).min(320.0) }) * u);

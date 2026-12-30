@@ -138,6 +138,12 @@ pub fn time_of_day(ms: f64) -> String {
     format!("{h}:{:02} {}", d.minute(), if pm { "PM" } else { "AM" })
 }
 
+/// A short date with the seconds: "12/29/26, 6:00:00 PM", in Turkish "29.12.2026 18:00:00".
+pub fn stamp(ms: f64) -> String {
+    let form = if i18n::lang() == "tr" { "%-d.%m.%Y %H:%M:%S" } else { "%-m/%-d/%y, %-I:%M:%S %p" };
+    local(ms).format(form).to_string()
+}
+
 /// "just now", "3 min ago", "2 h ago", "5 days ago", however long ago it was (the notices of messages and attacks).
 pub fn passed(ms: f64) -> String {
     let m = ((now_ms() - ms) / 60_000.0).max(0.0) as i64;
