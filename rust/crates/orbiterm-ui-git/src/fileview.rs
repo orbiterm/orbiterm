@@ -242,6 +242,8 @@ impl FileView {
         cx.notify();
     }
 
+    /// What the file on the disk says now: only the part that differs is put in, as one step to undo, with the cursor and the
+    /// place on the screen left where they are.
     pub(crate) fn set_text(&mut self, new: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !code::put_text(&self.state, new, window, cx) {
             return;

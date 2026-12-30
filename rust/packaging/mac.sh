@@ -2,7 +2,7 @@
 # Builds "Orbiterm.app" from the Rust build, as ../mac/build-app.sh does for the Swift one. It builds and bundles and nothing
 # else: it never opens the app, installs it, signs with a key it was not given, nor sends anything anywhere.
 #
-#   packaging/mac.sh                     the trial: "Orbiterm Rust", bundle id com.atalay.orbiterm-rust, beside the installed app. It
+#   packaging/mac.sh                     the trial: "Orbiterm Staging Rust", bundle id com.atalay.orbiterm-rust, beside the installed app. It
 #                                        talks to the staging API, as ../mac's STAGING=1 build, with the same keys:
 #                                        ~/.atalay-terminal/client-key-staging and staging-access-key
 #   RELEASE=1 packaging/mac.sh           the real one: "Orbiterm", the installed app's bundle id; built with ORBITERM_RELEASE=1,
@@ -39,7 +39,7 @@ if [ "${RELEASE:-}" = 1 ]; then
   ICON_VARIANT=""
   SHORT="$VERSION"
 else
-  NAME="Orbiterm Rust"
+  NAME="Orbiterm Staging Rust"
   BUNDLE_ID="com.atalay.orbiterm-rust"
   unset ORBITERM_RELEASE || true
   export ORBITERM_CLIENT_KEY_FILE="${ORBITERM_CLIENT_KEY_FILE:-$HOME/.atalay-terminal/client-key-staging}"
