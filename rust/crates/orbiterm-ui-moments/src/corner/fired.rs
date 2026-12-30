@@ -73,7 +73,7 @@ impl Corner {
         let expand = notice::button("expand", t("messages.openChat"), hot, svg().data(icons::EXPAND.as_bytes()).size(u(13.0)).text_color(c("dim"))).on_click(self.act(open(h.fid.clone())));
         let shield = shield_chip(cx);
         let body = div()
-            .child(head(tag(t("messages.fired.tag"), light), row(from, end(Some(h.at), vec![expand, self.close(hot)]))))
+            .child(head(tag(t("messages.fired.tag"), light), row(from, end(Some(h.at), vec![expand, self.close(hot, cx)]))))
             .child(
                 div().flex().items_center().gap(u(12.0)).pt(u(12.0)).px(u(12.0)).pb(u(4.0)).child(pictured(avatar.as_deref(), &name, level, false, cx)).child(
                     div()
@@ -126,6 +126,6 @@ impl Corner {
         let who = names(&hits.iter().map(|h| name_of(moments.read(cx), h)).collect::<Vec<_>>());
         let aria = format!("{} {shield_say}", tp("messages.fired.many", &[("count", &hits.len().to_string()), ("names", &who)])).trim().to_owned();
         let shield = shield_chip(cx);
-        div().child(div().id("fired-card").aria_label(aria).child(head(tag, row(since, end(None, vec![self.close(hot)])))).child(rows).child(foot(shield, None)))
+        div().child(div().id("fired-card").aria_label(aria).child(head(tag, row(since, end(None, vec![self.close(hot, cx)])))).child(rows).child(foot(shield, None)))
     }
 }
