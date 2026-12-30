@@ -91,7 +91,7 @@
 #chats .sl-saved { display: flex; flex-direction: column; gap: 1px; }
 #chats .sl-fold + .sl-rows { padding-bottom: .3em; }
 /* ⌘B: the saved chats fold away, the live cards stay (today's dashboard without the list). */
-html.chats-closed #chats .sl-saved, html.chats-closed #chats .sl-find, html.chats-closed #chats .sl-bulk { display: none; }
+html.chats-closed #chats .sl-saved, html.chats-closed #chats .sl-arc, html.chats-closed #chats .sl-find, html.chats-closed #chats .sl-bulk { display: none; }
 /* ---------- the fold bar: where the saved chats begin (⌘B) ----------
    Open: a section label "SAVED CHATS 12" with a real "Hide ⌘B" button at its end. Folded: the same place is one wide
    button "Show 12 saved chats" (Apple's disclosure button: next to what it hides, points up while shown, down while
@@ -257,6 +257,17 @@ html.on-mac.mac-full #top { padding-left: 10px; }
 .sl-fold.gone, .sl-fold.gone .nm { color: var(--dim); }
 /* a folder (its strip and its rows) is the mock's flat pair, one pixel apart */
 .sl-grp { display: flex; flex-direction: column; gap: 1px; }
+
+/* Under the saved chats: "Archived (n)", the way to the archive's window (cloud.js openArchive), only while there are any. */
+.sl-root .sl-arc { display: flex; align-items: center; gap: .6em; width: 100%; margin-top: .9em; padding: .55em .5em; border-top: 1px solid var(--sl-hair); color: var(--txt3); text-align: left; }
+.sl-root .sl-arc[hidden] { display: none; }
+.sl-arc svg { flex: none; width: 1em; height: 1em; }
+.sl-root .sl-arc:hover { color: var(--hi); }
+/* "Archived · Undo" after an archiving: at the panel's foot whatever the scroll, on a solid base over the rows. */
+.sl-undo { position: sticky; bottom: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: .6em; margin-top: .6em; padding: .45em .5em .45em .8em; border: 1px solid rgba(var(--accent-rgb), .55); border-radius: .4em; background: rgb(var(--panel-rgb)); color: var(--txt); }
+.sl-undo[hidden] { display: none; }
+.sl-root .sl-undo button { height: 1.9em; padding: 0 .7em; border-radius: .3em; background: rgba(var(--accent-rgb), .18); color: var(--accent-soft); font-weight: 600; }
+.sl-root .sl-undo button:hover { color: var(--hi); }
 
 /* The shared env hub's row ("Ortak env'ler · 3", chats.js, EnvHubView.swift): between the live cards and the saved chats, only
    while there is a share or an invite. A destination, in the fold bar's family: a ring icon, a word, a count. */

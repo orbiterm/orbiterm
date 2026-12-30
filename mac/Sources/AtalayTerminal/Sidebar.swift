@@ -388,9 +388,9 @@ final class SidebarModel: ObservableObject {
             archived.remove(item.id)
             if archivedFolders.contains(item.cwd) { restored.insert(item.id) }
         } else {
+            // The star stays: archived it shows nowhere (`sections`), back out it's starred again.
             archived.insert(item.id)
             restored.remove(item.id)
-            favorites.remove(item.id)
         }
     }
 
@@ -408,7 +408,6 @@ final class SidebarModel: ObservableObject {
         if on {
             archivedFolders.formUnion(cwds)
             restored.subtract(ids)
-            favorites.subtract(ids)
             // Archived, a folder opened from the list leaves it too.
             unpin(cwd)
         } else {
@@ -507,6 +506,9 @@ final class SidebarModel: ObservableObject {
         }
     }
 
+    /// The archived chats, for the list's "Archived (n)" row (web/chats.js), as Settings' archive window counts them.
+    var archivedCount: Int { everything.filter(isArchived).count }
+
     func restore(_ id: String) {
         if let item = everything.first(where: { $0.id == id }), isArchived(item) { toggleArchived(item) }
     }
@@ -515,6 +517,29 @@ final class SidebarModel: ObservableObject {
         archived = []
         archivedFolders = []
         restored = []
+    }
+
+    /// What the last archiving from the list changed, for its "Undo" (web/chats.js): only that is put back, whatever else
+    /// changed meanwhile. A folder's worktrees and its pin are in it, which the page can't know.
+    private var lastArchive: (ids: Set<String>, folders: Set<String>, restored: Set<String>, pins: [(Int, String)])?
+
+    /// Archives through `change`, keeping what it changed for `undoLastArchive`.
+    func archiving(_ change: () -> Void) {
+        let ids = archived, folders = archivedFolders, back = restored, pins = pinned
+        change()
+        let kept = Set(pinned)
+        lastArchive = (archived.subtracting(ids), archivedFolders.subtracting(folders), back.subtracting(restored),
+                       pins.enumerated().filter { !kept.contains($0.element) }.map { ($0.offset, $0.element) })
+    }
+
+    func undoLastArchive() {
+        guard let last = lastArchive else { return }
+        lastArchive = nil
+        archived.subtract(last.ids)
+        archivedFolders.subtract(last.folders)
+        restored.formUnion(last.restored)
+        // Unpinned by the archiving: back where it was, unless it's been pinned again since.
+        for (at, cwd) in last.pins where !pinned.contains(cwd) { pinned.insert(cwd, at: min(at, pinned.count)) }
     }
 
     /// Projects ordered by their most recent chat; live sessions without a saved title still show up.
@@ -769,7 +794,7 @@ extension SidebarModel {
         for t in watching.subtracting(tops) { ship.unwatchList(t) }
         watching = tops
         return [
-            "rows": rows, "terms": terms, "pinned": pins, "order": order, "saved": savedCount,
+            "rows": rows, "terms": terms, "pinned": pins, "order": order, "saved": savedCount, "archived": archivedCount,
             "live": briefs.values.filter(\.live).count, "folders": folders, "folded": Array(folded),
             "active": activeSessionId as Any? ?? NSNull(), "activeAlt": NSNull(),
             "chatsKey": Shortcuts.label(Shortcuts.combo("chatsList")),
@@ -864,13 +889,17 @@ final class ChatsBridge: NSObject, WKScriptMessageHandlerWithReply {
                 actions.ship(str("id"), str("top"))
             case "unpin": model.unpin(str("cwd"))
             case "favorite": if let item = model.chat(str("id")) { model.toggleFavorite(item) }
-            case "archive": if let item = model.chat(str("id")), !model.isArchived(item) { model.toggleArchived(item) }
+            case "archive": model.archiving { if let item = model.chat(str("id")), !model.isArchived(item) { model.toggleArchived(item) } }
             case "archiveMany":
-                for id in list("ids") { if let item = model.chat(id), !model.isArchived(item) { model.toggleArchived(item) } }
+                model.archiving {
+                    for id in list("ids") { if let item = model.chat(id), !model.isArchived(item) { model.toggleArchived(item) } }
+                }
+            case "undoArchive": model.undoLastArchive()
             case "rename": if model.chat(str("id")) != nil { model.rename(str("id"), to: str("name")) }
             case "folders":
                 let on = body["on"] as? Bool == true
-                for cwd in cwds(list("keys")) { model.setFolder(cwd, archived: on) }
+                let set = { for cwd in cwds(list("keys")) { model.setFolder(cwd, archived: on) } }
+                if on { model.archiving(set) } else { set() }
             case "delete":
                 return replyHandler(actions.delete(list("ids")), nil)
             case "deleteFolders":

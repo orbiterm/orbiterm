@@ -1642,10 +1642,13 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     }
 
     /// In or out of the sidebar's favourites; starred, an archived chat comes back to the list (as the sidebar's own star).
+    /// Archived with its star kept (archiving no longer takes it), the star brings it back instead of going.
     private func toggleStar(_ id: String, conv: String?) {
         guard let sidebar = manager?.sidebar else { return NSSound.beep() }
         let key = conv ?? id
-        if Self.starred(sidebar.favorites, id: id, conv: conv) {
+        if Self.starred(sidebar.favorites, id: id, conv: conv), let item = sidebar.chat(key) ?? sidebar.chat(id), sidebar.isArchived(item) {
+            sidebar.toggleArchived(item)
+        } else if Self.starred(sidebar.favorites, id: id, conv: conv) {
             sidebar.favorites.subtract([key, id])
         } else {
             sidebar.favorites.insert(key)
