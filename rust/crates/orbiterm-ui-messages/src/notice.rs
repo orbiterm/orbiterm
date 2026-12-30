@@ -101,6 +101,8 @@ pub struct NoticeStack {
     coming: Coming,
     /// The pointer is on a card that is one button.
     over: bool,
+    /// The pointer is on the strip's ×: the card's own label would lie over the strip there.
+    on_close: bool,
     _subs: [Subscription; 3],
 }
 
@@ -138,7 +140,7 @@ impl NoticeStack {
             }),
             cx.observe_window_activation(window, |_, _, cx| cx.notify()),
         ];
-        NoticeStack { store, now: None, queue: VecDeque::new(), waits: Vec::new(), dones: Vec::new(), behind: false, reply, holder: t("messages.reply.placeholder"), since: Instant::now(), leaving: false, timer: None, covered: false, coming: Coming::default(), over: false, _subs: subs }
+        NoticeStack { store, now: None, queue: VecDeque::new(), waits: Vec::new(), dones: Vec::new(), behind: false, reply, holder: t("messages.reply.placeholder"), since: Instant::now(), leaving: false, timer: None, covered: false, coming: Coming::default(), over: false, on_close: false, _subs: subs }
     }
 }
 
@@ -186,7 +188,7 @@ impl Render for NoticeStack {
             .when(whole, |d| {
                 d.cursor(pointer())
                     .aria_label(t("messages.openChat"))
-                    .tooltip(ui::tip(t("messages.openChat")))
+                    .when(!self.on_close, |d| d.tooltip(ui::tip(t("messages.openChat"))))
                     .on_hover(cx.listener(|this, over: &bool, _, cx| {
                         this.over = *over;
                         cx.notify();

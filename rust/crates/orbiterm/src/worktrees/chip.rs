@@ -154,6 +154,7 @@ pub fn button(f: &Facts, cx: &mut App) -> Option<AnyElement> {
         .child(busy.unwrap_or(face.label));
     let place = menu::ButtonPlace::default();
     let under = place.clone();
+    let seen = tree.top.clone();
     let more_label = if streamer::on() { t("wtship.chip.more.label") } else { tp("wtship.chip.more.labelBranch", &[("branch", &tree.branch)]) };
     let more = div()
         .id("ship-more")
@@ -171,6 +172,12 @@ pub fn button(f: &Facts, cx: &mut App) -> Option<AnyElement> {
         .hover(|s| s.bg(ca("accent", 0.14)))
         .aria_label(SharedString::from(more_label))
         .tooltip(ui::tip(t("wtship.chip.more.tip")))
+        // The menu shows what was last read: a commit made in the terminal is looked at before the press.
+        .on_hover(move |over, _, _| {
+            if *over {
+                model_source::ship().refresh(&seen, false, false);
+            }
+        })
         .on_click(move |ev, window, cx| {
             cx.stop_propagation();
             // Windows' hangs from the button, the Mac's from the pointer.

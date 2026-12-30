@@ -140,7 +140,6 @@ impl Picker {
                     this.select(v, window, cx);
                 }
             }))
-            // A date on two lines makes the grid's track 32 high: it grows down, and the rest sits in its middle.
             .child(
                 div()
                     .flex()
@@ -150,7 +149,7 @@ impl Picker {
                     .child(folder)
                     .child(one_line(e.name.clone()).flex_1().text_color(c("hi")))
                     .child(badges)
-                    .child(div().w(px(70.0)).flex_none().text_right().text_color(c("dim")).child(if e.modified > 0.0 { since(e.modified) } else { String::new() })),
+                    .child(div().min_w(px(70.0)).flex_none().whitespace_nowrap().text_right().text_color(c("dim")).child(if e.modified > 0.0 { since(e.modified) } else { String::new() })),
             )
             .into_any_element()
     }

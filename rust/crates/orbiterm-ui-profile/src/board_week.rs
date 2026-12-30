@@ -309,6 +309,8 @@ impl Leaderboard {
                                 .text_size(u(11.0))
                                 .line_height(relative(1.25))
                                 .when(!(count - 1 - i).is_multiple_of(every), |d| d.invisible())
+                                // Wider than its bar, the newest one ends with it: centered it would run over the card's edge.
+                                .when(every > 1 && i + 1 == count, |d| d.self_end())
                                 .child(div().text_color(c(if today { "hi" } else { "txt2" })).font_weight(FontWeight::SEMIBOLD).child(label.a.clone()))
                                 .child(label.b.clone()),
                         );

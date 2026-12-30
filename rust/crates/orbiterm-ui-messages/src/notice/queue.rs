@@ -62,6 +62,9 @@ impl NoticeStack {
         }
         if self.now.is_none() {
             self.since = Instant::now();
+            // The card before may have gone from under the pointer, and nothing told that the pointer left it.
+            self.on_close = false;
+            self.over = false;
         } else if self.leaving {
             self.since = Instant::now() - IN;
         }

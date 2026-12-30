@@ -236,6 +236,10 @@ fn upright_lines(color: Hsla) -> impl IntoElement {
 
 /// A round button of the strip (`.mb-x`): its mark goes light under the pointer. `glow`: the card's.
 pub fn button(id: &'static str, label: String, glow: Hsla, mark: impl IntoElement) -> Stateful<Div> {
+    round(id, label.clone(), glow, mark).tooltip(crate::tip(label))
+}
+
+fn round(id: &'static str, label: String, glow: Hsla, mark: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -249,14 +253,13 @@ pub fn button(id: &'static str, label: String, glow: Hsla, mark: impl IntoElemen
         .text_size(pt(14.0))
         .line_height(relative(1.0))
         .hover(move |s| s.bg(glow.opacity(0.2)).text_color(c("hi")))
-        .aria_label(label.clone())
-        .tooltip(crate::tip(label))
+        .aria_label(label)
         .child(mark)
 }
 
-/// The strip's ×.
+/// The strip's ×. Without a tooltip: in the corner's small window it would lie over the strip.
 pub fn close(label: String, glow: Hsla) -> Stateful<Div> {
-    button("close", label, glow, "\u{d7}")
+    round("close", label, glow, "\u{d7}")
 }
 
 fn plate(ground: Vec<Hsla>, alone: bool) -> impl IntoElement {

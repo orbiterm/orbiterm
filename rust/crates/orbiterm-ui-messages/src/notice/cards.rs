@@ -40,6 +40,8 @@ impl NoticeStack {
 
     /// The strip of friends who came online.
     pub(super) fn online_card(&mut self, all: &[String], light: f32, cx: &mut Context<Self>) -> (&'static str, bool, Div) {
+        // This one has no ×.
+        self.on_close = false;
         let more = all.len() - 1;
         let who = self.store.read(cx).who(all.last().map_or("", String::as_str), cx);
         let said = if more > 0 { tp("messages.online.more", &[("count", &more.to_string())]) } else { t("messages.online.one") };
@@ -52,8 +54,11 @@ impl NoticeStack {
         let tag = |key: &str, color: &'static str| Tag::new(tag_words(&t(key)), c(color)).light(light);
         let Some(w) = self.waits.last().cloned() else { return None };
         let more = self.waits.len() - 1;
-        let place = if more > 0 { format!("{} · {}", w.folder, tp("messages.wait.more", &[("count", &more.to_string())])) } else { w.folder };
-        let who = whose().child(div().flex_none().child(w.title)).child(div().flex_none().text_size(u(10.0)).font_weight(FontWeight::NORMAL).text_color(c("dim")).child(place)).into_any_element();
+        let small = |d: Div| d.text_size(u(10.0)).font_weight(FontWeight::NORMAL).text_color(c("dim"));
+        // As in `done_card`: the folder gives way before the title does; the count never does.
+        let place = small(ui::one_line(w.folder).flex_shrink(3.0));
+        let count = (more > 0).then(|| small(div().flex_none().child(format!("· {}", tp("messages.wait.more", &[("count", &more.to_string())])))));
+        let who = whose().child(ui::one_line(w.title).flex_shrink(1.0)).child(place).children(count).into_any_element();
         Some(("warn", true, div().child(self.head(tag("messages.wait.tag", "warn"), "warn", who, None, false, cx)).child(self.words(div().line_clamp(3).text_ellipsis().child(w.what)).pb(u(11.0)))))
     }
 

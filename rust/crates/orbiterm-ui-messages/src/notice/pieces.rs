@@ -74,10 +74,16 @@ impl NoticeStack {
 
     /// The strip's ×.
     pub(super) fn shut(&self, glow: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
-        notice::close(t("messages.close"), glow).relative().on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
-            this.close(window, cx);
-        }))
+        notice::close(t("messages.close"), glow)
+            .relative()
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.on_close = *on;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close(window, cx);
+            }))
     }
 
     pub(super) fn words(&self, text: impl IntoElement) -> Stateful<Div> {
