@@ -224,14 +224,17 @@ private enum Sock {
         return nil
     }
 
-    static func writeAll(_ fd: Int32, _ data: Data) {
+    /// False when the other end is gone (or timed out) before all of it was written.
+    @discardableResult
+    static func writeAll(_ fd: Int32, _ data: Data) -> Bool {
         data.withUnsafeBytes { raw in
             var off = 0
             while off < raw.count {
                 let n = write(fd, raw.baseAddress! + off, raw.count - off)
-                if n <= 0 { if errno == EINTR { continue }; return }
+                if n <= 0 { if errno == EINTR { continue }; return false }
                 off += n
             }
+            return true
         }
     }
 
@@ -249,8 +252,10 @@ enum McpBridge {
     /// "full": the session tools and whatever else is registered; "notes": only what the AIs inside Orbiterm get (Notes tools).
     nonisolated(unsafe) private static var scope = "full"
 
+    /// Whoever started the bridge may be gone (its pipe closed, as after a sleep): nobody is left to answer, so it ends.
+    /// Not FileHandle's write(_:), which raises an exception Swift can't catch; and _exit, as other threads may be mid-call.
     private static func send(_ obj: [String: Any]) {
-        out.withLock { FileHandle.standardOutput.write(Sock.json(obj)) }
+        out.withLock { if !Sock.writeAll(STDOUT_FILENO, Sock.json(obj)) { _exit(0) } }
     }
 
     /// The build whose app answers: the one that owns the terminal this bridge runs in (its session's prefix), whichever app
