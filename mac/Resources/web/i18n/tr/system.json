@@ -19,5 +19,6 @@
   "mcp.ask.watch.body.mac": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman menü çubuğundan kapatabilirsin.",
   "mcp.ask.watch.body.win": "Claude, Orbiterm'de çalışan Claude Code, Codex, Antigravity ve Cursor oturumlarını listeleyebilecek ve son cevaplarını okuyabilecek. Hiçbir şey yazamaz. Sırlar Orbiterm'den çıkmadan önce gizlenir. Bunu istediğin zaman sistem tepsisindeki simgesinden kapatabilirsin.",
   "mcp.ask.allowTyping": "Yazmaya izin ver",
-  "mcp.ask.allow": "İzin ver"
+  "mcp.ask.allow": "İzin ver",
+  "webview.missing": "Yörünge haritası ve Viktoria için Microsoft Edge WebView2 gerekiyor, ama kurulu değil. WebView2 Runtime'ı Microsoft'tan kur ve bunu tekrar aç."
 }

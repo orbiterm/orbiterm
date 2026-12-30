@@ -1,0 +1,26 @@
+[package]
+name = "orbiterm-ui-overlay"
+description = "Orbiterm's Ring, the new-terminal folder picker, Clean Up and the danger alarm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-engine.workspace = true
+orbiterm-git.workspace = true
+orbiterm-model.workspace = true
+orbiterm-ui.workspace = true
+async-channel.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+libc.workspace = true
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

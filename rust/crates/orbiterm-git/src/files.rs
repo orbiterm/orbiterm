@@ -1,0 +1,380 @@
+//! The file side of Source Control's editor (FileEditor.swift, windows/src/files.js): which files the editor may read and
+//! write, their text (UTF-8, BOM kept aside), time stamps, writes in place and pictures for Markdown.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use base64::Engine as _;
+use orbiterm_base::{t, tp};
+use serde::Serialize;
+
+use crate::fsx;
+
+/// The largest file the editor opens; a bigger one opens in its app.
+pub const LARGEST: u64 = 10 << 20;
+
+/// The path as the file calls get it: absolute, `.` and `..` folded away. What is checked is what is opened.
+pub(crate) fn tidy(p: &str) -> String {
+    let n = std::path::absolute(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| p.to_string());
+    // Windows' own call folds it already, and keeps its separators.
+    if cfg!(windows) { n } else { fsx::standard(&n) }
+}
+
+/// The same file however it was written (Windows' names don't care about case or "/" against "\").
+fn key_of(p: &str) -> String {
+    fsx::key(&tidy(p))
+}
+
+/// \\host\share (or //host/share): on Windows merely looking one up is an SMB request that hands the host the user's NTLM
+/// hash; a path a terminal printed or a page sent never gets that far.
+pub fn is_unc(p: &str) -> bool {
+    cfg!(windows) && (p.starts_with("\\\\") || p.starts_with("//") || p.starts_with("\\/") || p.starts_with("/\\"))
+}
+
+/// A file's text.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileText {
+    pub text: String,
+    pub bom: bool,
+}
+
+/// A regular file's bytes, when it has at most `LARGEST`.
+fn bytes_of(p: &str) -> Option<Vec<u8>> {
+    if is_unc(p) {
+        return None;
+    }
+    // Looked at before it is opened too: opening a pipe would wait for its other end.
+    if !std::fs::metadata(p).ok()?.is_file() {
+        return None;
+    }
+    let f = std::fs::File::open(p).ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut data = vec![];
+    f.take(LARGEST + 1).read_to_end(&mut data).ok()?;
+    (data.len() as u64 <= LARGEST).then_some(data)
+}
+
+/// A file's text when it's one the editor shows: UTF-8 (its BOM kept aside), no NUL byte in its first 8 KB (not a binary
+/// file), at most 10 MB.
+pub fn text_of(p: &str) -> Option<FileText> {
+    let mut data = bytes_of(p)?;
+    if data.iter().take(8192).any(|b| *b == 0) {
+        return None;
+    }
+    let bom = data.starts_with(&[0xef, 0xbb, 0xbf]);
+    if bom {
+        data.drain(..3);
+    }
+    Some(FileText { text: String::from_utf8(data).ok()?, bom })
+}
+
+pub fn can_open(p: &str) -> bool {
+    text_of(p).is_some()
+}
+
+/// When the file last changed, in seconds (to the nanosecond), through a link; None when it's gone.
+pub fn mtime(p: &str) -> Option<f64> {
+    if is_unc(p) {
+        return None;
+    }
+    let d = std::fs::metadata(p).ok()?.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some(d.as_secs() as f64 + f64::from(d.subsec_nanos()) / 1e9)
+}
+
+/// Writes over the file where it is (its permissions and the links to it stay), or makes it when it isn't there. The old
+/// text past the new end goes only once the new is written.
+pub fn write(text: &str, bom: bool, p: &str) -> std::io::Result<()> {
+    let mut data = if bom { vec![0xef, 0xbb, 0xbf] } else { vec![] };
+    data.extend_from_slice(text.as_bytes());
+    if !Path::new(p).exists() {
+        return std::fs::write(p, data);
+    }
+    let mut f = std::fs::OpenOptions::new().read(true).write(true).open(p)?;
+    f.seek(SeekFrom::Start(0))?;
+    f.write_all(&data)?;
+    f.set_len(data.len() as u64)?;
+    f.flush()
+}
+
+fn image_type(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+/// A file a Markdown preview may show: a picture by its name, and not on another computer.
+pub fn is_picture(p: &str) -> bool {
+    !is_unc(p) && Path::new(p).extension().is_some_and(|e| image_type(&e.to_string_lossy().to_lowercase()).is_some())
+}
+
+/// A picture a Markdown file shows, as a data: address.
+pub fn image(p: &str) -> Option<String> {
+    let ext = Path::new(p).extension()?.to_string_lossy().to_lowercase();
+    let kind = image_type(&ext)?;
+    Some(format!("data:{kind};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes_of(p)?)))
+}
+
+/// The app a file opens in otherwise (VS Code, for most), for "Open in ...". None: the system doesn't say.
+#[cfg(target_os = "macos")]
+pub fn app_name(p: &str) -> Option<String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(p));
+    let class = AnyClass::get(c"NSWorkspace")?;
+    // SAFETY: two of NSWorkspace's own methods, with the types they take and return; any thread may ask them.
+    let app: Option<Retained<NSURL>> = unsafe {
+        let workspace: Retained<AnyObject> = objc2::msg_send![class, sharedWorkspace];
+        objc2::msg_send![&*workspace, URLForApplicationToOpenURL: &*url]
+    };
+    let name = NSFileManager::defaultManager().displayNameAtPath(&*app?.path()?).to_string();
+    Some(name.strip_suffix(".app").unwrap_or(&name).to_string())
+}
+
+#[cfg(windows)]
+pub fn app_name(p: &str) -> Option<String> {
+    use windows::Win32::UI::Shell::{ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, AssocQueryStringW};
+    use windows_core::{HSTRING, PCWSTR, PWSTR};
+    let ext = HSTRING::from(format!(".{}", Path::new(p).extension()?.to_string_lossy()));
+    let mut out = [0u16; 260];
+    let mut n = out.len() as u32;
+    // SAFETY: `out` is `n` characters long, and both live through the call.
+    let r = unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_FRIENDLYAPPNAME, &ext, PCWSTR::null(), Some(PWSTR(out.as_mut_ptr())), &mut n) };
+    (r.is_ok() && n > 1).then(|| String::from_utf16_lossy(&out[..n as usize - 1]))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn app_name(_: &str) -> Option<String> {
+    None
+}
+
+/// A file the editor shows as Markdown, with its preview.
+pub fn is_markdown(p: &str) -> bool {
+    const MD: &[&str] = &["md", "mkd", "mkdn", "mdwn", "mdown", "markdown", "markdn", "mdtxt", "mdtext", "copilotmd", "litcoffee", "ron", "ronn", "workbook"];
+    Path::new(p).extension().is_some_and(|e| MD.contains(&e.to_string_lossy().to_lowercase().as_str()))
+}
+
+fn fold(s: &str) -> String {
+    if cfg!(windows) { s.to_lowercase() } else { s.to_string() }
+}
+
+fn real(p: &str) -> Option<String> {
+    if is_unc(p) {
+        return None;
+    }
+    std::fs::canonicalize(p).ok().map(|x| x.to_string_lossy().into_owned())
+}
+
+fn under(target: &str, dir: &str) -> bool {
+    let sep = std::path::MAIN_SEPARATOR;
+    let d = if dir.ends_with(sep) { dir.to_string() } else { format!("{dir}{sep}") };
+    fold(target).starts_with(&fold(&d))
+}
+
+/// Whether a link in the Markdown file `from` may open `p` in the editor, both as the files they really are: inside the
+/// repository holding `from` (the folder with .git above it, not the home folder); outside any, below `from`'s folder and
+/// in no hidden folder nor hidden file, only that folder itself when it's the home folder or a drive's root.
+pub fn linkable(p: &str, from: &str, home: &str) -> bool {
+    let (Some(target), Some(folder)) = (real(p), Path::new(from).parent().and_then(|d| real(&d.to_string_lossy()))) else { return false };
+    let own = real(home).unwrap_or_else(|| home.to_string());
+    let mut dir = PathBuf::from(&folder);
+    loop {
+        if fold(&dir.to_string_lossy()) != fold(&own) && dir.join(".git").exists() {
+            return under(&target, &dir.to_string_lossy());
+        }
+        match dir.parent() {
+            Some(up) if up != dir => dir = up.to_path_buf(),
+            _ => break,
+        }
+    }
+    if !under(&target, &folder) {
+        return false;
+    }
+    let rel = Path::new(&target).strip_prefix(&folder).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
+    let rest: Vec<&str> = rel.split(['/', '\\']).collect();
+    if rest.iter().any(|part| part.starts_with('.')) {
+        return false;
+    }
+    let is_root = Path::new(&folder).parent().is_none();
+    (fold(&folder) != fold(&own) && !is_root) || rest.len() == 1
+}
+
+/// Whether `p` is inside one of `roots` (the repositories Source Control lists), as the file it really is: a link in a
+/// repository to a file outside it isn't.
+pub fn inside(p: &str, roots: &[String]) -> bool {
+    let Some(target) = real(p) else { return false };
+    roots.iter().any(|r| !r.is_empty() && !is_unc(r) && real(r).is_some_and(|d| under(&target, &d)))
+}
+
+// ---------- which files the page may read and write ----------
+
+/// Where a file the page asked for was opened from.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Origin {
+    Dashboard,
+    Markdown,
+    Git,
+}
+
+impl Origin {
+    pub fn text(self) -> String {
+        t(match self {
+            Origin::Dashboard => "chat.file.origin.dashboard",
+            Origin::Markdown => "chat.file.origin.markdown",
+            Origin::Git => "chat.file.origin.git",
+        })
+    }
+}
+
+/// Why a request was refused.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum Refused {
+    /// Not a file opened here.
+    NotOpened,
+    /// Not a text the editor shows (the message names the file).
+    NotText(String),
+    /// A file asked for needs the user's yes before its first save (the message says where it was opened from).
+    Unconfirmed(Origin),
+    /// Changed on disk since it was read: the user picks.
+    Conflict,
+    Io(String),
+}
+
+/// What a read returns.
+#[derive(Debug, Clone, Serialize)]
+pub struct ReadResult {
+    pub text: String,
+    pub bom: bool,
+    pub mtime: f64,
+}
+
+/// What a path the page asked for is.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum Asked {
+    /// A text file, readable from now on: the editor opens it.
+    Editor(String),
+    /// Anything else that is there: for its app, or shown in the file manager when opening it would start something.
+    Outside(String),
+}
+
+/// The files the page may read: those opened in it (a click, a link in a Markdown preview, Source Control's Open File, a
+/// Save As). Those it may also write: the ones the app opened (a click, a Save As), and one the page asked for once the user
+/// agreed to save it. The page alone never makes a file writable.
+#[derive(Default)]
+pub struct Gate {
+    allowed: HashSet<String>,
+    writable: HashSet<String>,
+    asked_from: HashMap<String, Origin>,
+}
+
+impl Gate {
+    pub fn new() -> Gate {
+        Gate::default()
+    }
+
+    /// The app opened this file itself: readable and writable.
+    pub fn allow(&mut self, p: &str) {
+        self.allowed.insert(key_of(p));
+        self.writable.insert(key_of(p));
+    }
+
+    /// A path the page asked for, right after a click the system delivered (the window knows): a link in the Markdown file
+    /// `from`, only when that file is the page's and `p` is beside it (`linkable`); without `from` Source Control's Open File,
+    /// only inside one of `roots`, the repositories it lists. Readable from now on; writable only after `confirm`.
+    pub fn ask(&mut self, p: &str, from: Option<&str>, roots: &[String], home: &str) -> Result<Asked, Refused> {
+        if p.is_empty() || is_unc(p) {
+            return Err(Refused::NotOpened);
+        }
+        let p = tidy(p);
+        if !can_open(&p) {
+            return if Path::new(&p).exists() { Ok(Asked::Outside(p)) } else { Err(Refused::NotText(fsx::leaf(&p))) };
+        }
+        let origin = match from {
+            Some(from) => {
+                let ok = !is_unc(from) && self.mine(from) && is_markdown(from) && linkable(&p, &tidy(from), home);
+                ok.then_some(Origin::Markdown)
+            }
+            None => inside(&p, roots).then_some(Origin::Git),
+        };
+        let origin = origin.ok_or(Refused::NotOpened)?;
+        let k = key_of(&p);
+        if !self.writable.contains(&k) {
+            self.asked_from.insert(k.clone(), origin);
+        }
+        self.allowed.insert(k);
+        Ok(Asked::Editor(p))
+    }
+
+    pub fn mine(&self, p: &str) -> bool {
+        !p.is_empty() && self.allowed.contains(&key_of(p))
+    }
+
+    pub fn is_writable(&self, p: &str) -> bool {
+        self.writable.contains(&key_of(p))
+    }
+
+    /// The user agreed to save a file the page asked for (only one it may read).
+    pub fn confirm(&mut self, p: &str) {
+        if self.mine(p) {
+            self.writable.insert(key_of(p));
+        }
+    }
+
+    /// The file to read for `p`, when the page may read it.
+    pub fn may_read(&self, p: &str) -> Result<String, Refused> {
+        if is_unc(p) || !self.mine(p) { Err(Refused::NotOpened) } else { Ok(tidy(p)) }
+    }
+
+    /// The file to write for `p`: one the page asked for must have been confirmed (`confirm`) first.
+    pub fn may_write(&self, p: &str) -> Result<String, Refused> {
+        let file = self.may_read(p)?;
+        if self.is_writable(p) { Ok(file) } else { Err(Refused::Unconfirmed(self.asked_from.get(&key_of(p)).copied().unwrap_or(Origin::Dashboard))) }
+    }
+}
+
+/// Reads a file `Gate::may_read` gave.
+pub fn read_file(p: &str) -> Result<ReadResult, Refused> {
+    // The time before the text: a write between the two then shows as a change, not as text already seen.
+    let at = mtime(p).unwrap_or(0.0);
+    let f = text_of(p).ok_or_else(|| Refused::NotText(fsx::leaf(p)))?;
+    Ok(ReadResult { text: f.text, bom: f.bom, mtime: at })
+}
+
+/// Writes `text` over a file `Gate::may_write` gave. `base` is the time stamp the text was read at: another change since is a
+/// conflict (None: over whatever is there). Returns the new time stamp.
+pub fn write_file(p: &str, text: &str, bom: bool, base: Option<f64>) -> Result<f64, Refused> {
+    if let (Some(base), Some(now)) = (base, mtime(p))
+        && !same_time(base, now)
+    {
+        return Err(Refused::Conflict);
+    }
+    write(text, bom, p).map_err(|e| Refused::Io(e.to_string()))?;
+    Ok(mtime(p).unwrap_or(0.0))
+}
+
+pub fn same_time(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 0.0005
+}
+
+impl Refused {
+    pub fn message(&self) -> String {
+        match self {
+            Refused::NotOpened => "not a file opened here".into(),
+            Refused::NotText(name) => tp("chat.file.err.notText", &[("name", name)]),
+            Refused::Unconfirmed(from) => tp("chat.file.err.unconfirmed", &[("from", &from.text())]),
+            Refused::Conflict => "changed on disk".into(),
+            Refused::Io(e) => e.clone(),
+        }
+    }
+}

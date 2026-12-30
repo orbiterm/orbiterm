@@ -1,0 +1,15 @@
+[package]
+name = "orbiterm-flame"
+description = "Orbiterm's card flames: the pages' fire shader on the graphics card, and the same maths on the processor"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-gpu.workspace = true
+gpui.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+image.workspace = true
+parking_lot.workspace = true
+smallvec.workspace = true
+wgpu = "30"

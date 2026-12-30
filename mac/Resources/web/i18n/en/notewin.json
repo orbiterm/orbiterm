@@ -13,5 +13,6 @@
   "err.notANote": "{name} isn't a note",
   "err.badRequest": "bad request",
   "err.keyProtect": "Windows can't protect the notes' key right now",
-  "err.keyDamaged": "the notes' key is damaged"
+  "err.keyDamaged": "the notes' key is damaged",
+  "err.readOnly": "This note is read-only."
 }

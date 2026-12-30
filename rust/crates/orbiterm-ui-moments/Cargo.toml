@@ -1,0 +1,25 @@
+[package]
+name = "orbiterm-ui-moments"
+description = "Orbiterm's takeovers and notices that aren't messages, and the spaceship attack"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-notes.workspace = true
+orbiterm-flame.workspace = true
+orbiterm-ui.workspace = true
+orbiterm-gpu.workspace = true
+gpui.workspace = true
+chrono.workspace = true
+glam = { version = "0.30", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "30"
+anyhow.workspace = true
+image.workspace = true
+parking_lot.workspace = true
+serde_json.workspace = true
+smallvec.workspace = true
+tracing.workspace = true
