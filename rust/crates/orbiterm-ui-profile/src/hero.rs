@@ -2,7 +2,7 @@
 //! do about them, their place on the board, the badge, the AIs, the links, the theme and the status. Standing on a wide page,
 //! lying down as a banner on a narrower one, in one column on a small one.
 
-use crate::common::{self, b, int, opt, rich, round_button, s, sans, u};
+use crate::common::{self, b, int, opt, round_button, s, sans, u};
 use crate::edit;
 use orbiterm_ui::gradient::{Far, spot};
 use crate::privacy::{self, Part};
@@ -69,18 +69,18 @@ fn under_line(inner: impl IntoElement) -> Div {
 
 fn small_label(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
-    orbiterm_ui::shape::spaced(&text, 0.16, u(10.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(u(11.0))
+    orbiterm_ui::shape::spaced(&text, 0.16, u(10.0)).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(orbiterm_ui::line::normal(&mono(), 10.0))
 }
 
 /// One place on the board: `v` is `{ pos, total, score }`, or none where they aren't ranked.
 fn tile(label: String, v: Option<&Value>, plus: &str) -> Div {
     let gold = v.is_some_and(|v| int(v, "pos") <= 3);
     let number = div().flex().items_baseline().gap(u(4.0)).font_family(sysmono()).font_features(common::tabular()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(u(24.0)).text_color(c(if gold { "amber" } else { "hi" }));
-    let under = div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).text_size(u(12.0)).line_height(u(18.0));
+    let under = div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("txt2")).font_features(common::tabular()).text_size(u(12.0)).line_height(u(18.0));
     tile_box(label, gold).map(|d| match v {
         Some(v) => {
             // Boxes stand on one line by their bottoms, not by their letters: the nudges here and at the #tag put that right.
-            let of = div().relative().top(u(2.5)).text_color(c("txt3")).font_family(sans()).font_weight(FontWeight::MEDIUM).text_size(u(12.0)).whitespace_nowrap().child(tp("profile.stand.of", &[("total", &xp::num(int(v, "total")))]));
+            let of = div().relative().top(u(2.5)).text_color(c("txt3")).font_family(sans()).font_weight(FontWeight::MEDIUM).font_features(FontFeatures::default()).text_size(u(12.0)).whitespace_nowrap().child(tp("profile.stand.of", &[("total", &xp::num(int(v, "total")))]));
             d.child(number.child(format!("#{}", int(v, "pos"))).child(of)).child(under.child(format!("{plus}{} XP", xp::num(int(v, "score")))))
         }
         None => d.child(number.child("—")).child(under.child(t("profile.stand.notRanked"))),
@@ -136,7 +136,7 @@ impl ProfilePage {
         let show = div().min_w_0().mt(u(24.0)).child(self.showcase.clone());
         let ai = (!who.hidden).then(|| {
             let (pill, dim) = if who.me { (privacy::who(Part::Ai, cx), Part::Ai.off(cx)) } else { (None, false) };
-            stats::ai_block(self.data.as_ref(), self.failed, who.me, pill, dim)
+            stats::ai_block(self.data.as_ref(), self.failed, who.me, pill, dim, cx)
         });
         let links = self.links(cx).map(under_line);
         let theme = self.theme(who, room, cx).map(under_line);
@@ -258,9 +258,9 @@ impl ProfilePage {
             .gap(u(8.0))
             .min_w_0()
             .child(div().id("pp-name").min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(size)).line_height(u(high)).when(who.name.chars().count() > 14, |d| d.tooltip(tip(who.name.clone()))).child(who.name.clone()))
-            .child(div().relative().top(u(-3.0)).flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(15.0)).line_height(u(20.0)).child(common::tag(who.tag)));
+            .child(div().relative().top(u(-2.0)).flex_none().text_color(c("txt3")).font_family(mono()).text_size(u(15.0)).line_height(u(20.0)).child(common::tag(who.tag)));
         let staff = who.admin.then(|| div().flex().items_center().gap(u(8.0)).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).child(admin_mark(person::Mark::Large).mr(u(2.0))).child(t("social.team")));
-        let nick = who.nick.as_ref().map(|n| div().mt(u(2.0)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).child(rich(&tp("profile.nick.callThem", &[("nick", n)]), FontWeight::SEMIBOLD)));
+        let nick = who.nick.as_ref().map(|n| div().mt(u(2.0)).text_color(c("txt3")).font_weight(FontWeight::MEDIUM).line_height(u(16.9)).child(common::rich_in(&tp("profile.nick.callThem", &[("nick", n)]), FontWeight::BOLD, c("txt3"))));
         // JONİN in Turkish, as in the top bar: profile.js writes JONIN here, by JavaScript's own capitals.
         let rank = stats::dots_apart(vec![orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&xp::rank(who.level).name()), 0.1, u(16.0)), orbiterm_ui::shape::spaced(&tp("profile.levelCaps", &[("level", &who.level.to_string())]), 0.1, u(16.0))], 24.0, 0.0, who.rc).text_color(who.rc).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(u(20.0));
         let bar = div()
@@ -434,7 +434,7 @@ impl ProfilePage {
         } else {
             day("friendsSince").map(|d| tp("profile.friendsSince", &[("date", &d)]))
         };
-        let line = div().flex().flex_wrap().gap_x(u(8.0)).child(div().flex().items_center().gap(u(6.0)).text_color(c("txt2")).when(!who.me, |d| d.child(person::dot(presence, 8.0, c("panel")))).child(presence_label(presence, who.afk))).children(joined);
+        let line = div().flex().flex_wrap().gap_x(u(8.0)).child(div().flex().items_center().gap(u(3.7)).text_color(c("txt2")).when(!who.me, |d| d.child(person::dot(presence, 9.0, c("panel")))).child(presence_label(presence, who.afk))).children(joined);
         Some(div().flex().flex_col().gap(u(4.0)).text_color(c("txt3")).child(line).children(second.map(|s| div().text_color(c("accent-soft")).child(s))))
     }
 
@@ -535,13 +535,13 @@ impl ProfilePage {
                     .pb(u(7.0))
                     .rounded(u(18.0))
                     .cursor(CursorStyle::OperationNotAllowed)
-                    .child(div().opacity(0.5).text_color(c("txt")).child(words))
+                    .child(div().line_height(orbiterm_ui::line::normal(&common::sans(), 13.0)).opacity(0.5).text_color(c("txt")).child(words))
                     .child(
                         div()
                             .max_w(u(144.0))
                             .whitespace_normal()
                             .text_center()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight(650.0))
                             .text_size(u(11.0))
                             .line_height(u(14.0))
                             .text_color(c(match b.why {

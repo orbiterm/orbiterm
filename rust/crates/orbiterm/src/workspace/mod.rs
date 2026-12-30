@@ -14,14 +14,13 @@ mod tree;
 
 pub use closed::{Contents, Folded};
 pub use ending::{Along, Card, end_ai};
-pub use ghost::dragged;
+pub use ghost::{SLOP, dragged};
 pub use moving::{Cargo, Landing, PaneDrag};
 pub use tree::Side;
 
 use crate::{desk, head, native, outside, pages, worktrees};
 use crate::hub::Hub;
 use crate::reader::Reader;
-use crate::ui::scope::cpx;
 use crate::ui::{self, c, menu};
 use gpui_base::input::InputState;
 use orbiterm_base::{paths, t};
@@ -56,7 +55,7 @@ actions!(
     ]
 );
 
-/// ⌘1…⌘8 pick that tab, ⌘9 the last one.
+/// ⌘1…⌘9 pick that tab.
 #[derive(Clone, PartialEq, serde::Deserialize, Action)]
 #[action(namespace = workspace, no_json)]
 pub struct SelectTab(pub usize);
@@ -82,7 +81,7 @@ pub struct Pane {
     called: Option<String>,
     opened: Instant,
     /// The env files of its folder, over it.
-    env: Option<(Entity<EnvEditor>, Subscription)>,
+    env: Option<EnvOver>,
     /// The worktree that is deleted under it: it stays here, ended.
     deleted: Option<String>,
     /// An AI has run in it (Windows' ended line says "chat" for such a window, else "terminal").
@@ -94,6 +93,14 @@ pub struct Pane {
     _events: Subscription,
 }
 
+/// The env files over a terminal; on the Mac over all of its tab's.
+struct EnvOver {
+    files: Entity<EnvEditor>,
+    /// The Mac: another terminal or tab was picked meanwhile. They stay as they are, behind the terminals, until they are asked for again.
+    away: bool,
+    _closed: Subscription,
+}
+
 pub struct Tab {
     root: Node,
     pub active: EntityId,
@@ -103,15 +110,25 @@ pub struct Tab {
     pub(crate) page: Option<pages::Handle>,
 }
 
+impl Pane {
+    /// The env files, while they are in front of it.
+    fn env_shown(&self) -> Option<&Entity<EnvEditor>> {
+        self.env.as_ref().filter(|e| !e.away).map(|e| &e.files)
+    }
+}
+
 impl Tab {
     fn terminal(id: EntityId) -> Tab {
         Tab { root: Node::Leaf(id), active: id, maximized: false, page: None }
     }
 
     pub fn panes(&self) -> Vec<EntityId> {
-        let mut out = Vec::new();
-        self.root.leaves(&mut out);
-        out
+        self.root.ids()
+    }
+
+    /// The terminal a name typed for the tab is kept with: the Mac's its first one, Windows' the one in front.
+    fn named_by(&self) -> Option<EntityId> {
+        if cfg!(windows) { Some(self.active) } else { self.panes().first().copied() }
     }
 }
 
@@ -129,6 +146,8 @@ pub struct Workspace {
     pub panes: Vec<Pane>,
     pub tabs: Vec<Tab>,
     pub active: usize,
+    /// Its terminals by when they had the keys, the latest last.
+    used: Vec<EntityId>,
     /// The terminal the window was opened for: on the Mac it stays when it ended.
     own: Option<EntityId>,
     /// What the terminals closed out of this window know it by. It goes where the window's own terminal goes.
@@ -149,6 +168,7 @@ pub struct Workspace {
     rename: Option<(EntityId, bool, Entity<InputState>, Subscription)>,
     /// The note in a terminal's corner: how much is selected, or was just copied.
     badge: Option<(EntityId, SharedString)>,
+    /// While it tells of a copy, which what is selected waits for.
     badge_gone: Option<Task<()>>,
     /// Draws the clocks of the terminals in front again.
     tick: Option<Task<()>>,
@@ -187,6 +207,7 @@ impl Workspace {
             panes: Vec::new(),
             tabs: Vec::new(),
             active: 0,
+            used: Vec::new(),
             own: None,
             number: closed::next_number(),
             parked: Vec::new(),
@@ -215,7 +236,7 @@ impl Workspace {
         let Some(room) = self.room.get() else { return (100, 30) };
         // What a window with a terminal has round it: its head, the line under it and the margins between.
         let (wide, high) = MARGINS;
-        grid_size(room - size(cpx(wide), cpx(head::HEIGHT + head::FOOT + high)), cell_size(window))
+        grid_size(room - size(px(wide), px(head::HEIGHT + head::FOOT + high)), cell_size(window))
     }
 
     pub fn pane(&self, id: EntityId) -> Option<&Pane> {
@@ -241,9 +262,17 @@ impl Workspace {
         self.front().map_or_else(|| paths::home().to_path_buf(), |p| p.view.read(cx).session().current_dir())
     }
 
-    fn start(&mut self, launch: Launch, history: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
+    /// `half`: beside the one in front or under it, in half of its room; else as large as that one.
+    fn start(&mut self, launch: Launch, history: &str, half: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let name = format!("{}{}", session::prefix(), uuid::Uuid::new_v4());
         let (cols, rows) = self.front().map_or_else(|| self.grid(window), |p| p.view.read(cx).session().size());
+        let less = |cells: u16, cell: Pixels| (((f32::from(cells) - tree::GAP / f32::from(cell)) / 2.0) as u16).max(2);
+        let cell = cell_size(window);
+        let (cols, rows) = match half {
+            Some(Axis::Horizontal) => (less(cols, cell.width), rows),
+            Some(Axis::Vertical) => (cols, less(rows, cell.height)),
+            None => (cols, rows),
+        };
         match Session::start(&name, launch, cols, rows) {
             Ok(session) => Some(self.adopt(session, history, window, cx)),
             Err(e) => {
@@ -264,7 +293,6 @@ impl Workspace {
     fn on_terminal(&mut self, view: &Entity<TerminalView>, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
         let id = view.entity_id();
         match event {
-            TerminalEvent::TitleChanged => cx.notify(),
             TerminalEvent::Ended if self.pane(id).is_some_and(|p| p.ending) => {}
             // Env edits over it that aren't saved keep its place until the user is done with them.
             TerminalEvent::Ended if self.env_dirty(id, cx) => {}
@@ -284,6 +312,7 @@ impl Workspace {
             TerminalEvent::SelectionChanged => self.show_selection(id, view.read(cx).selected_text(), cx),
             TerminalEvent::Copied(text) => self.copied(id, text, cx),
             TerminalEvent::Bell => crate::window::bell(window),
+            TerminalEvent::Dropped => self.clicked(id, cx),
             TerminalEvent::Typed => {}
         }
     }
@@ -316,7 +345,7 @@ impl Workspace {
     }
 
     pub fn open_with_history(&mut self, launch: Launch, history: &str, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
-        let id = self.start(launch, history, window, cx)?;
+        let id = self.start(launch, history, None, window, cx)?;
         let at = if next && !self.tabs.is_empty() { self.active + 1 } else { self.tabs.len() };
         self.insert_tab(at, Tab::terminal(id));
         self.select(at, window, cx);
@@ -336,6 +365,7 @@ impl Workspace {
     }
 
     fn split(&mut self, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        self.env_away();
         let launch = shell_in(self.front_dir(cx));
         self.split_with(launch, axis, window, cx);
     }
@@ -343,7 +373,7 @@ impl Workspace {
     /// One more terminal beside the one in front.
     pub fn split_with(&mut self, launch: Launch, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
         let Some(front) = self.front().map(|p| p.view.entity_id()) else { return };
-        let Some(new) = self.start(launch, "", window, cx) else { return };
+        let Some(new) = self.start(launch, "", Some(axis), window, cx) else { return };
         let tab = &mut self.tabs[self.active];
         let _ = tab.root.join(front, if axis == Axis::Horizontal { Side::Right } else { Side::Down }, Node::Leaf(new));
         tab.maximized = false;
@@ -377,18 +407,7 @@ impl Workspace {
         let pane = self.panes.remove(at);
         self.drop_reader(|over| over == id, cx);
         self.rename = self.rename.take().filter(|r| r.0 != id);
-        if let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) {
-            let tab = &mut self.tabs[i];
-            if tab.root.remove(id) {
-                self.tabs.remove(i);
-                if self.active > i || self.active >= self.tabs.len() {
-                    self.active = self.active.saturating_sub(1);
-                }
-            } else if tab.active == id {
-                tab.active = tab.panes()[0];
-                tab.maximized = false;
-            }
-        }
+        self.lift(id);
         self.focus_front(window, cx);
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
@@ -438,7 +457,31 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The tab the user picks. The one that is left shows all of its terminals again; the Mac's does so too when it is picked itself.
     pub fn select(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if i < self.tabs.len() && (cfg!(target_os = "macos") || self.active != i) {
+            self.whole(cx);
+            self.env_away();
+        }
+        self.bring(i, window, cx);
+    }
+
+    /// The Mac: the terminals come in front of the env files again.
+    pub(super) fn env_away(&mut self) {
+        if cfg!(target_os = "macos") {
+            self.panes.iter_mut().filter_map(|p| p.env.as_mut()).for_each(|e| e.away = true);
+        }
+    }
+
+    /// The terminal that is alone over the others of its tab goes back among them.
+    pub(super) fn whole(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.maximized) {
+            tab.maximized = false;
+            cx.notify();
+        }
+    }
+
+    fn bring(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if i >= self.tabs.len() {
             return;
         }
@@ -459,12 +502,26 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The terminal of a tab that had the keys last, else its first.
+    fn last_used(&self, tab: &Tab) -> EntityId {
+        let here = tab.panes();
+        self.used.iter().rev().find(|id| here.contains(id)).copied().unwrap_or(here[0])
+    }
+
+    fn use_now(&mut self, id: EntityId) {
+        self.used.retain(|u| *u != id);
+        self.used.push(id);
+    }
+
     fn focus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.front().map(|p| p.view.entity_id()) {
+            self.use_now(id);
+        }
         let page = self.tabs.get(self.active).and_then(|t| t.page.as_ref()).map(|p| p.focus(cx));
         let front = self.front().map(|p| {
             // What lies over a terminal has the keys: else they would go to the program under it.
             let reader = self.reader.as_ref().filter(|r| r.0 == p.view.entity_id()).map(|r| r.1.focus_handle(cx));
-            reader.or_else(|| Some(p.env.as_ref()?.0.focus_handle(cx))).unwrap_or_else(|| p.view.focus_handle(cx))
+            reader.or_else(|| Some(p.env_shown()?.focus_handle(cx))).unwrap_or_else(|| p.view.focus_handle(cx))
         });
         window.focus(&page.or(front).unwrap_or_else(|| self.focus.clone()), cx);
     }
@@ -488,16 +545,21 @@ impl Workspace {
     fn clicked(&mut self, id: EntityId, cx: &mut Context<Self>) {
         if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| t.page.is_none() && t.active != id) {
             tab.active = id;
+            self.use_now(id);
             cx.emit(WorkspaceEvent::Front);
             cx.notify();
         }
     }
 
-    /// Brings a terminal to the front, whichever tab it is in.
+    /// Brings a terminal to the front, whichever tab it is in: one that is alone over the others gives way to it.
     pub fn focus_pane(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) else { return };
+        if self.active != i || self.tabs[i].active != id {
+            self.whole(cx);
+            self.env_away();
+        }
         self.tabs[i].active = id;
-        self.select(i, window, cx);
+        self.bring(i, window, cx);
     }
 
     /// The terminal whose session has this name.
@@ -565,15 +627,16 @@ impl Workspace {
             let id = p.view.entity_id();
             let seen = shown.contains(&id) && alone.is_none_or(|a| a == id);
             p.view.read(cx).set_shown(seen);
-            if let Some((env, _)) = &p.env {
-                env.read(cx).set_visible(seen);
+            if let Some(env) = &p.env {
+                env.files.read(cx).set_visible(seen && !env.away);
             }
         }
     }
 
     /// The clocks go on only while they are drawn: a window that isn't shown doesn't ask for the next second.
     fn keep_time(&mut self, shown: &[EntityId], window: &Window, cx: &mut Context<Self>) {
-        let counts = shown.iter().any(|id| self.facts(*id, false, window, cx).is_some_and(|f| head::ticks(&f)));
+        let told = self.headed().map(|p| p.view.entity_id());
+        let counts = shown.iter().chain(&told).any(|id| self.facts(*id, false, window, cx).is_some_and(|f| head::ticks(&f)));
         self.tick = counts.then(|| {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(head::TICK).await;
@@ -603,13 +666,12 @@ impl Workspace {
             .on_action(|_: &UndoClose, _, cx| cx.defer(desk::undo_close))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(-1, window, cx)))
-            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_tab(this.active, this.active.saturating_sub(1), cx)))
-            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_tab(this.active, this.active + 1, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_front_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_front_tab(1, cx)))
             .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
                 // The home tab has no number.
                 let home = usize::from(this.tabs.first().is_some_and(|t| t.page.as_ref().is_some_and(|p| p.key == HOME)));
-                let i = if a.0 >= 9 { this.tabs.len().saturating_sub(1) } else { a.0 - 1 + home };
-                this.select(i, window, cx);
+                this.select(a.0 - 1 + home, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SplitVertically, window, cx| this.split(Axis::Horizontal, window, cx)))
             .on_action(cx.listener(|this, _: &SplitHorizontally, window, cx| this.split(Axis::Vertical, window, cx)))
@@ -625,15 +687,13 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &DividerRight, _, cx| this.push_divider(Side::Right, cx)))
             .on_action(cx.listener(|this, _: &MoveTabToNewWindow, window, cx| this.tab_to_window(this.active, window, cx)))
             .on_action(cx.listener(|this, _: &CopyReply, window, cx| {
-                if let Some(id) = this.front().map(|p| p.view.entity_id()) {
+                // The window's chat, as its head's button; with split panes the one with the keys.
+                let split = this.tabs.get(this.active).is_some_and(|t| t.panes().len() > 1);
+                if let Some(id) = if split { this.front() } else { this.headed() }.map(|p| p.view.entity_id()) {
                     this.copy_reply(id, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &SpeedRead, window, cx| {
-                if let Some(id) = this.front().map(|p| p.view.entity_id()) {
-                    this.speed_read(id, window, cx);
-                }
-            }))
+            .on_action(cx.listener(|this, _: &SpeedRead, window, cx| this.speed_key(window, cx)))
             .on_action(cx.listener(|this, _: &MaximizePane, window, cx| {
                 let Some(tab) = this.tabs.get_mut(this.active) else { return };
                 if tab.panes().len() > 1 {
@@ -665,27 +725,23 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.tabs.get(self.active).map(Tab::panes).unwrap_or_default();
         self.drawn.retain(|(id, _)| shown.contains(id));
-        let body = match self.tabs.get(self.active) {
-            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), shown.len() > 1, tab.active, window, cx),
-            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, window, cx),
-            None => div().into_any_element(),
-        };
         self.show_only(&shown, cx);
         let room = self.room.clone();
         let mut front = self.tabs.get(self.active).filter(|t| t.page.is_none()).and_then(|t| self.facts(t.active, true, window, cx));
         if let Some(f) = &mut front {
             f.width = window.viewport_size().width / window.rem_size();
         }
-        let foot = front.as_ref().map(|f| head::foot(f, f.brief.iter().flat_map(|b| self.hub.read(cx).calls_of(&b.id))));
         let split = shown.len() > 1 && front.is_some();
         // With split panes the window keeps its head, as a window of today's app does: the panes have bars of their own under it.
-        let over = front.as_ref().map(|f| {
-            let starred = head::starred(f.brief.as_ref(), self.hub.read(cx));
-            let head = head::head(f, starred, !self.dashboard, !self.dashboard && self.tabs.len() > 1, split, window, cx);
+        let told = front.as_ref().and_then(|f| Some(head::Facts { width: f.width, ..self.facts(self.headed()?.view.entity_id(), true, window, cx)? }));
+        let foot = front.as_ref().zip(told.as_ref()).map(|(f, told)| self.foot(f, told, split, cx));
+        let over = front.as_ref().zip(told.as_ref()).map(|(f, told)| {
+            let head = head::head(told, f, !self.dashboard, !self.dashboard && self.tabs.len() > 1, split, window, cx);
             let note = if split && cfg!(windows) { None } else { Self::note(&f.session, f.width * ui::TEXT, cx) };
             div().flex_none().w_full().child(head).children(note)
         });
-        let tabs = !self.dashboard && front.is_some() && self.tabs.len() > 1;
+        let own = !self.dashboard && front.is_some();
+        let tabs = own && self.tabs.len() > 1;
         let strip = tabs.then(|| self.tab_strip(window, cx));
         let page = self.tabs.get(self.active).is_some_and(|t| t.page.is_some());
         // Behind a page in the main window is that window's own ground (`ui::screen::ground`).
@@ -694,6 +750,12 @@ impl Render for Workspace {
             false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
         };
         self.keep_time(&shown, window, cx);
+        // Over the terminals: under the head, or under the tabs.
+        let gap = match cfg!(windows) {
+            true => if own && split { 6.0 } else { 0.0 },
+            false => if tabs { 5.0 } else if own { 6.0 } else { 0.0 },
+        };
+        let stage = self.stage(&shown, gap + if tabs { strip::ABOVE + self.strip_high() } else { 0.0 }, window, cx);
         div()
             // A terminal has a selection of its own.
             .text_selectable(page)
@@ -718,16 +780,16 @@ impl Render for Workspace {
                             .relative()
                             .flex_1()
                             .min_h_0()
-                            .when(cfg!(windows) && !self.dashboard && split, |d| d.pt(cpx(6.0)))
-                            .when(!cfg!(windows) && !self.dashboard && front.is_some(), |d| d.pt(cpx(if tabs { 5.0 } else { 6.0 })).pl(cpx(14.0)).pr(cpx(6.0)).pb(cpx(4.0)))
-                            .child(body)
+                            .pt(px(gap))
+                            .when(!cfg!(windows) && own, |d| d.pl(px(14.0)).pr(px(6.0)).pb(px(4.0)))
+                            .child(stage)
                             .child(canvas(move |b, _, _| room.set(Some(b.size)), |_, _, _, _| {}).absolute().inset_0()),
                     ),
             )
             .children(foot)
             // With one tab there is no bar to show it in: the header takes what is dragged here.
             .when(self.tabs.len() == 1 && matches!(self.landing, Some(Landing::Tabs(_))), |d| {
-                d.child(body::landing_frame().top_0().left_0().w_full().h(cpx(head::HEIGHT)))
+                d.child(body::landing_frame().top_0().left_0().w_full().h(px(head::HEIGHT)))
             })
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
     }

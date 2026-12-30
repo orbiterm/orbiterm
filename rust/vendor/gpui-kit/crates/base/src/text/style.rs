@@ -38,6 +38,8 @@ pub struct TextViewStyle {
     /// The background of a hovered table body row, or no hover highlight
     /// when `None`.
     table_row_hover: Option<Hsla>,
+    /// ORBITERM: laid out as a web page (`page.rs`).
+    page: Option<super::PageStyle>,
     is_dark: bool,
 }
 
@@ -62,6 +64,7 @@ impl PartialEq for TextViewStyle {
             && self.blockquote_style == other.blockquote_style
             && self.table_background == other.table_background
             && self.table_row_hover == other.table_row_hover
+            && self.page == other.page
             && self.is_dark == other.is_dark
     }
 }
@@ -109,6 +112,7 @@ impl TextViewStyle {
             blockquote_style: StyleRefinement::default(),
             table_background: None,
             table_row_hover: None,
+            page: None,
             is_dark,
         }
     }
@@ -266,6 +270,16 @@ impl TextViewStyle {
     pub fn with_table_row_hover(mut self, color: Hsla) -> Self {
         self.table_row_hover = Some(color);
         self
+    }
+
+    /// ORBITERM: lays a scrolling text out as a web page does.
+    pub fn with_page(mut self, page: super::PageStyle) -> Self {
+        self.page = Some(page);
+        self
+    }
+
+    pub(super) fn page(&self) -> Option<&super::PageStyle> {
+        self.page.as_ref()
     }
 
     /// Sets whether content-specific assets should use their dark variant.

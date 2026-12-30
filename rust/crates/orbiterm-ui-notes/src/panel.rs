@@ -436,7 +436,7 @@ impl Render for NotePanel {
         let body = match (&self.editor, &self.brief) {
             (Some(e), _) if !self.window_note && state::streamer(cx) => {
                 let _ = e;
-                todo_list().into_any_element()
+                todo_list(window).into_any_element()
             }
             // `#notes.has-bar .np-ed`: the last line is full until 4.25 rem above the end, then fades to 0.18 at 1.75 rem.
             (Some(e), _) if bar.is_some() => orbiterm_ui::fade::faded(e.clone()).down_to(orbiterm_ui::fade::Edge::Bottom, 0.18, |_| (pt(28.0), pt(68.0))).into_any_element(),
@@ -531,15 +531,18 @@ impl NotePanel {
 }
 
 /// What others see of the notes panel in streamer mode.
-fn todo_list() -> Div {
+/// It is the page's, in the dashboard's text size, and a low panel cuts it off.
+fn todo_list(window: &Window) -> Div {
+    let em = orbiterm_ui::scope::em_size(window.viewport_size().width);
+    let line = (em * 1.8).floor();
     div()
-        .px(pt(14.0))
-        .pt(pt(10.0))
-        .flex()
-        .flex_col()
-        .gap(pt(6.0))
-        .child(div().text_size(pt(15.6)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("app.streamer.todo.title")))
-        .children(["☐", "☐", "☑", "☐"].iter().enumerate().map(|(i, b)| div().text_color(c("txt")).child(format!("{b}  {}", t(&format!("app.streamer.todo.{}", i + 1))))))
+        .relative()
+        .size_full()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_size(em)
+        .child(div().absolute().top(pt(10.0)).left(pt(14.0)).text_size(em * 1.3).line_height((em * 1.3 * 1.35).floor()).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("app.streamer.todo.title")))
+        .child(div().absolute().top(pt(40.0)).left(pt(14.0)).line_height(line).children(["☐", "☐", "☑", "☐"].iter().enumerate().map(|(i, b)| div().text_color(c("txt")).child(format!("{b}  {}", t(&format!("app.streamer.todo.{}", i + 1)))))))
 }
 
 /// The ground of a note's window: as see-through as a terminal's.

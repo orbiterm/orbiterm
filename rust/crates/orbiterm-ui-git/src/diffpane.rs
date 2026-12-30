@@ -2,19 +2,20 @@
 //! unchanged parts folded, the lines wrapped under their own indent, the rulers at the right. Only the rows on the screen
 //! are built.
 
+mod line_text;
 mod loading;
 mod rows;
 mod selection;
+mod tops;
 
 use rows::*;
 use crate::highlight::{self, Kind, Run};
 use crate::look::{self, cpx, u};
-use crate::parts::Heights;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_git::diff::{self, DiffToggles, Mark, Row, Text, ViewMode};
-use orbiterm_ui::{c, ca, hair, mono};
+use orbiterm_ui::{c, ca, hair};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -93,8 +94,6 @@ struct Cursor {
     line: u32,
     side: char,
     col: u32,
-    /// Where its row starts, in pixels from the first row's top.
-    top: f32,
 }
 
 /// What the status bar says of the diff.
@@ -114,11 +113,16 @@ pub struct DiffPane {
     spec: Spec,
     state: State,
     list: ListState,
-    heights: Heights,
+    /// Where each row starts, and the last one ends.
+    tops: Rc<[f32]>,
+    /// The width and the text's size those are for.
+    fitted: (f32, f32),
     focus: FocusHandle,
     cursor: Option<Cursor>,
     sel: Option<(char, Spot, Spot)>,
     selecting: bool,
+    /// The colour of selected letters, where it is another.
+    sel_ink: Option<Hsla>,
     blame: Option<diff::Blame>,
     blame_seq: u64,
     /// Which of the changed blocks was shown last.
@@ -131,6 +135,8 @@ pub struct DiffPane {
     size: f32,
     line_h: f32,
     ch: f32,
+    /// The screen's pixels in one of the page's.
+    dots: f32,
     seq: u64,
 }
 
@@ -144,11 +150,13 @@ impl DiffPane {
             spec,
             state: State::Loading,
             list: ListState::new(0, ListAlignment::Top, px(600.0)),
-            heights: Heights::default(),
+            tops: Rc::new([]),
+            fitted: (0.0, 0.0),
             focus: cx.focus_handle(),
             cursor: None,
             sel: None,
             selecting: false,
+            sel_ink: None,
             blame: None,
             blame_seq: 0,
             at: None,
@@ -158,6 +166,7 @@ impl DiffPane {
             size: 13.0,
             line_h: 20.0,
             ch: 7.8,
+            dots: 2.0,
             seq: 0,
         };
         me.load(DiffToggles::load(), cx);
@@ -205,12 +214,6 @@ impl DiffPane {
     }
 }
 
-impl DiffPane {
-    // ---------- the rulers ----------
-
-    // ---------- sticky scroll ----------
-}
-
 /// The lines (from 1) over `line` whose indents enclose it, the outermost first; five of them, the nearest.
 pub fn heads<'a>(line: u32, text: impl Fn(u32) -> Option<&'a str>) -> Vec<u32> {
     let own = text(line).unwrap_or("");
@@ -256,17 +259,23 @@ impl Render for DiffPane {
         self.line_h = (self.size * 1.3).max(20.0 * look::zoom());
         let font = window.text_system().resolve_font(&gpui::font(look::code_font()));
         self.ch = f32::from(window.text_system().layout_width(font, px(self.size), '0'));
-        if let Some(first) = self.first.take() {
-            self.put(first, window);
+        self.sel_ink = orbiterm_ui::select::colors(window).1;
+        self.dots = window.scale_factor() * look::zoom();
+        if let Some(first) = self.first {
+            self.put(first, f32::from(window.viewport_size().height) - 90.0);
+            // Once more when the rows' heights are known.
+            self.first = self.first.filter(|_| self.fitted.0 <= 0.0);
         }
         let body = match &self.state {
             State::Loading => div().into_any_element(),
-            State::Note { note, .. } => div().p(u(20.0)).text_color(c("dim")).font_family(mono()).text_size(u(13.0)).child(note.clone()).into_any_element(),
+            State::Note { note, .. } => div().p(u(20.0)).text_color(c("dim")).child(note.clone()).into_any_element(),
             State::Ready(r) => {
                 let (mode, single) = (r.model.mode, r.model.single);
                 let this = cx.entity();
                 let list = list(self.list.clone(), move |ix, _, cx| this.update(cx, |this, cx| this.item(ix, cx))).scroll_bar(orbiterm_ui::scroll::NONE).size_full();
-                let mark = |side: char| self.cursor.filter(|c| mode != ViewMode::Split || c.side == side).map(|c| c.top);
+                // Before the first click the cursor is at the top.
+                let place = self.cursor.map(|c| (c.side, self.top_of(c.side, c.line) + 9.0 * look::zoom()));
+                let mark = |side: char| place.map_or(Some(0.0), |(s, top)| (mode != ViewMode::Split || s == side).then_some(top));
                 let split = mode == ViewMode::Split;
                 let right = if mode == ViewMode::Single { single } else { 'b' };
                 let heads = div()
@@ -280,7 +289,7 @@ impl Render for DiffPane {
                     .child(div().flex_1().min_w_0().pr(cpx(14.0)).children(self.sticky(right, cx)));
                 // The left editor's own strip lies over its right end, before the space between the two.
                 let left_strip = split.then(|| {
-                    div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex_1()).child(self.ruler("ruler-a", false, mark('a'), cx)).child(div().flex_none().w(cpx(35.0))).child(div().flex_1())
+                    div().absolute().top_0().bottom_0().left_0().right_0().flex().child(div().flex().flex_1().justify_end().child(self.ruler("ruler-a", false, mark('a'), cx))).child(div().flex_none().w(cpx(35.0))).child(div().flex_1())
                 });
                 div()
                     .size_full()
@@ -292,7 +301,7 @@ impl Render for DiffPane {
                             .min_w_0()
                             .h_full()
                             .child(list)
-                            .child(self.heights.keep(&self.list, self.line_h, cx))
+                            .child(self.measured(cx))
                             .child(heads)
                             .children(left_strip)
                             .child(div().absolute().top_0().bottom_0().right_0().child(self.ruler("ruler-b", false, mark('b'), cx))),

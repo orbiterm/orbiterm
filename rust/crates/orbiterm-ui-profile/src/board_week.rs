@@ -734,7 +734,13 @@ impl Leaderboard {
                 }))
                 .child(div().flex_none().text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).text_size(u(18.0)).child(sum))
                 .child(one_line(mine).flex_1())
-                .child(icon(if open { icons::CHEVRON_UP } else { icons::CHEVRON_DOWN }, 0.9, c("txt2")))
+                .child(
+                    orbiterm_ui::motion::toward("strip-turn", if open { 0.5 } else { 0.0 }, Duration::from_millis(200), |k| {
+                        icon(icons::CHEVRON_DOWN, 0.9, c("txt2")).with_transformation(Transformation::rotate(percentage(k))).into_any_element()
+                    })
+                    .curve(orbiterm_ui::ease::rest)
+                    .calm(),
+                )
         });
         div()
             .id("lb-week-cards")

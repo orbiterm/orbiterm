@@ -10,7 +10,7 @@ mod tabs;
 use crate::data::{self, Listing, Reach};
 use crate::diffpane::{DiffPane, Spec};
 use crate::fileedit::{self, Files, Shown};
-use crate::look::{cpx, u};
+use crate::look::{self, cpx, u};
 use crate::parts::Heights;
 use gpui::prelude::*;
 use gpui::*;
@@ -102,6 +102,8 @@ pub struct SourceControl {
     pub(crate) sel: Option<String>,
     /// The row of Changes under the mouse.
     pub(crate) over: Option<usize>,
+    /// The graph's row under the mouse.
+    pub(crate) over_line: Option<usize>,
     pub(crate) shut: HashSet<String>,
     pub(crate) pane_shut: [bool; 2],
     pub(crate) graph_root: Option<String>,
@@ -208,6 +210,7 @@ impl SourceControl {
             committing: HashSet::new(),
             sel: None,
             over: None,
+            over_line: None,
             shut: HashSet::new(),
             pane_shut: [prefs::bool("git.shut.changes", false), prefs::bool("git.shut.graph", false)],
             graph_root: None,
@@ -316,6 +319,7 @@ impl Render for SourceControl {
             .text_color(c("txt"))
             .font_family(orbiterm_ui::shape::family_of("system"))
             .text_size(u(13.0))
+            .line_height(look::line_height())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {
                     this.drop_sash(cx);

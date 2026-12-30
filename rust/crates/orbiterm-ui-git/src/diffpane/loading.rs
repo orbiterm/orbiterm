@@ -89,6 +89,8 @@ impl DiffPane {
         let count = if let State::Ready(r) = &state { r.flat.len() } else { 0 };
         self.state = state;
         self.list.reset_with_uniform_height(count, px(self.line_h));
+        self.fitted = (0.0, 0.0);
+        self.fit(cx);
         match was {
             Some(top) => self.list.scroll_by(px(top)),
             None if count > 0 => self.first = Some(0),
@@ -106,20 +108,20 @@ impl DiffPane {
     pub fn reveal(&mut self, step: i64, window: &Window, cx: &mut Context<Self>) {
         let State::Ready(r) = &self.state else { return };
         if let Some(k) = diff::reveal(&r.model.starts, self.at, step, false) {
-            self.put(k, window);
+            self.put(k, f32::from(window.viewport_size().height) - 90.0);
             cx.notify();
         }
     }
 
-    /// Block `k` a third down the screen.
-    pub(super) fn put(&mut self, k: usize, window: &Window) {
+    /// Block `k` a third down the screen, which is `guess` high as long as it wasn't drawn.
+    pub(super) fn put(&mut self, k: usize, guess: f32) {
         let State::Ready(r) = &self.state else { return };
         let Some(row) = r.model.starts.get(k).map(|r| *r as u32) else { return };
         self.at = Some(k);
         let ix = r.flat.iter().position(|(i, _)| *i == row).unwrap_or(0);
         self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.0) });
         let seen = f32::from(self.list.viewport_bounds().size.height);
-        let height = if seen > 0.0 { seen } else { f32::from(window.viewport_size().height) - 90.0 };
+        let height = if seen > 0.0 { seen } else { guess };
         self.list.scroll_by(px(-height / 3.0));
     }
 

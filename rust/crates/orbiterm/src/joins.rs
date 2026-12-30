@@ -268,6 +268,8 @@ pub fn init(cx: &mut App) {
             open_note: Some(Rc::new(notes::open_shared)),
             env_invite: Some(Rc::new(env::invite)),
             week_card: Some(Rc::new(orbiterm_ui_profile::sharecard::week_card)),
+            featured: Some(Rc::new(|cx| orbiterm_ui_profile::badges::store(cx).read(cx).displayed().map(|(id, _)| id))),
+            feature: Some(Rc::new(|id, cx| orbiterm_ui_profile::badges::store(cx).update(cx, |s, cx| s.feature(Some(id.to_owned()), false, cx)))),
             replay_badge: Some(Rc::new(|id, tier, _, cx| {
                 if let Some(m) = orbiterm_ui_moments::Moments::global(cx) {
                     m.update(cx, |m, cx| m.reveal(id, tier, 1, cx));

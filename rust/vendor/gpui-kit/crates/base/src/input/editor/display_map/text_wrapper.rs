@@ -530,6 +530,8 @@ pub(crate) struct TextWrapper {
     wrapping_indent: WrappingIndent,
     /// Spaces per tab stop, so tabs are measured as they are drawn.
     tab_size: usize,
+    /// ORBITERM: where lines have room for what a page draws in them; each counts as a letter.
+    rooms: Option<crate::input::RoomsOf>,
     /// The lines by split \n
     pub(crate) lines: SumTree<LineItem>,
 
@@ -558,6 +560,7 @@ impl TextWrapper {
             wrap_width,
             wrapping_indent: WrappingIndent::default(),
             tab_size: TabSize::default().tab_size,
+            rooms: None,
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
             width_measurements: Rc::default(),
@@ -749,6 +752,20 @@ impl TextWrapper {
         true
     }
 
+    /// Returns whether they changed, and so the wrapping.
+    pub(crate) fn set_rooms(&mut self, rooms: Option<&crate::input::RoomsOf>, cx: &mut App) -> bool {
+        let same = match (&self.rooms, rooms) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.rooms = rooms.cloned();
+            self.update_all(&self.text.clone(), cx);
+        }
+        !same
+    }
+
     #[cfg(test)]
     pub(super) fn set_fast_non_ascii(&mut self, enabled: bool) {
         self.fast_non_ascii = enabled;
@@ -823,6 +840,7 @@ impl TextWrapper {
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
         let metrics = self.inline_metrics.clone();
+        let rooms_of = self.rooms.clone();
         let measurements = self.width_measurements.clone();
         if reuse == Reuse::Nothing {
             measurements.borrow_mut().clear();
@@ -898,6 +916,14 @@ impl TextWrapper {
                 offset = range.end;
             }
             if fragments.is_empty() {
+                let rooms = rooms_of.as_ref().map_or(vec![], |of| of(line_str));
+                if !rooms.is_empty() {
+                    let letter = cached("0");
+                    return measured_wrap_ranges(line_str, wrap_width, wrapping_indent, &mut scratch, |range| {
+                        let n = rooms.iter().filter(|at| range.contains(at)).count();
+                        cached(&line_str[range]) + letter * n as f32
+                    });
+                }
                 if let Some(monospace) = &monospace
                     && is_printable_ascii(line_str)
                 {

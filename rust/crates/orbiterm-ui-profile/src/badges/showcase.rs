@@ -112,13 +112,9 @@ impl Showcase {
         let store = store(cx);
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
         let owner = owner.to_owned();
-        store.update(cx, |s, cx| {
-            if is_self {
-                s.load_mine(cx);
-            } else {
-                s.load_of(&owner, cx);
-            }
-        });
+        if is_self {
+            store.update(cx, |s, cx| s.load_mine(cx));
+        }
         Showcase { owner, is_self, store, menu: None, _sub: sub }
     }
 

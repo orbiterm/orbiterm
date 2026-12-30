@@ -33,13 +33,53 @@ pub(super) fn preserves_graphics_color(text: &str) -> bool {
             0x2500..=0x259f | 0xe0b0..=0xe0d7 | 0x1fb00..=0x1fbff | 0x1cc00..=0x1cebf))
 }
 
-/// `fg`, or near-white / near-black when it would vanish into `bg`.
-pub(super) fn readable(fg: Rgb, bg: Rgb, minimum: f32) -> Rgb {
-    if minimum <= 1.0 || contrast(fg, bg) >= minimum {
+/// Text never fades into what is behind it: WCAG AA.
+pub(super) const LEAST_CONTRAST: f32 = 4.5;
+
+/// `fg`, moved away from `bg` just far enough to be read on it: to the side it is on already, or to the other one when there is no room.
+pub(super) fn readable(fg: Rgb, bg: Rgb, least: f32) -> Rgb {
+    if contrast(fg, bg) >= least {
         return fg;
     }
-    let (light, dark) = (Rgb(0xf2, 0xf2, 0xf4), Rgb(0x1b, 0x1b, 0x1e));
-    if contrast(light, bg) >= contrast(dark, bg) { light } else { dark }
+    let (black, white) = (Rgb(0, 0, 0), Rgb(255, 255, 255));
+    let (near, far) = if fg.luminance() <= bg.luminance() { (black, white) } else { (white, black) };
+    let (first, reached) = toward(fg, near, bg, least);
+    if reached {
+        return first;
+    }
+    let (second, _) = toward(fg, far, bg, least);
+    if contrast(first, bg) >= contrast(second, bg) { first } else { second }
+}
+
+/// `fg` on its way to black or white, as far as it takes, and whether it got there: on the Mac the least mix that does (SwiftTerm), on
+/// Windows a tenth of what is left at a time (xterm.js).
+fn toward(fg: Rgb, end: Rgb, bg: Rgb, least: f32) -> (Rgb, bool) {
+    if cfg!(windows) {
+        let step = |from: u8, to: u8| {
+            let part = (f32::from(from.abs_diff(to)) * 0.1).ceil() as u8;
+            if to > from { from + part } else { from - part }
+        };
+        let mut at = fg;
+        while contrast(at, bg) < least && at != end {
+            at = Rgb(step(at.0, end.0), step(at.1, end.1), step(at.2, end.2));
+        }
+        return (at, contrast(at, bg) >= least);
+    }
+    if contrast(end, bg) < least {
+        return (end, false);
+    }
+    let (mut little, mut enough) = (0.0, 1.0);
+    for _ in 0..12 {
+        let middle = (little + enough) / 2.0;
+        if contrast(mix(fg, end, middle), bg) >= least { enough = middle } else { little = middle }
+    }
+    (mix(fg, end, enough), true)
+}
+
+/// So much of the way from one colour to another.
+pub fn mix(from: Rgb, to: Rgb, part: f32) -> Rgb {
+    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
+    Rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
 }
 
 #[derive(Clone, PartialEq)]
@@ -47,9 +87,16 @@ pub struct Theme {
     pub fg: Rgb,
     pub bg: Rgb,
     pub cursor: Rgb,
+    /// The letter under a block cursor.
+    pub cursor_text: Rgb,
     pub selection_bg: Rgb,
+    pub selection_fg: Rgb,
+    /// The link under the pointer, on the Mac.
+    pub link: Rgb,
+    /// Behind what a search found, and round it.
+    pub accent: Rgb,
+    pub hi: Rgb,
     pub palette16: [Rgb; 16],
-    pub minimum_contrast: f32,
 }
 
 /// The terminal's colours, from the app's theme.
@@ -63,8 +110,12 @@ pub fn theme() -> Theme {
         fg: get("code-fg"),
         bg: get("code-bg"),
         cursor: get("code-cursor"),
+        cursor_text: get("caret-text"),
         selection_bg: get("selection"),
+        selection_fg: get("selection-text"),
+        link: get("accent-soft"),
+        accent: get("accent"),
+        hi: get("hi"),
         palette16: std::array::from_fn(|i| get(&format!("a{i}"))),
-        minimum_contrast: crate::settings::get().minimum_contrast,
     }
 }

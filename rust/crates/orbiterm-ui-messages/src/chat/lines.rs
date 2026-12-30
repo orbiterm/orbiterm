@@ -1,5 +1,6 @@
 //! The lines of a conversation: messages, rockets and nudges, day rules, the placeholders while one loads.
 use super::*;
+use orbiterm_ui::motion::Shine;
 
 /// A 1 px dashed line the width of its box: dashes of 3 px, 2 px apart, as the page's border draws them.
 pub(super) fn dashes() -> impl IntoElement {
@@ -75,38 +76,20 @@ pub(super) fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32
         .child(div().id(SharedString::from(format!("s-{at}"))).flex_none().self_end().text_size(u(10.0)).line_height(u(15.0)).text_color(c("dim")).tooltip(ui::tip(data::full(at))).child(data::clock(at)))
 }
 
-/// What is on its way, drawn as faint shapes: a light band runs over them (messages.css `fc-shimmer`, 1.4 s), unless the system
-/// asks for less motion.
-pub(super) fn shimmering(draw: impl FnOnce(f32) -> AnyElement + 'static) -> AnyElement {
-    if native::reduce_motion() { draw(0.0) } else { ui::motion::looping(Duration::from_millis(1400), draw).into_any_element() }
-}
-
-/// One shape: `rgba(accent, .07)` with a triangle of up to `.16` that travels left to right, as the css gradient does (its tile is
-/// twice the bar, so the light is at 2 x phase bar widths, and the next one follows two behind).
-pub(super) fn shimmer(phase: f32) -> Div {
-    let ramp = |x0: f32, x1: f32, a0: f32, a1: f32| {
-        let (lo, hi) = (x0.max(0.0), x1.min(1.0));
-        let at = |x: f32| a0 + (a1 - a0) * (x - x0) / (x1 - x0);
-        (hi > lo).then(|| div().absolute().top_0().bottom_0().left(relative(lo)).w(relative(hi - lo)).bg(linear_gradient(90.0, linear_color_stop(ca("accent", at(lo)), 0.0), linear_color_stop(ca("accent", at(hi)), 1.0))))
-    };
-    let mut b = div().relative().overflow_hidden().rounded(u(3.0)).bg(ca("accent", 0.07));
-    for peak in [phase * 2.0, phase * 2.0 - 2.0] {
-        b = b.children(ramp(peak - 0.5, peak, 0.0, 0.09)).children(ramp(peak, peak + 0.5, 0.09, 0.0));
-    }
-    b
+/// A faint shape of what is on its way, a light running over it (messages.css `fc-shimmer`).
+pub(super) fn shimmer(cx: &App) -> Div {
+    let light = Shine { color: ca("accent", 0.097), part: 1.0, apart: 2.0, way: (0.0, 2.0), period: Duration::from_millis(1400), easing: Easing::Linear };
+    light.through(div().rounded(u(3.0)).bg(ca("accent", 0.07)), cx)
 }
 
 /// Three message blocks, while a conversation loads.
-fn skeleton() -> AnyElement {
-    shimmering(|phase| skeleton_at(phase).into_any_element())
-}
-
-fn skeleton_at(phase: f32) -> Div {
-    let bar = move || shimmer(phase);
+fn skeleton(cx: &App) -> AnyElement {
     let blocks: [(f32, &[f32]); 3] = [(92.0, &[0.64, 0.38]), (70.0, &[0.52]), (84.0, &[0.72, 0.58, 0.3])];
-    div().flex().flex_col().w_full().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(move |(name, lines)| {
-        div().flex().w_full().gap(u(9.0)).child(bar().flex_none().size(u(23.0))).child(div().flex().flex_col().flex_1().min_w_0().gap(u(8.0)).pt(u(6.0)).child(bar().h(u(10.0)).w(u(name))).children(lines.iter().map(move |w| bar().h(u(9.0)).w(relative(*w)))))
-    }))
+    let block = |(name, lines): (f32, &[f32])| {
+        let words = div().flex().flex_col().flex_1().min_w_0().gap(u(8.0)).pt(u(6.0)).child(shimmer(cx).h(u(10.0)).w(u(name)));
+        div().flex().w_full().gap(u(9.0)).child(shimmer(cx).flex_none().size(u(23.0))).child(words.children(lines.iter().map(|w| shimmer(cx).h(u(9.0)).w(relative(*w)))))
+    };
+    div().flex().flex_col().w_full().gap(u(20.0)).pt(u(14.0)).pl(u(14.0)).pr(u(6.0)).children(blocks.into_iter().map(block)).into_any_element()
 }
 
 impl ChatPage {
@@ -131,7 +114,7 @@ impl ChatPage {
         let Some(id) = self.shown.clone() else { return div().into_any_element() };
         let store = self.store.clone();
         let s = store.read(cx);
-        let Some(conv) = s.convs.get(&id) else { return if ix == 0 { skeleton() } else { div().into_any_element() } };
+        let Some(conv) = s.convs.get(&id) else { return if ix == 0 { skeleton(cx) } else { div().into_any_element() } };
         let n = conv.entries.len();
         if ix == 0 {
             return self.first_row(&id, conv.more, conv.older, n == 0 && !conv.loaded, conv.failed, cx);
@@ -422,7 +405,7 @@ impl ChatPage {
     pub(super) fn first_row(&self, id: &str, more: bool, older: bool, absent: bool, failed: bool, cx: &mut Context<Self>) -> AnyElement {
         let target = id.to_owned();
         if absent {
-            return if failed { div().w_full().pt(u(8.0)).child(said(t("messages.loadFailed"))).into_any_element() } else { skeleton() };
+            return if failed { div().w_full().pt(u(8.0)).child(said(t("messages.loadFailed"))).into_any_element() } else { skeleton(cx) };
         }
         if !more {
             return div().h(u(8.0)).into_any_element();

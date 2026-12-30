@@ -387,6 +387,12 @@ impl TaffyLayoutEngine {
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
     }
+
+    /// ORBITERM: how wide a box is before its edges go to device pixels.
+    pub fn layout_width(&self, id: LayoutId, scale_factor: f32) -> Pixels {
+        let layout = self.taffy.layout(id.into()).expect(EXPECT_MESSAGE);
+        Pixels(layout.size.width / scale_factor)
+    }
 }
 
 /// A unique identifier for a layout node, generated when requesting a layout from Taffy

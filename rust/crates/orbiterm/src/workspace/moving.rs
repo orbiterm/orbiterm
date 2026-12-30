@@ -78,19 +78,22 @@ fn torn_place(from: Bounds<Pixels>, at: Point<Pixels>, cx: &App) -> Bounds<Pixel
 
 impl Workspace {
     /// Takes a terminal out of its tab without ending it; a tab left empty goes.
-    fn lift(&mut self, id: EntityId) {
+    pub(super) fn lift(&mut self, id: EntityId) {
+        self.used.retain(|u| *u != id);
         let Some(i) = self.tabs.iter().position(|t| t.panes().contains(&id)) else { return };
-        let tab = &mut self.tabs[i];
-        if tab.root.remove(id) {
+        if self.tabs[i].root.remove(id) {
             self.tabs.remove(i);
-            if self.active > i {
-                self.active -= 1;
+            if self.active > i || self.active >= self.tabs.len() {
+                self.active = self.active.saturating_sub(1);
             }
-        } else if tab.active == id {
-            tab.active = tab.panes()[0];
+            return;
         }
-        if let Some(tab) = self.tabs.get_mut(i) {
-            tab.maximized = false;
+        // The Mac shows them all again whichever went.
+        if cfg!(target_os = "macos") || self.tabs[i].active == id {
+            self.tabs[i].maximized = false;
+        }
+        if self.tabs[i].active == id {
+            self.tabs[i].active = self.last_used(&self.tabs[i]);
         }
     }
 
@@ -251,13 +254,12 @@ impl Workspace {
             return None;
         }
         self.lift(id);
-        self.active = self.active.min(self.tabs.len().saturating_sub(1));
         Some(self.unload(Node::Leaf(id), id, window, cx))
     }
 
     fn unload(&mut self, root: Node, active: EntityId, window: &mut Window, cx: &mut Context<Self>) -> Cargo {
-        let mut ids = Vec::new();
-        root.leaves(&mut ids);
+        let ids = root.ids();
+        self.used.retain(|u| !ids.contains(u));
         self.drop_reader(|over| ids.contains(&over), cx);
         self.rename = self.rename.take().filter(|r| !ids.contains(&r.0));
         let (gone, stay) = std::mem::take(&mut self.panes).into_iter().partition(|p| ids.contains(&p.view.entity_id()));
@@ -329,6 +331,7 @@ impl Workspace {
         self.mark(drop.as_ref(), cx);
         let from = crate::native::place(window);
         let frame = matches!(drop, Some(Drop::Out)).then(|| torn_place(from, at, cx));
+        cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
         ghost::show(name, from.origin + at, frame, from.size, window.scale_factor(), cx);
     }
 
@@ -339,6 +342,11 @@ impl Workspace {
             let there = drop.and_then(|d| if let Drop::There(to, l) = d && *to == w { Some(*l) } else { None });
             w.update(cx, |w, cx| w.land(there, cx));
         }
+    }
+
+    pub(super) fn call_off(&mut self, cx: &mut Context<Self>) {
+        self.carried = None;
+        self.mark(None, cx);
     }
 
     /// The button is up: what was dragged goes where it was shown to.

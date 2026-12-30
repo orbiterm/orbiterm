@@ -24,7 +24,7 @@ use orbiterm_ui::ease;
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::cpx;
-use orbiterm_ui::{ca, down, icon, layer, mix, mono, shape, sysmono, tip};
+use orbiterm_ui::{down, icon, layer, mix, mono, shape, sysmono, tip};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -431,9 +431,8 @@ fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stat
 }
 
 /// A line that isn't there yet (`.bd-skel`).
-fn skel(id: impl Into<ElementId>, w: impl Into<Length> + Clone, h: f32) -> impl IntoElement {
-    let bar = div().w(w).h(rem(h)).rounded(rem(0.375));
-    bar.with_animation(id, Animation::new(Duration::from_millis(1400)).repeat().with_easing(pulsating_between(0.0, 1.0)), |d, k| d.bg(ca("accent", 0.06 + 0.1 * k)))
+fn skel(w: impl Into<Length> + Clone, h: f32, cx: &App) -> Div {
+    orbiterm_ui::motion::bone(cx).w(w).h(rem(h)).rounded(rem(0.375))
 }
 
 impl Console {
@@ -475,7 +474,7 @@ impl Render for Console {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let body = if self.prof.is_none() {
-            self.skeleton()
+            self.skeleton(cx)
         } else if self.view().is_none() {
             div().px(rem(1.25)).pb(rem(1.125)).pt(rem(0.75)).text_color(txt2()).child(text("admin.noView")).into_any_element()
         } else {

@@ -1,13 +1,14 @@
 //! A tab's terminals as they are drawn, with their menus and the ways from one to the next.
 
-use super::{STARTING, Workspace};
+use super::{STARTING, Tab, Workspace};
 use super::moving::Landing;
 use super::strip::several_accounts;
 use super::tree::{Node, Side};
-use crate::{accounts, worktrees};
+use crate::{accounts, desk, look, native, worktrees};
 use crate::head::{self, Facts};
 use crate::ui::scope::cpx;
 use crate::ui::{self, c, ca, menu};
+use crate::ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_model::streamer;
@@ -16,14 +17,15 @@ use gpui::prelude::*;
 use gpui::*;
 
 impl Workspace {
-    /// The chat's star in the list, on or off.
+    /// The chat's star in the list, on or off. A terminal without an AI is no chat: the system's beep says so.
     pub fn star(&mut self, id: EntityId, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.brief(id).map(|b| b.conv_id.clone().unwrap_or_else(|| b.id.clone())) else { return };
-        self.hub.update(cx, |hub, cx| {
-            if let Some(item) = hub.chats.items.iter().find(|i| i.id == chat).cloned() {
-                hub.edit(cx, |m| m.toggle_favorite(&item));
-            }
-        });
+        let mut done = false;
+        if let Some((chat, conv)) = self.brief(id).map(|b| (b.id.clone(), b.conv_id.clone())) {
+            self.hub.update(cx, |hub, cx| hub.edit(cx, |m| done = m.toggle_star(&chat, conv.as_deref())));
+        }
+        if !done {
+            native::beep();
+        }
         cx.notify();
     }
 
@@ -67,37 +69,42 @@ impl Workspace {
             _ => "claude",
         });
         let width = self.drawn.iter().find(|(p, _)| *p == id).map_or(72.0, |(_, b)| b.size.width / window.rem_size());
-        Some(Facts { id, session: s.name(), title: self.title(pane, cx), cwd: s.current_dir().to_string_lossy().into_owned(), brief: pane.brief.clone(), focused, starting, width, env_open: pane.env.is_some(), ended: pane.said_end || pane.deleted.is_some() })
+        Some(Facts { id, session: s.name(), title: self.title(pane, cx), cwd: s.current_dir().to_string_lossy().into_owned(), opened: s.cwd().to_string_lossy().into_owned(), brief: pane.brief.clone(), focused, starting, width, env_open: pane.env_shown().is_some(), ended: pane.said_end || pane.deleted.is_some() })
     }
 
+    /// The next terminal of the tab, or the one before. The Mac goes on to the next window when there is only one, and from the dashboard.
     pub(super) fn step_pane(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(self.active) else { return };
-        let panes = tab.panes();
-        let now = panes.iter().position(|p| *p == tab.active).unwrap_or(0) as isize;
+        if cfg!(target_os = "macos") {
+            self.whole(cx);
+        }
+        let panes = if self.dashboard { Vec::new() } else { self.tabs.get(self.active).map(Tab::panes).unwrap_or_default() };
+        if panes.len() < 2 {
+            if cfg!(target_os = "macos") {
+                desk::next_window(by, cx);
+            }
+            return;
+        }
+        let now = panes.iter().position(|p| *p == self.tabs[self.active].active).unwrap_or(0) as isize;
         self.focus_pane(panes[(now + by).rem_euclid(panes.len() as isize) as usize], window, cx);
     }
 
-    /// The terminal beside the front one on that side: the nearest whose edge it shares.
+    /// The terminal that way from the front one, by their middles: the one straight across before one off to the side. The Mac goes on
+    /// to the window that way when there is none.
     pub(super) fn go(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(front) = self.tabs.get(self.active).map(|t| t.active) else { return };
-        let Some(here) = self.drawn.iter().find(|(id, _)| *id == front).map(|(_, b)| *b) else { return };
-        let gap = |b: &Bounds<Pixels>| match side {
-            Side::Left => here.left() - b.right(),
-            Side::Right => b.left() - here.right(),
-            Side::Up => here.top() - b.bottom(),
-            Side::Down => b.top() - here.bottom(),
-        };
-        let shares = |b: &Bounds<Pixels>| match side.axis() {
-            Axis::Horizontal => here.bottom().min(b.bottom()) - here.top().max(b.top()),
-            Axis::Vertical => here.right().min(b.right()) - here.left().max(b.left()),
-        };
-        let next = self
-            .drawn
-            .iter()
-            .filter(|(id, b)| *id != front && gap(b) > px(-2.0) && shares(b) > px(0.0))
-            .min_by(|(_, a), (_, b)| f32::from(gap(a)).total_cmp(&f32::from(gap(b))).then(f32::from(shares(b)).total_cmp(&f32::from(shares(a)))));
-        if let Some(id) = next.map(|(id, _)| *id) {
-            self.focus_pane(id, window, cx);
+        if cfg!(target_os = "macos") {
+            self.whole(cx);
+        }
+        let tab = self.tabs.get(self.active).filter(|_| !self.dashboard);
+        let next = tab.zip(self.area()).and_then(|(tab, area)| {
+            let places = tab.root.places(area);
+            let here = places.iter().find(|(id, _)| *id == tab.active)?.1.center();
+            let others = places.iter().filter(|(id, _)| *id != tab.active);
+            others.filter_map(|(id, b)| Some((side.far(here, b.center(), 10.0)?, *id))).min_by(|a, b| a.0.total_cmp(&b.0))
+        });
+        match next {
+            Some((_, id)) => self.focus_pane(id, window, cx),
+            None if cfg!(target_os = "macos") => desk::window_beside(side, cx),
+            None => {}
         }
     }
 
@@ -147,7 +154,7 @@ impl Workspace {
         items.push(menu::Item::Separator);
         items.push(keyed(on("chat.menu.find", |v, window, cx| v.open_search(window, cx)), "find"));
         // On Windows too, named for the AI that runs here (Codex's, Antigravity's).
-        if cfg!(windows) && let Some(ai) = self.brief(id).map(|b| worktrees::ai_name(b).to_owned()) {
+        if cfg!(windows) && let Some(ai) = self.brief(id).filter(|b| head::copies_reply(b)).map(|b| worktrees::ai_name(b).to_owned()) {
             let this = this.clone();
             let copy = menu::Item::new(tp("chat.menu.copyReply", &[("tool", &ai)]), move |window, cx| {
                 let _ = this.update(cx, |w, cx| w.copy_reply(id, window, cx));
@@ -181,7 +188,7 @@ impl Workspace {
                 }
                 for (i, (child, share)) in children.iter().enumerate() {
                     if i > 0 {
-                        row = row.child(self.divider(&children[i - 1].0, child, axis, cx));
+                        row = row.child(self.divider(&children[i - 1].0, child, axis));
                     }
                     let mut cell = div().min_w_0().min_h_0().flex_basis(relative(0.0)).child(self.node(child, many, front, window, cx));
                     cell.style().flex_grow = Some(*share);
@@ -215,7 +222,13 @@ impl Workspace {
         });
         // Windows says it under the bar of its own terminal, the Mac under the window's head.
         let note = (many && cfg!(windows)).then(|| Self::note(&session, facts.width * ui::TEXT, cx)).flatten();
-        let mark = self.landing.filter(|l| l.over() == Some(id)).map(landing_mark);
+        let mark = self.landing.filter(|l| l.over() == Some(id)).map(|l| match landing_mark(l) {
+            // For a window dragged over this one it comes softly.
+            mark if !cx.has_active_drag() => mark
+                .with_animation("landing", Animation::new(std::time::Duration::from_millis(150)).with_easing(ui::ease::ease_out), |d, k| d.opacity(k))
+                .into_any_element(),
+            mark => mark.into_any_element(),
+        });
         // Over a terminal's own bar too, but for one of the window's own tabs on the Mac.
         let (over_bar, under_bar) = if many && !(cfg!(target_os = "macos") && self.carried.is_some_and(|(_, tab)| tab)) { (mark, None) } else { (None, mark) };
         // Where it is: with its own bar, without the window's header.
@@ -229,9 +242,9 @@ impl Workspace {
             // With its place given: without one it would come after what is before it.
             canvas(set, |_, _, _, _| {}).absolute().inset_0()
         };
-        let env = pane.env.as_ref().map(|e| div().absolute().inset_0().child(e.0.clone()));
+        let env = pane.env_shown().filter(|_| cfg!(windows)).map(|e| div().absolute().inset_0().child(e.clone()));
         let reader = self.reader.as_ref().filter(|r| r.0 == id).map(|r| r.1.clone());
-        let badge = self.badge.as_ref().filter(|b| b.0 == id).map(|b| b.1.clone());
+        let badge = self.badge.as_ref().filter(|b| cfg!(windows) && b.0 == id).map(|b| b.1.clone());
         let body = div()
             .flex_1()
             .min_h_0()
@@ -239,11 +252,9 @@ impl Workspace {
             .overflow_hidden()
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.clicked(id, cx)))
             // Without the keys it dims a little.
-            .child(div().size_full().when(id != front && cfg!(windows), |d| d.opacity(0.7)).child(view))
-            .when(id != front && !cfg!(windows), |d| d.child(div().absolute().inset_0().bg(ca("code-bg", 0.3))))
+            .child(div().size_full().when(id != front, |d| d.opacity(0.7)).child(view))
             .children((!many).then(|| measured(this.clone())))
-            // What a terminal shows can't be swapped for made-up text: it goes on under this.
-            .when(streamer::on(), |d| d.child(div().absolute().inset_0().bg(c("surface"))))
+            .when(streamer::on() && cfg!(windows), |d| d.child(frosted().inset_0()))
             .children(env)
             .children(reader)
             .children(badge.map(badge_drawn))
@@ -265,8 +276,53 @@ impl Workspace {
     }
 }
 
-/// What is selected, or was copied, in the corner of its terminal.
-fn badge_drawn(text: SharedString) -> Div {
+impl Workspace {
+    /// The line under the terminals: with split panes of the one with the keys (`front`) when an AI is in it, else of the one the head
+    /// tells of (`told`), on the Mac with the calls of every AI in the window.
+    pub(super) fn foot(&self, front: &Facts, told: &Facts, split: bool, cx: &App) -> Div {
+        let hub = self.hub.read(cx);
+        let above = head::status_color(told.status());
+        if cfg!(windows) || (split && front.brief.is_some()) {
+            return head::foot(front, above, front.brief.iter().flat_map(|b| hub.calls_of(&b.id)));
+        }
+        let mut calls: Vec<_> = self.panes.iter().filter_map(|p| p.brief.as_ref()).flat_map(|b| hub.calls_of(&b.id)).collect();
+        calls.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let last = calls.len().saturating_sub(9);
+        head::foot(told, above, calls.into_iter().skip(last))
+    }
+
+    /// The terminals of the tab in front, or its page, with what lies over all of them. `above`: how much lies between them and the
+    /// window's head.
+    pub(super) fn stage(&self, shown: &[EntityId], above: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let body = match self.tabs.get(self.active) {
+            Some(tab) if tab.maximized => self.node(&Node::Leaf(tab.active), shown.len() > 1, tab.active, window, cx),
+            Some(tab) => self.node(&tab.root, shown.len() > 1, tab.active, window, cx),
+            None => div().into_any_element(),
+        };
+        let stage = div().relative().size_full().child(body);
+        let Some(front) = self.front().filter(|_| cfg!(target_os = "macos")) else { return stage };
+        // The env files follow the text size setting; the window with the terminals doesn't.
+        let env = front.env_shown().cloned().map(|env| ui::scope::at(look::ui_scale(), move |_, _| env));
+        stage
+            .when(streamer::on(), |d| d.child(frosted().left_0().right_0().bottom_0().top(px(-above))))
+            .children(env.map(|env| div().absolute().inset_0().child(env)))
+            .children(self.badge.as_ref().map(|b| badge_drawn(b.1.clone())))
+    }
+}
+
+/// Streamer mode: what terminals and their tabs show can't be swapped for made-up text, so it goes on behind frosted glass. The Mac's is
+/// its `hudWindow` material (its blur, saturation and tint), Windows' the page's `backdrop-filter`.
+pub(super) fn frosted() -> Div {
+    let glass = if cfg!(windows) {
+        div().size_full().bg(ca("code-bg", 0.45)).backdrop(16.0, 1.2, px(0.0))
+    } else {
+        div().size_full().bg(rgba(0x28282866)).backdrop(30.0, 1.6, px(0.0))
+    };
+    div().absolute().child(glass)
+}
+
+/// What is selected, or was copied: on the Mac in the corner of the window's terminals, on Windows in that of its own.
+pub(super) fn badge_drawn(text: SharedString) -> Div {
     let badge = div().absolute().right(cpx(10.0)).bottom(cpx(6.0)).font_family(ui::sysmono()).text_size(cpx(10.5)).text_color(c("accent")).bg(black().opacity(0.55));
     if cfg!(windows) {
         let letters = ui::shape::spaced(&text, 0.06, cpx(10.5));

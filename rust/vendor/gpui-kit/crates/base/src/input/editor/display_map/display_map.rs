@@ -435,6 +435,13 @@ impl DisplayMap {
         }
     }
 
+    /// ORBITERM: the rooms in the lines (`RoomsOf`).
+    pub(crate) fn set_rooms(&mut self, rooms: Option<&crate::input::RoomsOf>, cx: &mut App) {
+        if self.wrap_map.set_rooms(rooms, cx) {
+            self.rebuild_fold_projection();
+        }
+    }
+
     /// The width text is wrapped at, or `None` when it is not wrapped.
     pub(crate) fn wrap_width(&self) -> Option<Pixels> {
         self.wrap_map.wrapper().wrap_width()

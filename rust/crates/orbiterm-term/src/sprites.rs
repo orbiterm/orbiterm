@@ -1,4 +1,4 @@
-//! Box drawing, block and braille characters drawn as shapes that fit their cell
+//! Box drawing and block characters drawn as shapes that fit their cell
 //! exactly, as Ghostty does. Font glyphs for these rarely span the whole
 //! cell, so tables get gaps between rows and block art gets seams.
 
@@ -67,6 +67,16 @@ fn dashes(c: char) -> Option<(u8, bool, bool)> {
     })
 }
 
+/// ╱ ╲ ╳: whether it rises, and whether it falls.
+fn slants(c: char) -> Option<(bool, bool)> {
+    match c {
+        '╱' => Some((true, false)),
+        '╲' => Some((false, true)),
+        '╳' => Some((true, true)),
+        _ => None,
+    }
+}
+
 /// Rectangles in cell fractions (x0, y0, x1, y1) and an alpha, for block elements.
 fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
     let e = 1.0 / 8.0;
@@ -109,59 +119,7 @@ fn blocks(c: char) -> Option<(Vec<[f32; 4]>, f32)> {
     })
 }
 
-/// Ghostty's dot sizing, with vertical spacing even across adjacent cells.
-/// Bit order is 1,2,3,7 down the left, 4,5,6,8 down the right.
-fn braille(c: char, width: i32, height: i32) -> Option<Vec<[i32; 4]>> {
-    if !('\u{2800}'..='\u{28FF}').contains(&c) {
-        return None;
-    }
-    let mut dot = (width / 4).min(height / 8);
-    let (mut xs, ys) = (width / 4, height / 8);
-    let (mut xm, ym) = (xs / 2, ys / 2);
-    let mut xr = width - 2 * xm - xs - 2 * dot;
-    let mut yr = height - 2 * ym - 3 * ys - 4 * dot;
-    if xr >= 2 && yr >= 4 && dot == 0 {
-        dot += 1;
-        xr -= 2;
-        yr -= 4;
-    }
-    if xr >= 2 && xm == 0 {
-        xm = 1;
-        xr -= 2;
-    }
-    if yr >= 2 && ym == 0 {
-        yr -= 2;
-    }
-    if xr >= 1 {
-        xs += 1;
-        xr -= 1;
-    }
-    if yr >= 3 {
-        yr -= 3;
-    }
-    if xr >= 2 {
-        xm += 1;
-        xr -= 2;
-    }
-    if yr >= 2 {
-        yr -= 2;
-    }
-    if xr >= 2 && yr >= 4 {
-        dot += 1;
-    }
-    let mut rects = Vec::new();
-    for (bit, col, row) in [(0, 0, 0), (1, 0, 1), (2, 0, 2), (3, 1, 0), (4, 1, 1), (5, 1, 2), (6, 0, 3), (7, 1, 3)] {
-        if (c as u32) & (1 << bit) != 0 {
-            let x = xm + col * (dot + xs);
-            let y = ((2 * row + 1) * height - 4 * dot + 4) / 8;
-            rects.push([x, y, x + dot, y + dot]);
-        }
-    }
-    Some(rects)
-}
-
-/// ⏺ (Claude Code marks every step with it): few terminal fonts have it, and
-/// the fallback may draw nothing.
+/// ⏺ (Claude Code marks every step with it): few of Windows' terminal fonts have it, and the fallback may draw nothing.
 const RECORD: char = '\u{23FA}';
 
 const BRANCH: std::ops::RangeInclusive<char> = '\u{F5D0}'..='\u{F60D}';
@@ -169,13 +127,13 @@ const BRANCH: std::ops::RangeInclusive<char> = '\u{F5D0}'..='\u{F60D}';
 pub fn is_sprite(text: &str) -> bool {
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || ('\u{2800}'..='\u{28FF}').contains(&c) || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || BRANCH.contains(&c) || c == RECORD,
+        (Some(c), None) => lines(c).is_some() || blocks(c).is_some() || slants(c).is_some() || ('\u{E0B0}'..='\u{E0BF}').contains(&c) || BRANCH.contains(&c) || (cfg!(windows) && c == RECORD),
         _ => false,
     }
 }
 
-/// Paints `text` (one sprite character) into `cell`, snapped to device pixels.
-pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+/// Paints `text` (one sprite character) into `cell`, snapped to device pixels; `light` is how thick its light lines are.
+pub fn paint(text: &str, cell: Bounds<Pixels>, light: Pixels, color: Hsla, window: &mut Window) {
     let Some(c) = text.chars().next() else { return };
     // Kitty branch drawing, in the order of Ghostty's sprite/draw/branch.zig.
     // A junction overlays ordinary box strokes in the same cell.
@@ -185,30 +143,21 @@ pub fn paint(text: &str, cell: Bounds<Pixels>, color: Hsla, window: &mut Window)
         "─╮╯", "─╰╭", "│╯╭", "│╰╮", "─╯╭", "─╰╮",
     ];
     match c {
-        '\u{F5D0}' => paint_part('─', cell, color, window),
-        '\u{F5D1}' => paint_part('│', cell, color, window),
+        '\u{F5D0}' => paint_part('─', cell, light, color, window),
+        '\u{F5D1}' => paint_part('│', cell, light, color, window),
         '\u{F5D6}'..='\u{F5ED}' => {
             for part in TURNS[c as usize - 0xF5D6].chars() {
-                paint_part(part, cell, color, window);
+                paint_part(part, cell, light, color, window);
             }
         }
-        _ => paint_part(c, cell, color, window),
+        _ => paint_part(c, cell, light, color, window),
     }
 }
 
-fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
-    let pen = Pen::new(cell, color, window.scale_factor());
-    let Pen { x, y, w, h, scale, .. } = pen;
+fn paint_part(c: char, cell: Bounds<Pixels>, light: Pixels, color: Hsla, window: &mut Window) {
+    let pen = Pen::new(cell, light, color, window.scale_factor());
+    let Pen { x, y, w, h, .. } = pen;
     let snap = |v| pen.snap(v);
-    let (dx, dy) = ((x * scale).round(), (y * scale).round());
-    let (dw, dh) = (((x + w) * scale).round() - dx, ((y + h) * scale).round() - dy);
-    if let Some(dots) = braille(c, dw as i32, dh as i32) {
-        for [x0, y0, x1, y1] in dots {
-            pen.rect(window, (dx + x0 as f32) / scale, (dy + y0 as f32) / scale,
-                (dx + x1 as f32) / scale, (dy + y1 as f32) / scale);
-        }
-        return;
-    }
     if c == RECORD {
         let d = snap((w * 0.62).min(h * 0.5));
         let (x0, y0) = (snap(x + (w - d) / 2.0), snap(y + (h - d) / 2.0));
@@ -232,6 +181,9 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
     if let Some(toward) = arc(c) {
         return pen.corner(toward, window);
     }
+    if let Some(ways) = slants(c) {
+        return pen.slanted(ways, window);
+    }
     if let Some(dashes) = dashes(c) {
         return pen.dashed(dashes, window);
     }
@@ -239,6 +191,9 @@ fn paint_part(c: char, cell: Bounds<Pixels>, color: Hsla, window: &mut Window) {
         pen.crossing(dirs, window);
     }
 }
+
+/// A heavy line, in light ones.
+const HEAVY: f32 = if cfg!(windows) { 3.0 } else { 2.0 };
 
 /// One cell to draw in: its place and size in points, its middle, the thickness of a light line and the colour.
 #[derive(Clone, Copy)]
@@ -255,10 +210,16 @@ struct Pen {
 }
 
 impl Pen {
-    fn new(cell: Bounds<Pixels>, color: Hsla, scale: f32) -> Pen {
+    fn new(cell: Bounds<Pixels>, light: Pixels, color: Hsla, scale: f32) -> Pen {
         let (x, y, w, h) = (f32::from(cell.origin.x), f32::from(cell.origin.y), f32::from(cell.size.width), f32::from(cell.size.height));
-        let mut pen = Pen { x, y, w, h, scale, light: (w / 8.0).round().max(1.0 / scale), cx: 0.0, cy: 0.0, color };
-        (pen.cx, pen.cy) = (pen.snap(x + w / 2.0), pen.snap(y + h / 2.0));
+        let light = f32::from(light);
+        let mut pen = Pen { x, y, w, h, scale, light, cx: 0.0, cy: 0.0, color };
+        // A line that can't lie in the middle lies a pixel to the left and up on the Mac, to the right and down on Windows.
+        let middle = |from: f32, long: f32| {
+            let free = (long * scale).round() - (light * scale).round();
+            pen.snap(from) + (if cfg!(windows) { (free / 2.0).ceil() } else { (free / 2.0).floor() }) / scale + light / 2.0
+        };
+        (pen.cx, pen.cy) = (middle(x, w), middle(y, h));
         pen
     }
 
@@ -343,29 +304,53 @@ impl Pen {
         }
     }
 
+    /// From corner to corner. The Mac's is a pixel thicker than a light line and reaches half a pixel past the corners.
+    fn slanted(&self, (rises, falls): (bool, bool), window: &mut Window) {
+        let Pen { w, h, scale, .. } = *self;
+        let (x, y) = (self.snap(self.x), self.snap(self.y));
+        let (thick, past) = if cfg!(windows) { (self.light, (0.0, 0.0)) } else {
+            let line = self.light * scale;
+            ((if line > 1.0 { line + 1.0 } else { line }) / scale, ((w / h).min(1.0) * 0.5 / scale, (h / w).min(1.0) * 0.5 / scale))
+        };
+        let (left, right, top, bottom) = (px(x - past.0), px(x + w + past.0), px(y - past.1), px(y + h + past.1));
+        for (from, to) in [rises.then_some((point(left, bottom), point(right, top))), falls.then_some((point(left, top), point(right, bottom)))].into_iter().flatten() {
+            let mut path = PathBuilder::stroke(px(thick));
+            path.move_to(from);
+            path.line_to(to);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, self.color);
+            }
+        }
+    }
+
     fn dashed(&self, (n, heavy, horizontal): (u8, bool, bool), window: &mut Window) {
         let Pen { x, y, w, h, cx, cy, light, scale, .. } = *self;
-        // Gaps are at most half the cell. A horizontal line keeps half a gap
-        // at each end and a vertical one its gap below, so neighbors tile evenly.
-        let t = if heavy { light * 2.0 } else { light };
-        let (len, from) = if horizontal { (w, x) } else { (h, y) };
-        let gap = (len / (2.0 * n as f32)).min(light.max(4.0 / scale));
-        let dash = (len - gap * n as f32) / n as f32;
-        let mut at = from + if horizontal { gap / 2.0 } else { 0.0 };
-        for _ in 0..n {
+        // In whole pixels. Gaps are at most half the cell; a horizontal line keeps half a gap at each end and a vertical one
+        // its gap below, so neighbors tile evenly. What doesn't divide goes to the first dashes.
+        let t = if heavy { light * HEAVY } else { light };
+        let (from, to) = if horizontal { (x, x + w) } else { (y, y + h) };
+        let from = (from * scale).round() as i32;
+        let (len, n, line) = ((to * scale).round() as i32 - from, n as i32, (light * scale).round() as i32);
+        let wanted = if n > 2 { line.max(4) } else if heavy || !horizontal { line * 2 } else { line };
+        let gap = (len / (2 * n)).min(wanted);
+        let (dash, more) = ((len - gap * n) / n, (len - gap * n) % n);
+        let mut at = from + if horizontal { gap / 2 } else { 0 };
+        for i in 0..n {
+            let end = at + dash + i32::from(i < more);
+            let (a, b) = (at as f32 / scale, end as f32 / scale);
             if horizontal {
-                self.rect(window, at, cy - t / 2.0, at + dash, cy + t / 2.0);
+                self.rect(window, a, cy - t / 2.0, b, cy + t / 2.0);
             } else {
-                self.rect(window, cx - t / 2.0, at, cx + t / 2.0, at + dash);
+                self.rect(window, cx - t / 2.0, a, cx + t / 2.0, b);
             }
-            at += dash + gap;
+            at = end + gap;
         }
     }
 
     /// Lines from the middle: `dirs` up, right, down, left, each 0 none, 1 light, 2 heavy, 3 double.
     fn crossing(&self, dirs: [u8; 4], window: &mut Window) {
         let Pen { x, y, w, h, cx, cy, light, .. } = *self;
-        let thick = |k: u8| if k == 2 { light * 2.0 } else { light };
+        let thick = |k: u8| if k == 2 { light * HEAVY } else { light };
         // Where a line along an arm starts, measured from the center toward the
         // arm: `before` and `after` are the crossing arms on this line's side and
         // the other side. Negative reaches past the center so joins close.
@@ -393,7 +378,8 @@ impl Pen {
                 vec![(0.0, thick(k), a, b)]
             };
             for (off, t, before, after) in lines {
-                let near = start(before, after, k == 3);
+                // A lone arm at a double line begins at the line on its side.
+                let near = if k != 3 && after == 3 && dirs[(i + 2) % 4] == 0 { light / 2.0 } else { start(before, after, k == 3) };
                 let (c, edge) = if horizontal { (cx, if sign > 0.0 { x + w } else { x }) } else { (cy, if sign > 0.0 { y + h } else { y }) };
                 let from = c + sign * near;
                 let (a0, a1) = if sign > 0.0 { (from, edge) } else { (edge, from) };
@@ -413,10 +399,10 @@ impl Pen {
 /// font has those codes (on Linux, sometimes digits).
 fn powerline(c: char, (x, y, w, h): (f32, f32, f32, f32), line: f32, color: Hsla, window: &mut Window) {
     let solid = (c as u32).is_multiple_of(2);
-    // A solid shape reaches a device pixel past its cell's sides, so its flat
-    // edge meets the neighbor's color without an anti-aliased seam.
+    // A solid shape's flat side reaches a device pixel past its cell, so it meets the neighbor's color without a seam.
     let ext = if solid { 1.0 / window.scale_factor() } else { 0.0 };
-    let p = |px_: f32, py_: f32| point(px(x + px_ * w + (px_ - 0.5) * 2.0 * ext), px(y + py_ * h));
+    let flat_left = matches!(c, '\u{E0B0}' | '\u{E0B4}' | '\u{E0B8}' | '\u{E0BC}');
+    let p = |px_: f32, py_: f32| point(px(x + px_ * w + if flat_left { (px_ - 1.0) * ext } else { px_ * ext }), px(y + py_ * h));
     let mut path = if solid { PathBuilder::fill() } else { PathBuilder::stroke(px(line)) };
     // Half an ellipse filling the cell: four quarter arcs as cubics.
     const K: f32 = 0.552_284_8;

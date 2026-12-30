@@ -180,8 +180,8 @@ impl Store {
         cx.notify();
     }
 
-    /// Displays one of yours beside your name (`None`: none).
-    pub fn feature(&mut self, id: Option<String>, quiet: bool, cx: &mut Context<Self>) {
+    /// Displays one of yours beside your name (`None`: none); done once the server has answered.
+    pub fn feature(&mut self, id: Option<String>, quiet: bool, cx: &mut Context<Self>) -> Task<()> {
         let name = id.as_deref().and_then(|i| self.mine.as_ref().map(|m| (i, m))).and_then(|(i, m)| list(m, "badges").iter().find(|b| js(b, "id") == i).map(|b| art::name(&js(b, "id"), &js(b, "name"), cx)));
         let want = id.clone();
         let task = online::ask(cx, move |c| orbiterm_cloud::badges::feature(c, want.as_deref()));
@@ -210,7 +210,6 @@ impl Store {
                 }
             });
         })
-        .detach();
     }
 }
 
@@ -230,7 +229,7 @@ fn display_item(b: &Badge, cx: &mut App) -> menu::Item {
     let picker = all.picker.clone();
     menu::Item::new(t(if off { "badges.menu.off" } else { "badges.menu.on" }), move |window, cx| match &picker {
         Some(f) => f(pick.clone(), window, cx),
-        None => store.update(cx, |s, cx| s.feature(pick.clone(), false, cx)),
+        None => store.update(cx, |s, cx| s.feature(pick.clone(), false, cx)).detach(),
     })
 }
 
@@ -280,7 +279,10 @@ impl Inventory {
         let store = store(cx);
         let sub = cx.observe(&store, |_, _, cx| cx.notify());
         let owner = owner.to_owned();
-        store.update(cx, |s, cx| if is_self { s.want_mine(cx) } else { s.load_of(&owner, cx) });
+        // Somebody else's come with their profile (`ingest`).
+        if is_self {
+            store.update(cx, |s, cx| s.want_mine(cx));
+        }
         let medal = cx.new(|cx| Medal::new(store.clone(), cx));
         Inventory { owner, is_self, store, menu: None, medal, width: Rc::default(), head: None, dim: false, star: Default::default(), _sub: sub }
     }
@@ -396,7 +398,7 @@ impl Render for Inventory {
         let all = self.store.read(cx);
         let mine = all.mine();
         let data = if is_self { mine } else { all.others.get(&self.owner).map(|(_, v)| v) };
-        let note = |text: String| div().py(p(8.0)).text_color(c("txt3")).font_family(common::sans()).child(text);
+        let note = |text: String| div().px(p(8.0)).py(p(18.0)).text_color(c("dim")).font_family(common::sans()).child(text);
         let root = div().relative().flex().flex_col().min_w_0().child(common::measure(&self.width));
         let Some(data) = data else { return root.child(note(t("badges.loading"))) };
         if data.get("error").is_some() {

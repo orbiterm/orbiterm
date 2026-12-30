@@ -153,7 +153,8 @@ impl MainWindow {
         let hub = self.hub.read(cx);
         let Some(s) = hub.sessions().iter().find(|s| s.id == id) else { return };
         if !s.live {
-            return hub.engine.dismiss(&id, None);
+            hub.engine.dismiss(&id, None);
+            return self.chats.update(cx, |chats, cx| chats.end_card(&id, cx));
         }
         let own = s.host.as_deref() == Some("app");
         let tty = s.tty.as_deref().map(|t| format!(" ({})", t.replace("/dev/", ""))).unwrap_or_default();
@@ -192,6 +193,7 @@ impl MainWindow {
             _ => {}
         }
         self.hub.read(cx).engine.dismiss(id, pid);
+        self.chats.update(cx, |chats, cx| chats.end_card(id, cx));
     }
 
     /// Chats to the trash, where they stay 30 days. Running ones stay: they are ended first.

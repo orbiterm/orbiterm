@@ -39,7 +39,25 @@ impl MapView {
             let body = div().flex().flex_col().items_center().child(head).children((!far && !last.is_empty()).then(|| words(halo(last).within(pt(130.0)), 9.0, rgba(0xf5ebe09e).into(), false)));
             out.push(self.word(at, false, body).into_any_element());
         }
-        for s in &w.sessions {
+        self.session_names(far, now, &mut out, cx);
+        self.ship_names(far, &mut out);
+        self.box_names(&mut out);
+        for l in &w.bolt_labels {
+            let Some(at) = self.px(l.pos) else { continue };
+            let [r, g, b] = l.color.to_srgb();
+            out.push(div().absolute().left(pt(at.0 + 9.0)).bottom(pt(self.size.1 - at.1 + 6.0)).opacity(l.opacity).whitespace_nowrap().child(glow(l.text.clone(), 10.0, Hsla::from(Rgba { r, g, b, a: 1.0 }), false)).into_any_element());
+        }
+        if w.state.as_ref().is_some_and(|s| s.sessions.is_empty()) {
+            if let Some(at) = self.px(-w.cam.up * (k::CORE_R * 1.7)) {
+                out.push(self.word(at, false, glow("no Claude Code session in the last 30 min".into(), 10.0, c("dim"), false)).into_any_element());
+            }
+        }
+        out
+    }
+
+    /// A session's title, what floats up from it, and its subagents' names.
+    fn session_names(&self, far: bool, now: f64, out: &mut Vec<AnyElement>, cx: &mut Context<Self>) {
+        for s in &self.world.sessions {
             if s.label_vis {
                 if let Some(at) = self.px(s.label_pos) {
                     let title = format!("{}{}", if s.s.worktree { "\u{2387} " } else { "" }, clip(if !s.s.title.is_empty() { &s.s.title } else if !s.s.last_prompt.is_empty() { &s.s.last_prompt } else { &s.s.cwd }, 32));
@@ -83,6 +101,11 @@ impl MapView {
                 out.push(self.word(at, false, div().whitespace_nowrap().px(pt(4.0)).bg(rgba(0x080414d1)).text_color(rgba(0xd6c3ffff)).text_size(pt(8.0)).child(shown)).into_any_element());
             }
         }
+    }
+
+    /// The plain terminals' names.
+    fn ship_names(&self, far: bool, out: &mut Vec<AnyElement>) {
+        let w = &self.world;
         for sh in &w.ships {
             if sh.dying != 0.0 || (far && sh.home_kind != Some("park")) {
                 continue;
@@ -97,7 +120,11 @@ impl MapView {
             let body = div().flex().flex_col().items_center().child(glow(name, 9.0, head, bold)).child(glow(sub, 9.0, rest, false));
             out.push(self.word(at, false, body).into_any_element());
         }
-        for b in &w.boxes {
+    }
+
+    /// What eats the processor, over its box.
+    fn box_names(&self, out: &mut Vec<AnyElement>) {
+        for b in &self.world.boxes {
             if b.dying != 0.0 {
                 continue;
             }
@@ -113,17 +140,6 @@ impl MapView {
                 .child(words(alarm(i18n::tp("orbit.cpu", &[("n", &b.r.cpu.round().to_string())])), 10.0, rgba(0xffb3a6ff).into(), false));
             out.push(self.word(at, true, body).into_any_element());
         }
-        for l in &w.bolt_labels {
-            let Some(at) = self.px(l.pos) else { continue };
-            let [r, g, b] = l.color.to_srgb();
-            out.push(div().absolute().left(pt(at.0 + 9.0)).bottom(pt(self.size.1 - at.1 + 6.0)).opacity(l.opacity).whitespace_nowrap().child(glow(l.text.clone(), 10.0, Hsla::from(Rgba { r, g, b, a: 1.0 }), false)).into_any_element());
-        }
-        if w.state.as_ref().is_some_and(|s| s.sessions.is_empty()) {
-            if let Some(at) = self.px(-w.cam.up * (k::CORE_R * 1.7)) {
-                out.push(self.word(at, false, glow("no Claude Code session in the last 30 min".into(), 10.0, c("dim"), false)).into_any_element());
-            }
-        }
-        out
     }
 
     /// The tip of what the pointer is on, beside it: on its other side where it would not fit. None while the camera

@@ -76,6 +76,7 @@ pub(super) fn cross(id: impl Into<ElementId>, name: String, note: String, takes:
 }
 
 /// The frame of a field (`.pe-field`): lit while it has the keys, red while what is in it is wrong.
+#[track_caller]
 pub(super) fn field(on: bool, bad: bool) -> Div {
     let edge: Hsla = if bad { rgb(ERR).into() } else { c("accent") };
     div()

@@ -8,6 +8,7 @@ mod compose;
 mod files;
 mod parts;
 mod quick;
+mod still;
 mod video;
 pub mod restrictions;
 

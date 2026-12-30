@@ -65,25 +65,18 @@ impl Shut {
 impl Folded {
     /// All of its terminals, the ones closed in it too.
     fn terminals(&self) -> Vec<EntityId> {
-        let mut ids: Vec<EntityId> = self.shut.iter().flat_map(|(_, s)| s.terminals()).collect();
-        self.tabs.iter().for_each(|t| t.0.leaves(&mut ids));
-        ids
+        self.shut.iter().flat_map(|(_, s)| s.terminals()).chain(self.tabs.iter().flat_map(|t| t.0.ids())).collect()
     }
 
     fn tab_of(&self, id: EntityId) -> Option<usize> {
-        self.tabs.iter().position(|(root, _)| {
-            let mut ids = Vec::new();
-            root.leaves(&mut ids);
-            ids.contains(&id)
-        })
+        self.tabs.iter().position(|(root, _)| root.ids().contains(&id))
     }
 
     /// Lets go of the terminals that are none of these.
     fn keep_only(&mut self, here: &[EntityId]) {
         let (was_front, mut at) = (self.front, 0);
         self.tabs.retain_mut(|(root, active)| {
-            let mut ids = Vec::new();
-            root.leaves(&mut ids);
+            let ids = root.ids();
             let stay: Vec<EntityId> = ids.iter().copied().filter(|id| here.contains(id)).collect();
             if !stay.is_empty() {
                 ids.iter().filter(|id| !stay.contains(id)).for_each(|gone| _ = root.remove(*gone));
@@ -161,8 +154,7 @@ impl Workspace {
         if !self.bring_back(id) {
             return;
         }
-        let mut rest = Vec::new();
-        root.leaves(&mut rest);
+        let mut rest = root.ids();
         rest.retain(|other| *other != id);
         let near = root.beside(id);
         let same = |t: &Tab| {
@@ -199,12 +191,7 @@ impl Workspace {
             return (self.tabs.iter().filter(|t| t.page.is_none()).map(Tab::panes).collect(), self.number);
         }
         let closed = self.shut.iter().find_map(|(_, s)| if let Shut::Window(f) = s { f.tab_of(id).map(|_| f) } else { None });
-        let leaves = |root: &Node| {
-            let mut ids = Vec::new();
-            root.leaves(&mut ids);
-            ids
-        };
-        closed.map_or_else(Default::default, |f| (f.tabs.iter().map(|(root, _)| leaves(root)).collect(), f.number))
+        closed.map_or_else(Default::default, |f| (f.tabs.iter().map(|(root, _)| root.ids()).collect(), f.number))
     }
 
     /// The ones that were closed out of the window with this number and wait here.
@@ -297,8 +284,7 @@ impl Workspace {
         let Contents { folded, mut panes } = contents;
         let front = folded.front;
         for (root, active) in folded.tabs {
-            let mut ids = Vec::new();
-            root.leaves(&mut ids);
+            let ids = root.ids();
             let (own, rest) = panes.into_iter().partition(|p| ids.contains(&p.view.entity_id()));
             panes = rest;
             self.load(Cargo { root, active, panes: own, own: None }, Spot::Tab(None), window, cx);
@@ -320,8 +306,7 @@ impl Workspace {
         let mut out = Vec::new();
         for (_, shut) in &self.shut {
             let Shut::Window(Folded { tabs, front, .. }) = shut else { continue };
-            let mut ids: Vec<EntityId> = tabs.get(*front).map(|t| t.1).into_iter().collect();
-            tabs.iter().for_each(|t| t.0.leaves(&mut ids));
+            let ids: Vec<EntityId> = tabs.get(*front).map(|t| t.1).into_iter().chain(tabs.iter().flat_map(|t| t.0.ids())).collect();
             out.extend(ids.iter().find_map(|id| left.iter().find(|p| p.view.entity_id() == *id)).copied());
             left.retain(|p| !ids.contains(&p.view.entity_id()));
         }

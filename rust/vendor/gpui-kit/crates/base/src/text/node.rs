@@ -441,7 +441,7 @@ impl BlockNode {
     }
 
     /// Whether this block shows nothing: a link definition, a comment, a `<br>`.
-    fn draws_nothing(&self) -> bool {
+    pub(super) fn draws_nothing(&self) -> bool {
         match self {
             Self::Definition { .. } | Self::Break { .. } | Self::Unknown => true,
             Self::Root { children, .. } => children.iter().all(Self::draws_nothing),
@@ -823,6 +823,8 @@ pub struct TextMark {
     pub strikethrough: bool,
     pub underline: bool,
     pub code: bool,
+    /// ORBITERM: a key (`<kbd>`), drawn as one on a page (`page.rs`).
+    pub key: bool,
     /// Highlight (`<mark>`) the text with this background color.
     ///
     /// `None` means the text is not highlighted.
@@ -856,6 +858,11 @@ impl TextMark {
         self
     }
 
+    pub(super) fn key(mut self) -> Self {
+        self.key = true;
+        self
+    }
+
     /// Mark the text as highlighted (`<mark>`) with the given background color.
     pub fn highlight(mut self, color: Hsla) -> Self {
         self.highlight = Some(color);
@@ -873,6 +880,7 @@ impl TextMark {
         self.strikethrough |= other.strikethrough;
         self.underline |= other.underline;
         self.code |= other.code;
+        self.key |= other.key;
         if other.highlight.is_some() {
             self.highlight = other.highlight;
         }
@@ -1814,8 +1822,7 @@ impl Paragraph {
                 if let Some(link_mark) = style.link.clone() {
                     let link = node_cx.link(&link_mark, cx);
                     if link.is_some() {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        link_look(&mut highlight.style, style.bold, &node_cx.style);
                     }
                     links.push((inner_range.clone(), link_mark));
                     replaced.push(link);
@@ -2709,7 +2716,6 @@ impl CodeBlock {
         cx: &mut App,
     ) -> AnyElement {
         let style = &node_cx.style;
-        let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
         // The language sits quietly in the top-right corner, where custom
         // actions go instead when the caller provides them; the top padding
         // keeps the first line clear of it. Like the actions, it stays out of
@@ -2747,26 +2753,7 @@ impl CodeBlock {
             .line_height(relative(1.6))
             .relative()
             .refine_style(&style.code_block())
-            .child(
-                Inline::new(
-                    self.state.clone(),
-                    vec![],
-                    fade_highlights(
-                        node_cx
-                            .code_block_highlighter
-                            .as_ref()
-                            .map(|highlighter| self.highlighted_styles(highlighter))
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|(range, style)| (range, InlineHighlight::from(style)))
-                            .collect(),
-                        node_cx.stream_fades(leaf_key),
-                    ),
-                    node_cx.link_click_handler.clone(),
-                )
-                .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
-                .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len())),
-            );
+            .child(self.text_element(node_cx));
         let actions = node_cx.code_block_actions.clone().map(|actions| {
             div()
                 .id("actions")
@@ -2827,6 +2814,29 @@ impl CodeBlock {
                 style.paragraph_gap()
             },
         )
+    }
+
+    /// The code itself, in its colours.
+    pub(super) fn text_element(&self, node_cx: &NodeContext) -> Inline {
+        let leaf_key = self.span.map(|span| TextLeafKey::block(span.start));
+        Inline::new(
+            self.state.clone(),
+            vec![],
+            fade_highlights(
+                node_cx
+                    .code_block_highlighter
+                    .as_ref()
+                    .map(|highlighter| self.highlighted_styles(highlighter))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
+                    .collect(),
+                node_cx.stream_fades(leaf_key),
+            ),
+            node_cx.link_click_handler.clone(),
+        )
+        .range_backgrounds(node_cx.range_backgrounds(leaf_key).to_vec())
+        .reveal(node_cx.reveal_at(leaf_key, 0, self.code().len()))
     }
 }
 
@@ -2963,6 +2973,7 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
     let mut highlight = HighlightStyle::default();
     if mark.bold {
         highlight.font_weight = Some(FontWeight::BOLD);
+        highlight.color = node_cx.style.page().map(|page| page.strong);
     }
     if mark.italic {
         highlight.font_style = Some(FontStyle::Italic);
@@ -3009,6 +3020,14 @@ fn mark_highlight(mark: &TextMark, node_cx: &NodeContext, cx: &App) -> InlineHig
         if color.a > 0.0 {
             highlight.color = Some(mark_text_color(color, cx.theme().tokens.colors.background));
         }
+    }
+    if let Some(page) = node_cx.style.page().filter(|_| mark.key) {
+        return InlineHighlight {
+            style: highlight,
+            font_family: page.key.text.font_family.clone(),
+            font_size_scale: Some(0.85),
+            code_style: Some(page.key.clone()),
+        };
     }
     InlineHighlight {
         style: highlight,
@@ -3066,7 +3085,7 @@ impl Paragraph {
     /// `fade_key` names this paragraph's text for the streamed fade-in and
     /// for range highlights; the owning block supplies it because a heading
     /// or table cell paragraph carries no span of its own.
-    fn render(
+    pub(super) fn render(
         &self,
         fade_key: Option<TextLeafKey>,
         node_cx: &NodeContext,
@@ -3180,8 +3199,7 @@ impl Paragraph {
                     if let Some(link_mark) = style.link.as_ref()
                         && let Some(link) = node_cx.link(link_mark, cx)
                     {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        link_look(&mut highlight.style, style.bold, &node_cx.style);
                         links.push((inner_range.clone(), link));
                     }
 
@@ -3271,7 +3289,7 @@ impl Paragraph {
             || self
                 .children
                 .iter()
-                .any(|child| child.marks.iter().any(|(_, mark)| mark.code))
+                .any(|child| child.marks.iter().any(|(_, mark)| mark.code || mark.key))
     }
 
     /// The items an inline flow lays out for this paragraph. The text comes
@@ -3328,8 +3346,7 @@ impl Paragraph {
                     object_style = object_style.highlight(mark_highlight(mark, node_cx, cx).style);
                     if let Some(link) = mark.link.as_ref().and_then(|link| node_cx.link(link, cx)) {
                         object_link = Some(link);
-                        object_style.color = Some(node_cx.style.link());
-                        object_style.underline = Some(link_underline(&node_cx.style));
+                        link_look(&mut object_style, mark.bold, &node_cx.style);
                     }
                 }
                 let rendered_node = node.clone();
@@ -3447,8 +3464,7 @@ impl Paragraph {
                 if let Some(link_mark) = &style.link {
                     let link = node_cx.link(link_mark, cx);
                     if let Some(link) = &link {
-                        highlight.style.color = Some(node_cx.style.link());
-                        highlight.style.underline = Some(link_underline(&node_cx.style));
+                        link_look(&mut highlight.style, style.bold, &node_cx.style);
                         links.push((inner_range.clone(), link.clone()));
                     }
                     written.push((link_mark.clone(), link));
@@ -3481,8 +3497,18 @@ impl Paragraph {
 /// source start, which is unique across a parsed Markdown document. The HTML
 /// parser records no spans, so its blocks fall back to their index among
 /// their siblings: unique among them, though not across nesting levels.
-fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
+pub(super) fn block_element_id(kind: &'static str, span: Option<Span>, ix: usize) -> ElementId {
     (kind, span.map_or(ix, |span| span.start)).into()
+}
+
+/// ORBITERM: a link's look over its words' own. On a page strong words keep their colour, and the line comes with the
+/// pointer (`Inline`).
+fn link_look(look: &mut HighlightStyle, bold: bool, style: &TextViewStyle) {
+    let page = style.page().is_some();
+    if !(page && bold) {
+        look.color = Some(style.link());
+    }
+    look.underline = (!page).then(|| link_underline(style));
 }
 
 /// A link's underline: a hairline in a translucent link color, so a run of
@@ -3501,7 +3527,7 @@ fn link_underline(style: &TextViewStyle) -> gpui::UnderlineStyle {
 ///
 /// Resolved once per frame into the context; a context built without it
 /// (as in tests) resolves it from the window.
-fn body_font_size(node_cx: &NodeContext, window: &Window) -> Pixels {
+pub(super) fn body_font_size(node_cx: &NodeContext, window: &Window) -> Pixels {
     if node_cx.body_font_size > Pixels::ZERO {
         node_cx.body_font_size
     } else {
@@ -3529,7 +3555,7 @@ const HEADING_BOTTOM_GAP: f32 = 0.35;
 
 /// The size a heading renders at, including one a caller's heading
 /// refinement pins, which its gaps follow.
-fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
+pub(super) fn heading_size(level: u8, node_cx: &NodeContext, window: &Window) -> Pixels {
     node_cx.style.heading(level).text.font_size.map_or_else(
         || body_font_size(node_cx, window) * heading_metrics(level).0,
         |size| size.to_pixels(window.rem_size()),
@@ -3590,7 +3616,7 @@ struct TableColumn {
 
 /// Horizontal padding of a table cell: `px_3` unless `style.table_cell`
 /// sets it.
-fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
+pub(super) fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
     let padding = &style.table_cell().padding;
     let side = |length: Option<DefiniteLength>| match length {
         Some(DefiniteLength::Absolute(length)) => f32::from(length.to_pixels(rem_size)),
@@ -3599,7 +3625,7 @@ fn table_cell_padding_x(style: &TextViewStyle, rem_size: Pixels) -> f32 {
     side(padding.left) + side(padding.right)
 }
 
-const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
+pub(super) const CELL_PAD_PX: f32 = 24.0; // px_3 horizontal padding
 const CELL_MIN_PX: f32 = 48.0;
 const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the last
 
@@ -3607,7 +3633,7 @@ const CELL_BORDER_PX: f32 = 1.0; // border_r_1 drawn by every column but the las
 /// shaped with the runs the cell renders with, plus the cell's padding and
 /// border. Never capped: a cap would clip overflowing text *and* leave it
 /// outside the scrollable width, making it unreachable.
-fn measure_table_columns(
+pub(super) fn measure_table_columns(
     table: &Table,
     col_count: usize,
     node_cx: &NodeContext,
@@ -3680,7 +3706,8 @@ fn measure_table_text_columns(
     window: &mut Window,
     cx: &mut App,
 ) -> (Vec<f32>, Vec<(usize, usize)>) {
-    let mut col_w = vec![CELL_MIN_PX; col_count];
+    // ORBITERM: a page's table has no least width.
+    let mut col_w = vec![if node_cx.style.page().is_some() { 0. } else { CELL_MIN_PX }; col_count];
     let mut custom_cells = Vec::new();
     for (row_ix, row) in table.children.iter().enumerate() {
         let text_style = text_styles.row(row_ix);

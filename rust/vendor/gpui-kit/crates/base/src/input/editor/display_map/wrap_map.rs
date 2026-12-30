@@ -139,6 +139,10 @@ impl WrapMap {
         self.wrapper.set_tab_size(tab_size, cx)
     }
 
+    pub(super) fn set_rooms(&mut self, rooms: Option<&crate::input::RoomsOf>, cx: &mut App) -> bool {
+        self.wrapper.set_rooms(rooms, cx)
+    }
+
     /// See [`super::DisplayMap::prepare_wrap_width`].
     pub(super) fn prepare_wrap_width(&mut self, wrap_width: Pixels) {
         self.wrapper.prepare_wrap_width(wrap_width);

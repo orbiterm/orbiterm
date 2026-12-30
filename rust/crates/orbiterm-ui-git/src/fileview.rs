@@ -19,7 +19,7 @@ use gpui::*;
 use gpui_base::input::{
     Diagnostic, DiagnosticSeverity, Editor as EditorView, EditorState, InputAccessibility, InputEditorStyle, InputEvent, Redo, RopeExt, TabSize, Undo,
 };
-use gpui_base::text::{CodeBlock, TextView, TextViewState, TextViewStyle};
+use gpui_base::text::{CodeBlock, PageStyle, TextView, TextViewState, TextViewStyle};
 use orbiterm_base::text::percent_decode;
 use orbiterm_base::{t, tp};
 use orbiterm_git::editor::{Banner, Editor, Href, Mode, Next, Place};
@@ -121,6 +121,7 @@ impl FileView {
         let tools = cx.new(|cx| {
             let mut tools = Tools::new(state.clone(), window, cx);
             tools.tab = indent.tab_size;
+            tools.outside = true;
             let syntax = syntax.clone();
             tools.brackets = Some(Rc::new(move |row| syntax.try_borrow().map(|s| s.brackets(row)).unwrap_or_default()));
             tools
@@ -286,6 +287,15 @@ impl FileView {
     /// The bar that asks for a line (the status bar's place, ⌃G).
     pub fn open_goto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tools.update(cx, |t, cx| t.open_goto(window, cx));
+    }
+
+    /// The find bar, for the file that comes in front after this one.
+    pub(crate) fn give_bar(&mut self, cx: &mut Context<Self>) -> code::Kept {
+        self.tools.update(cx, |t, cx| t.give_bar(cx))
+    }
+
+    pub(crate) fn take_bar(&mut self, bar: code::Kept, window: &mut Window, cx: &mut Context<Self>) {
+        self.tools.update(cx, |t, cx| t.take_bar(bar, window, cx));
     }
 
     pub(crate) fn go_to(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {

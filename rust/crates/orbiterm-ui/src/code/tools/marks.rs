@@ -1,7 +1,7 @@
 //! What is lit in the text and marked beside it: the cursor's word, the other places of the selected text, the brackets at the
 //! cursor, what the find bar found, the line to go to, the page's own problems.
 use super::super::brackets::pair;
-use super::edge::{Lane, Marks, lines};
+use super::edge::{Boxes, Lane, Lit, Marks, lines};
 use super::guides::Guides;
 use super::*;
 
@@ -107,9 +107,6 @@ impl Tools {
         let others: Vec<_> = self.same.others(&self.sel).cloned().collect();
         lit.extend(near(&others, at).iter().map(|r| filled(r, ca("selection", 0.133))));
         lit.extend(near(&self.words.0, at).iter().map(|r| filled(r, c("code-fg").opacity(0.078))));
-        for r in self.pairs.iter().flat_map(|p| &p.places) {
-            lit.extend([filled(r, ca("accent", 0.133)), RangeDecoration::new(r.clone()).with_color(ca("accent", 0.533))]);
-        }
         self.lit.set(lit, cx);
         self.mark(cx);
     }
@@ -144,25 +141,28 @@ impl Tools {
         self.mark(cx);
     }
 
-    /// What is under the text: the lines lit (the cursor's, those looked through, the one the find bar or go to line has gone to) and the
-    /// guides. The page puts this before its editor.
+    /// What is under the text: the lines lit (the cursor's, those looked through, the one the find bar or go to line has gone to), the boxes
+    /// at the brackets and the guides. The page puts this before its editor.
     pub fn under(&self, cx: &App) -> impl IntoElement + use<> {
         let s = self.state.read(cx);
         let row = |at: usize| s.text().offset_to_point(at.min(s.text().len())).row;
         let rows = |r: &Range<usize>| row(r.start)..row(r.end) + 1;
-        let mut lit: Vec<(Range<usize>, Hsla)> = vec![];
+        let mut lit: Vec<Lit> = vec![];
         if self.sel.iter().all(Range::is_empty) {
             let mut at: Vec<_> = s.selected_ranges().iter().map(rows).collect();
             at.dedup();
-            lit.extend(at.into_iter().map(|r| (r, c("code-fg").opacity(0.04))));
+            let more = if self.outside { 4.0 } else { 0.0 };
+            lit.extend(at.into_iter().map(|lines| Lit { lines, color: c("code-fg").opacity(0.04), more }));
         }
-        let gone = |r: Range<usize>| (r, white().opacity(0.043));
+        let gone = |lines: Range<usize>| Lit { lines, color: white().opacity(0.043), more: 0.0 };
         if let Some(f) = &self.find {
-            lit.extend(self.scopes(cx).iter().map(|r| (rows(r), rgba(0x3a3d4166).into())));
+            lit.extend(self.scopes(cx).iter().map(|r| Lit { lines: rows(r), color: rgba(0x3a3d4166).into(), more: 0.0 }));
             lit.extend(f.now.map(|i| gone(rows(&f.found[i]))));
         }
         lit.extend(self.goto.as_ref().and_then(|g| g.line).map(|line| gone(line..line + 1)));
         let letter = f64::from(self.placed.letter / self.placed.scale.max(f32::EPSILON));
-        lines(self.state.clone(), self.edge.clone(), lit, Guides { tab: self.tab, letter, at: row(s.cursor()) })
+        let spots = Spots { places: self.find.as_ref().map_or(vec![], |f| f.spots()), letter, more: if self.outside { 2.0 } else { 0.0 } };
+        let boxes = Boxes { places: self.pairs.iter().flat_map(|p| p.places.clone()).collect(), more: if self.outside { 2.0 } else { 0.0 } };
+        lines(self.state.clone(), self.edge.clone(), lit, boxes, spots, Guides { tab: self.tab, letter, at: row(s.cursor()) }, self.placed.square)
     }
 }

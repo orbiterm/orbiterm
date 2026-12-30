@@ -84,8 +84,12 @@ pub struct ChatsView {
     over: Option<SharedString>,
     /// When each live card came.
     came: HashMap<String, Instant>,
+    /// The live cards whose sessions were told to end.
+    ending: HashSet<String>,
     /// What moves right now, and how many such moves there were: each is an animation of its own.
     moving: Option<moves::Moving>,
+    /// What is done once it is there.
+    after: Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>,
     turn: usize,
     /// How often the fold bar has dropped in.
     dropped: usize,
@@ -158,7 +162,9 @@ impl ChatsView {
             scm,
             over: None,
             came: HashMap::new(),
+            ending: HashSet::new(),
             moving: None,
+            after: None,
             turn: 0,
             dropped: 0,
             fs: px(13.0),
@@ -354,7 +360,8 @@ impl ChatsView {
     }
 
     /// The ring around where the keys are; it brings itself into sight after a step.
-    fn ring(&self, stop: &Stop) -> Option<AnyElement> {
+    /// `outline: 2px`, `off` px outside of what has corners of `corner` (inside its border, if it has one: that counts too).
+    fn ring(&self, stop: &Stop, corner: Pixels, off: f32) -> Option<AnyElement> {
         if !self.keyboard || self.at.as_ref() != Some(stop) {
             return None;
         }
@@ -378,7 +385,9 @@ impl ChatsView {
             },
             |_, _, _, _| {},
         );
-        Some(div().absolute().inset_0().border_2().border_color(c("accent-soft")).rounded(em(0.35)).child(seen.size_full()).into_any_element())
+        let out = px(off + 2.0);
+        let round = if corner > px(0.0) { corner + out } else { corner };
+        Some(div().absolute().inset(-out).border_2().border_color(c("accent-soft")).rounded(round).child(seen.size_full()).into_any_element())
     }
 
     /// The chat of a live card in the list: it has one once it is saved.
@@ -539,60 +548,9 @@ impl ChatsView {
     }
 }
 
-impl Render for ChatsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::companion::unmark("side:");
-        self.fs = ui::scope::em_size(window.viewport_size().width);
-        self.keyboard = self.focus.is_focused(window) && self.menu.is_none();
-        let writes = self.search.read(cx).focus_handle(cx).is_focused(window);
-        // The field paints itself with the page's own colours otherwise, not the theme's.
-        self.search.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: c("dim"), background: black().opacity(0.004), border: black().opacity(0.004), ..InputEditorStyle::default() }));
-        let all = self.hub.read(cx).sessions();
-        let (live, any) = (all.iter().filter(|s| s.live).count(), !all.is_empty());
-        let need = all.iter().filter(|s| s.status == "waiting").count();
-        let clash = self.clashes(cx);
-        let sessions = self.cards(cx);
-        self.note_cards(&sessions, cx);
-        let cards: Vec<_> = sessions.iter().map(|s| self.card(s, clash.get(&s.id), cx)).collect();
-        let nothing_found = cards.is_empty() && !self.page.query.trim().is_empty();
-        let meta = tp("chats.meta", &[("live", &live.to_string()), ("saved", &self.list.saved.to_string())]);
-        let saved = self.saved_shown.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(cpx(1.0))
-                .when(!self.list.favorites.is_empty(), |d| {
-                    let (label, n) = view::favorites_heading(self.list.favorites.len());
-                    d.child(self.section(label, Some(n), Some(icons::STAR_FILL), None)).children(self.list.favorites.iter().map(|r| self.row(r, cx)))
-                })
-                .children(self.list.folders.iter().map(|f| self.folder(f, cx)))
-                .map(|d| match &self.list.empty {
-                    Empty::None => d,
-                    Empty::NoMatch { text, .. } => d.child(div().py(em(1.4)).px(em(0.6)).text_center().text_color(c("txt3")).child(text.clone())),
-                    Empty::Blank => d.child(self.blank(cx)),
-                })
-        });
-        let envs = self.envs.is_some().then(|| orbiterm_ui_env::side_row(cx)).flatten();
-        let body = div()
-            .id("chats-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .scroll_bar(orbiterm_ui::scroll::NONE)
-            .track_scroll(&self.scroll)
-            .px(cpx(7.0))
-            .pt(em(0.6))
-            .pb(em(1.2))
-            .when(self.saved_shown, |d| d.child(self.search_field(writes, cx)))
-            .when(self.list.picked > 0, |d| d.child(self.bulk_bar(cx)))
-            .when(!nothing_found, |d| {
-                let need = (need > 0).then(|| tp("chats.live.need", &[("n", &need.to_string())]));
-                d.child(self.section(t(if any { "chats.live.h" } else { "chats.live.none" }), any.then_some(live), None, need))
-            })
-            .child(div().flex().flex_col().gap(cpx(7.0)).children(cards))
-            .children(envs)
-            .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
-            .children(saved);
+impl ChatsView {
+    /// The panel's tag and the buttons in its header.
+    fn title_bar(&self, cx: &Context<Self>) -> (Stateful<Div>, Vec<AnyElement>) {
         let button = |id: &'static str, sign: &str, label: String| {
             div()
                 .id(id)
@@ -621,6 +579,67 @@ impl Render for ChatsView {
             .aria_label(self.fold_hint(cx))
             .tooltip(ui::tip(self.fold_hint(cx)))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
+        (tag, buttons)
+    }
+
+    /// The saved chats: favourites, folders, or why there are none.
+    fn saved(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(cpx(1.0))
+            .when(!self.list.favorites.is_empty(), |d| {
+                let (label, n) = view::favorites_heading(self.list.favorites.len());
+                d.child(self.section(label, Some(n), Some(icons::STAR_FILL), None)).children(self.list.favorites.iter().map(|r| self.row(r, cx)))
+            })
+            .children(self.list.folders.iter().map(|f| self.folder(f, cx)))
+            .map(|d| match &self.list.empty {
+                Empty::None => d,
+                Empty::NoMatch { text, .. } => d.child(div().py(em(1.4)).px(em(0.6)).text_center().text_color(c("txt3")).child(text.clone())),
+                Empty::Blank => d.child(self.blank(cx)),
+            })
+    }
+}
+
+impl Render for ChatsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::companion::unmark("side:");
+        self.fs = ui::scope::em_size(window.viewport_size().width);
+        self.keyboard = self.focus.is_focused(window) && self.menu.is_none();
+        let writes = self.search.read(cx).focus_handle(cx).is_focused(window);
+        // The field paints itself with the page's own colours otherwise, not the theme's.
+        self.search.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: c("dim"), background: black().opacity(0.004), border: black().opacity(0.004), ..InputEditorStyle::default() }));
+        let all = self.hub.read(cx).sessions();
+        let (live, any) = (all.iter().filter(|s| s.live).count(), !all.is_empty());
+        let need = all.iter().filter(|s| s.status == "waiting").count();
+        let clash = self.clashes(cx);
+        let sessions = self.cards(cx);
+        self.note_cards(&sessions, cx);
+        let cards: Vec<_> = sessions.iter().map(|s| self.card(s, clash.get(&s.id), cx)).collect();
+        let nothing_found = cards.is_empty() && !self.page.query.trim().is_empty();
+        let meta = tp("chats.meta", &[("live", &live.to_string()), ("saved", &self.list.saved.to_string())]);
+        let envs = self.envs.is_some().then(|| orbiterm_ui_env::side_row(cx)).flatten();
+        let body = div()
+            .id("chats-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .scroll_bar(orbiterm_ui::scroll::NONE)
+            .track_scroll(&self.scroll)
+            .px(cpx(7.0))
+            .pt(em(0.6))
+            .pb(em(controls::FOOT))
+            .when(self.saved_shown, |d| d.child(self.search_field(writes, cx)))
+            .when(self.list.picked > 0, |d| d.child(self.bulk_bar(cx)))
+            .when(!nothing_found, |d| {
+                let need = (need > 0).then(|| tp("chats.live.need", &[("n", &need.to_string())]));
+                d.child(self.section(t(if any { "chats.live.h" } else { "chats.live.none" }), any.then_some(live), None, need))
+            })
+            .child(div().flex().flex_col().gap(cpx(7.0)).children(cards))
+            .children(envs)
+            .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
+            .children(self.saved_shown.then(|| self.saved(cx)));
+        let (tag, buttons) = self.title_bar(cx);
         ui::panel_with(tag, meta, buttons)
             .size_full()
             .track_focus(&self.focus)

@@ -35,37 +35,45 @@ fn glide(k: f32) -> f32 {
 }
 
 impl ChatsView {
-    /// Shows `moving`, then runs `then`, which is told whether nothing else began to move meanwhile.
-    fn play(&mut self, moving: Moving, long: Duration, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static) {
+    /// Shows `moving`, then runs `then`: at once when something else begins to move meanwhile.
+    fn play(&mut self, moving: Moving, long: Duration, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
+        self.moved(cx);
         if cx.reduce_motion() {
-            return then(self, true, cx);
+            return then(self, cx);
         }
         self.turn += 1;
         let turn = self.turn;
         self.moving = Some(moving);
+        self.after = Some(Box::new(then));
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(long).await;
             let _ = this.update(cx, |this: &mut Self, cx| {
-                let last = this.turn == turn;
-                if last {
-                    this.moving = None;
+                if this.turn == turn {
+                    this.moved(cx);
+                    cx.notify();
                 }
-                then(this, last, cx);
-                cx.notify();
             });
         })
         .detach();
     }
 
+    /// What moves is there.
+    fn moved(&mut self, cx: &mut Context<Self>) {
+        self.moving = None;
+        if let Some(then) = self.after.take() {
+            then(self, cx);
+        }
+    }
+
     /// The chats and folders shrink away, then `then` takes them off the list.
     pub(super) fn leave(&mut self, keys: impl IntoIterator<Item = String>, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static) {
-        self.play(Moving::Leave(keys.into_iter().collect()), SHRINK, cx, move |this, _, cx| then(this, cx));
+        self.play(Moving::Leave(keys.into_iter().collect()), SHRINK, cx, then);
     }
 
     pub(super) fn arrive(&mut self, id: &str, star: bool, cx: &mut Context<Self>) {
         self.reveal.replace((star && self.page.query.is_empty()).then(|| (id.to_owned(), Instant::now())));
-        self.play(Moving::Arrive(id.to_owned(), star), Duration::from_millis(300), cx, |_, _, _| {});
+        self.play(Moving::Arrive(id.to_owned(), star), Duration::from_millis(300), cx, |_, _| {});
     }
 
     /// How far a live card is on its way in: 1 once it is there.
@@ -73,11 +81,18 @@ impl ChatsView {
         self.came.get(id).map_or(1.0, |at| (at.elapsed().as_secs_f32() / ARRIVE).min(1.0))
     }
 
+    /// Its session was told to end: the card fades and takes no clicks until it is gone.
+    pub fn end_card(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.ending.insert(id.to_owned());
+        cx.notify();
+    }
+
     /// Notes the cards that are new, and forgets the ones that are gone.
     pub(super) fn note_cards(&mut self, cards: &[SessionView], cx: &App) {
         let now = Instant::now();
         let calm = cx.reduce_motion();
         self.came.retain(|id, _| cards.iter().any(|s| s.id == *id));
+        self.ending.retain(|id| cards.iter().any(|s| s.id == *id));
         for s in cards {
             self.came.entry(s.id.clone()).or_insert_with(|| if calm { now.checked_sub(Duration::from_secs(1)).unwrap_or(now) } else { now });
         }
@@ -91,16 +106,15 @@ impl ChatsView {
         }
         let closing = matches!(&self.moving, Some(Moving::Shut(k)) if *k == key);
         if self.list.folders.iter().any(|f| f.key == key && !f.shut) && !closing {
-            return self.play(Moving::Shut(key), FOLD, cx, move |this, last, cx| {
-                if last {
-                    this.edit(cx, |m| m.toggle_fold(&cwd));
-                }
-            });
+            return self.play(Moving::Shut(key), FOLD, cx, move |this, cx| this.edit(cx, |m| m.toggle_fold(&cwd)));
         }
-        if !closing {
+        if closing {
+            // Opened again on its way: it never was shut.
+            self.after = None;
+        } else {
             self.edit(cx, |m| m.toggle_fold(&cwd));
         }
-        self.play(Moving::Open(key), FOLD, cx, |_, _, _| {});
+        self.play(Moving::Open(key), FOLD, cx, |_, _| {});
     }
 
     /// A folder's rows while it opens or shuts.

@@ -1,19 +1,19 @@
 //! The colours of a .env text: names, values, brackets, interpolation, numbers.
 use super::*;
-use orbiterm_ui::code::{Bracket, Brackets};
+use orbiterm_ui::code::{Bracket, Brackets, join};
 
-/// The text as the grammar and the minimap read it, and how deep in brackets each line starts.
+/// The text as the grammar and the minimap read it, each line's brackets and how many are open where it starts.
 #[derive(Default)]
 pub(super) struct Doc {
     pub(super) text: Rope,
-    pub(super) starts: Vec<u32>,
+    lines: Vec<Vec<Bracket>>,
+    starts: Vec<u32>,
 }
 
 impl Doc {
     pub(super) fn brackets(&self, row: usize) -> Brackets {
-        let Some(depth) = self.starts.get(row).copied() else { return Brackets::default() };
-        let line = self.text.slice_line(row).to_string();
-        Brackets { depth, on: brackets(&line, &line_colors(line.trim_end_matches(['\n', '\r'])).1, depth).0 }
+        let (Some(depth), Some(on)) = (self.starts.get(row), self.lines.get(row)) else { return Brackets::default() };
+        Brackets { depth: *depth, on: on.clone() }
     }
 }
 
@@ -88,11 +88,11 @@ pub(super) fn line_colors(line: &str) -> (Vec<Token>, Vec<Range<usize>>) {
     (out, quoted)
 }
 
-/// The brackets of code on a line that starts `depth` of them deep, and how deep the next one does.
-fn brackets(line: &str, quoted: &[Range<usize>], mut depth: u32) -> (Vec<Bracket>, u32) {
-    let code = line.bytes().enumerate().filter(|(i, _)| !quoted.iter().any(|q| q.contains(i)));
-    let out = code.filter_map(|(i, b)| Bracket::read(b, i, &mut depth)).collect();
-    (out, depth)
+/// The brackets of code on a line.
+fn brackets(line: &str) -> Vec<Bracket> {
+    let quoted = line_colors(line).1;
+    let code = line.bytes().enumerate().filter(|(i, b)| b"{}[]()".contains(b) && !quoted.iter().any(|q| q.contains(i)));
+    code.map(|(i, b)| Bracket::new(i, b)).collect()
 }
 
 pub(super) fn interpolation(a: usize, b: usize, name: Token, out: &mut [Token]) {
@@ -157,16 +157,11 @@ impl InputHighlighter for Dotenv {
     fn update(&mut self, _: Option<InputEdit>, text: &Rope, _: bool, _: &mut Window, _: &mut Context<TextState>) {
         let mut doc = self.doc.borrow_mut();
         doc.text = text.clone();
-        doc.starts.clear();
-        if text.len() > BRACKETS_UP_TO {
-            return;
+        doc.lines.clear();
+        if text.len() <= BRACKETS_UP_TO {
+            doc.lines.extend(text.to_string().split('\n').map(|line| brackets(line.strip_suffix('\r').unwrap_or(line))));
         }
-        let mut depth = 0;
-        for line in text.to_string().split('\n') {
-            doc.starts.push(depth);
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            depth = brackets(line, &line_colors(line).1, depth).1;
-        }
+        doc.starts = join(&mut doc.lines, true);
     }
 
     fn styles(&self, range: &Range<usize>, _: &dyn HighlightStyleResolver) -> Vec<(Range<usize>, HighlightStyle)> {
@@ -180,17 +175,17 @@ impl InputHighlighter for Dotenv {
             let start = text.line_start_offset(row);
             let line = text.slice_line(row).to_string();
             let line = line.trim_end_matches(['\n', '\r']);
-            let (mut colors, quoted) = line_colors(line);
-            if let Some(depth) = doc.starts.get(row) {
-                for bracket in brackets(line, &quoted, *depth).0 {
-                    colors[bracket.at] = bracket.color();
+            let mut colors: Vec<Option<Hsla>> = line_colors(line).0.into_iter().map(|token| (!token.is_empty()).then(|| c(token))).collect();
+            for bracket in doc.lines.get(row).into_iter().flatten() {
+                if let Some(slot) = colors.get_mut(bracket.at) {
+                    *slot = bracket.color(false).or(*slot);
                 }
             }
             let stop = (start + line.len()).min(end);
             while at < stop {
-                let token = colors[at - start];
-                let to = colors[at - start..stop - start].iter().position(|t| *t != token).map_or(stop, |n| at + n);
-                out.push((at..to, HighlightStyle { color: (!token.is_empty()).then(|| c(token)), ..Default::default() }));
+                let color = colors[at - start];
+                let to = colors[at - start..stop - start].iter().position(|t| *t != color).map_or(stop, |n| at + n);
+                out.push((at..to, HighlightStyle { color, ..Default::default() }));
                 at = to;
             }
             // The line's end, up to the next line.

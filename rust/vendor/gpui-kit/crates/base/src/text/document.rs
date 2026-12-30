@@ -279,6 +279,9 @@ impl ParsedDocument {
                 let node_cx = node_cx.clone();
                 let blocks = blocks.clone();
                 move |ix, window, cx| {
+                    if let Some(page) = node_cx.style.page() {
+                        return super::page::row(&blocks, ix, page, &node_cx, window, cx);
+                    }
                     let is_last = ix + 1 == blocks.len();
                     let (is_first, prev) = flow_position(&blocks, ix);
                     blocks[ix]

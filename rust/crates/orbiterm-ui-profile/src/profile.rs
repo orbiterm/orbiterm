@@ -334,11 +334,10 @@ impl ProfilePage {
 
     fn take(&mut self, v: Value, cx: &mut Context<Self>) {
         // Yours come from their own list, with what you haven't earned.
-        if !self.me()
-            && let Some(badges) = v.get("badges").filter(|b| !b.is_null())
-        {
+        if !self.me() {
+            let badges = v.get("badges").filter(|b| !b.is_null()).cloned().unwrap_or_else(|| json!({ "error": "unavailable" }));
             self.showcase.update(cx, |s, cx| s.ingest(badges.clone(), cx));
-            self.inventory.update(cx, |s, cx| s.ingest(badges.clone(), cx));
+            self.inventory.update(cx, |s, cx| s.ingest(badges, cx));
         }
         let own = self.me();
         self.calendar = match (v.get("github").filter(|g| !g.is_null()).cloned(), self.calendar.take()) {

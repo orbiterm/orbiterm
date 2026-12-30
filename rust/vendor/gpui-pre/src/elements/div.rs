@@ -1710,6 +1710,15 @@ pub trait StatefulInteractiveElement: InteractiveElement {
         self
     }
 
+    /// ORBITERM: how far the pointer goes, pressed, before a drag begins and the press is no click any more.
+    fn drag_slop(mut self, slop: f64) -> Self
+    where
+        Self: Sized,
+    {
+        self.interactivity().drag_slop = slop;
+        self
+    }
+
     /// Registers a callback resolving a payload to offer the platform if a drag started by this
     /// element leaves the window. It is invoked at most once per drag gesture, when the pointer
     /// exits the viewport. Must be called after [`Self::on_drag`], with the same dragged value
@@ -2346,6 +2355,8 @@ pub struct Interactivity {
     pub(crate) click_listeners: Vec<ClickListener>,
     pub(crate) aux_click_listeners: Vec<ClickListener>,
     pub(crate) drag_listener: Option<DragListener>,
+    /// ORBITERM: see `drag_slop`.
+    pub(crate) drag_slop: f64,
     pub(crate) hover_listener: Option<Box<dyn Fn(&bool, &mut Window, &mut App)>>,
     pub(crate) hover_listener_mode: HoverListenerMode,
     pub(crate) tooltip_builder: Option<TooltipBuilder>,
@@ -3140,17 +3151,17 @@ impl Interactivity {
             })
         }
 
-        if self.hover_style.is_some()
+        // ORBITERM: a button switched off under the pointer has no hover style, but still learns that the pointer left: else
+        // its letters keep the hover color when it is switched on again.
+        let hover_state = element_state
+            .as_ref()
+            .and_then(|state| state.hover_state.clone())
+            .filter(|state| self.hover_style.is_some() || state.borrow().element);
+        if hover_state.is_some()
             || self.base_style.mouse_cursor.is_some()
             || cx.active_drag.is_some() && !self.drag_over_styles.is_empty()
         {
             let hitbox = hitbox.clone();
-            let hover_state = self.hover_style.as_ref().and_then(|_| {
-                element_state
-                    .as_ref()
-                    .and_then(|state| state.hover_state.as_ref())
-                    .cloned()
-            });
             let current_view = window.current_view();
 
             window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -3193,6 +3204,7 @@ impl Interactivity {
         let drag_cursor_style = self.base_style.as_ref().mouse_cursor;
 
         let mut drag_listener = mem::take(&mut self.drag_listener);
+        let drag_slop = self.drag_slop.max(DRAG_THRESHOLD);
         let drop_listeners = mem::take(&mut self.drop_listeners);
         let click_listeners = mem::take(&mut self.click_listeners);
         let aux_click_listeners = mem::take(&mut self.aux_click_listeners);
@@ -3277,7 +3289,7 @@ impl Interactivity {
                         let mut pending_mouse_down = pending_mouse_down.borrow_mut();
                         if let Some(mouse_down) = pending_mouse_down.clone()
                             && !cx.has_active_drag()
-                            && (event.position - mouse_down.position).magnitude() > DRAG_THRESHOLD
+                            && (event.position - mouse_down.position).magnitude() > drag_slop
                             && let Some(listener) = drag_listener.take()
                             && mouse_down.button == MouseButton::Left
                         {

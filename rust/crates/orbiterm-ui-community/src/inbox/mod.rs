@@ -29,5 +29,11 @@ pub fn open(window: &mut Window, cx: &mut App) {
 
 /// The bell's number, for a badge on the activity bar's icon: what the bell would show now.
 pub fn unread(cx: &mut App) -> usize {
-    Model::global(cx).read(cx).bell_count()
+    let model = Model::global(cx);
+    // Its tab is behind another one: closed, and what waits for an answer counts again.
+    if model.read(cx).is_open && !crate::common::in_front(KEY, cx) {
+        let model = model.clone();
+        cx.defer(move |cx| model.update(cx, |m, cx| m.closed(cx)));
+    }
+    model.read(cx).bell_count()
 }

@@ -14,7 +14,7 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{Event, ModelView, StateView};
 use orbiterm_model::streamer;
 use orbiterm_ui::modes::made_up_event;
-use orbiterm_ui::shape;
+use orbiterm_ui::{party, shape};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;

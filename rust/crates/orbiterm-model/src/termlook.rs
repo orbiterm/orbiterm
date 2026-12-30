@@ -85,6 +85,30 @@ fn read() -> Option<ITermLook> {
     None
 }
 
+/// The size of the terminals' text, in points: the same in all of them.
+pub struct TerminalSize;
+
+impl TerminalSize {
+    const KEY: &str = "terminalFontSize";
+    pub const RANGE: std::ops::RangeInclusive<f64> = 9.0..=24.0;
+
+    /// Until one is picked: iTerm2's, else the one each system's terminals have always had.
+    pub fn usual() -> f64 {
+        ITermLook::current().and_then(|l| l.font_size).unwrap_or(if cfg!(windows) { 14.0 } else { 13.0 })
+    }
+
+    pub fn current() -> f64 {
+        let picked = prefs::number(Self::KEY).filter(|s| *s >= *Self::RANGE.start());
+        // One that is too large counts as none on Windows, and as the largest on the Mac.
+        let picked = picked.map(|s| s.min(if cfg!(windows) { s } else { *Self::RANGE.end() })).filter(|s| Self::RANGE.contains(s));
+        picked.unwrap_or_else(Self::usual)
+    }
+
+    pub fn set(size: f64) {
+        prefs::set(Self::KEY, size.clamp(*Self::RANGE.start(), *Self::RANGE.end()));
+    }
+}
+
 /// The terminals' font family: the pick, else the usual one.
 pub struct TerminalFont;
 

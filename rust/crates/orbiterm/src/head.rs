@@ -16,6 +16,7 @@ use crate::hub::Hub;
 use crate::ui::c;
 use crate::ui::scope::cpx;
 use crate::workspace::Workspace;
+use crate::worktrees;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::folders::tildify;
@@ -34,7 +35,9 @@ pub struct Facts {
     pub id: EntityId,
     pub session: String,
     pub title: String,
+    /// The folder it is in now, and the one it was opened in.
     pub cwd: String,
+    pub opened: String,
     pub brief: Option<SessionBrief>,
     pub focused: bool,
     /// The AI that was asked for and hasn't shown up yet.
@@ -101,21 +104,30 @@ fn act(id: EntityId, run: Act, cx: &mut Context<Workspace>) -> impl Fn(&ClickEve
     })
 }
 
-/// The AI's name, or the made-up one of the streamer mode.
+/// The folder it was opened in, or a made-up one.
+fn folder(f: &Facts) -> String {
+    if streamer::on() { streamer::folder(&f.opened) } else { tildify(&f.opened) }
+}
+
+/// The project's name (in a linked worktree the repo's: the chip says which worktree) and the chat's title or the folder, or the
+/// made-up ones of the streamer mode.
 fn names(f: &Facts) -> (String, String) {
     const TOOLS: [&str; 9] = ["chat", "Claude", "Codex", "Antigravity", "Gemini", "OpenCode", "Aider", "Cursor", "Copilot"];
     let hidden = streamer::on();
-    match &f.brief {
+    let repo = worktrees::repo(&f.opened);
+    let (name, title) = match &f.brief {
         Some(b) => {
-            let name = if hidden && !TOOLS.contains(&b.name.as_str()) { streamer::fake("project", &b.name) } else { b.name.clone() };
-            (name, if hidden { streamer::fake("title", &f.title) } else { f.title.clone() })
+            // A name typed for the tab or the pane is not the Mac's window's.
+            let title = if cfg!(windows) { &f.title } else { &b.title };
+            (repo.unwrap_or_else(|| b.name.clone()), if hidden { streamer::fake("title", title) } else { title.clone() })
         }
+        None if f.status() != "terminal" && !cfg!(windows) => (repo.unwrap_or_else(|| "chat".into()), String::new()),
         None => {
-            let leaf = std::path::Path::new(&f.cwd).file_name().map_or_else(|| "~".into(), |n| n.to_string_lossy().into_owned());
-            let name = if hidden { streamer::fake("project", &leaf) } else { leaf };
-            (name, if hidden { streamer::folder(&f.cwd) } else { tildify(&f.cwd) })
+            let leaf = || std::path::Path::new(&f.opened).file_name().map_or_else(|| "~".into(), |n| n.to_string_lossy().into_owned());
+            (repo.unwrap_or_else(leaf), folder(f))
         }
-    }
+    };
+    (if hidden && !TOOLS.contains(&name.as_str()) { streamer::fake("project", &name) } else { name }, title)
 }
 
 /// A button's help with its shortcut: the Mac's text carries its own glyphs; Windows says it in its own words and keys.
@@ -174,6 +186,11 @@ pub fn last_reply(hub: &Hub, b: &SessionBrief) -> impl FnOnce() -> Option<String
             _ => None,
         }
     }
+}
+
+/// Windows offers to copy the reply of those three, and to read any AI's.
+pub fn copies_reply(b: &SessionBrief) -> bool {
+    !cfg!(windows) || !b.id.starts_with("ai:") || matches!(b.name.as_str(), "Codex" | "Antigravity")
 }
 
 /// Whether the chat in a terminal is starred in the list.

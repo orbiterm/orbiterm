@@ -27,6 +27,7 @@ use mouse::*;
 use overlay::*;
 use paint::*;
 use scroll::*;
+use search::*;
 use crate::session::{Output, Session};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
 use ghostty_sys::*;
@@ -72,8 +73,7 @@ fn output_turn(
 /// What stays free round the cells: left, top, right, bottom. The Mac's terminal fills its place; on Windows it is the page's padding, and
 /// at the right the room xterm keeps for its scroll bar.
 fn pad() -> [f32; 4] {
-    let zoom = crate::settings::zoom();
-    if cfg!(windows) { [8.0, 6.0, 4.0 + BAR_ROOM, 4.0].map(|p| p * zoom) } else { [0.0; 4] }
+    if cfg!(windows) { [8.0, 6.0, 4.0 + BAR_ROOM, 4.0] } else { [0.0; 4] }
 }
 
 pub fn grid_size(bounds: Size<Pixels>, cell: Size<Pixels>) -> (u16, u16) {
@@ -88,12 +88,13 @@ pub fn hsla(c: Rgb) -> Hsla {
 }
 
 pub enum TerminalEvent {
-    TitleChanged,
     SelectionChanged,
     /// The program rang the bell.
     Bell,
     /// The person typed or pasted: what was sent.
     Typed,
+    /// Files were dropped here: it has the keys now.
+    Dropped,
     /// The program ended.
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
@@ -124,6 +125,8 @@ struct Grid {
     scale: f32,
     /// The cell in device pixels the local screen was sized with.
     vt_cell: (u32, u32),
+    /// Windows: the size it gets once it stays so for `SETTLE`, and since when it is that.
+    settling: Option<((u16, u16), Instant)>,
     /// Top-left of the cell grid in window coordinates, from the last paint.
     origin: Point<Pixels>,
     buttons_down: Vec<MouseButton>,
@@ -142,17 +145,16 @@ struct Grid {
     bar: Bar,
     /// Each row's drawing, kept while the row is the same `Rc`, wherever it moved.
     painted: Vec<PaintedRow>,
-    /// Font size, cell size, cell font, bold weight, loaded fonts, `font_ligatures`, and `terminal_rtl` used to draw.
-    painted_with: (u32, Size<Pixels>, Font, u16, u64, bool, bool),
-    /// The cursor drawn last blinks, and it is in its dark half now.
+    /// The font size, cell size, cell font and loaded fonts they were drawn with.
+    painted_with: (u32, Size<Pixels>, Font, u64),
+    /// The cursor drawn last blinks, and how strongly it shows now.
     blinks: bool,
-    dark: bool,
+    light: f32,
 }
 
 pub struct TerminalView {
     /// The session's name, unique among the terminals.
     pub name: String,
-    pub title: String,
     /// Its shell exited, with this code when there is one.
     pub ended: Option<Option<u32>>,
     /// A left-button selection drag is in progress.
@@ -169,6 +171,8 @@ pub struct TerminalView {
     pub agy: bool,
     /// The link under the pointer while the link modifier is held.
     link: Option<links::Target>,
+    /// Its address, when the program marked it and may show another text.
+    address: Option<SharedString>,
     /// Right-clicks go to the program when it takes the mouse (Shift: the menu).
     pub right_click_to_program: bool,
     grid: Rc<RefCell<Grid>>,
@@ -186,24 +190,21 @@ pub struct TerminalView {
     text_at: Cell<Option<Instant>>,
     /// The cursor's beat, and the key it began after.
     beat: Option<(Option<Instant>, Task<()>)>,
+    /// The keys down that the program heard of, while it wants to hear of their end too.
+    pressed: Vec<String>,
     /// Scrolled this gesture, in lines, toward the next whole one.
-    scrolled: Point<f32>,
-    /// Search UI and query belong to this terminal view, not the window. Each
-    /// terminal in a tab therefore keeps its own query and match position.
-    search_open: bool,
-    /// Restore the last keyboard target when returning to this pane.
-    search_keys: bool,
-    search_query: String,
-    search_input: Option<Entity<InputState>>,
-    pending_search_nav: Option<bool>,
-    search_task: Option<Task<()>>,
+    wheel: Wheel,
+    /// Its find bar: each terminal has its own.
+    finder: Finder,
     _render_hold: Option<(Instant, Task<()>)>,
     _reader: Option<Task<()>>,
 }
 
 /// Half of the cursor's beat, and how many halves it goes on for (an even number: it ends shown).
-const BLINK: Duration = Duration::from_millis(530);
+const BLINK: Duration = Duration::from_millis(if cfg!(windows) { 600 } else { 700 });
 const BLINKS: usize = 24;
+/// How it goes from shown to gone, and back the same way: on Windows at once, on the Mac it fades (SwiftTerm: a layer's ease-in).
+const FADE: &[f32] = if cfg!(windows) { &[1.0, 0.0] } else { &[1.0, 0.98, 0.94, 0.87, 0.78, 0.68, 0.57, 0.44, 0.31, 0.16, 0.0] };
 
 thread_local! {
     /// Terminals with output waiting for the next tick of the output clock.
@@ -227,7 +228,29 @@ pub fn see_through(window: &Window, cx: &App) -> bool {
     cx.try_global::<SeeThrough>().is_some_and(|s| s.0.contains(&window.window_handle().window_id()))
 }
 
+/// On Windows every size that reaches ConPTY has Codex and Antigravity draw themselves again, and a bar or a split that comes or goes moves
+/// a terminal a few times in a row: it takes its new size when that has settled, together with its shell.
+const SETTLE: Duration = Duration::from_millis(80);
+
 impl Grid {
+    /// Whether a size waits from now on: then somebody has to look again after `SETTLE`.
+    fn settle(&mut self, size: (u16, u16), cell: Size<Pixels>, scale: f32) -> bool {
+        let now = (self.vt.cols, self.vt.rows);
+        let waits = cfg!(windows) && size != now && device_cell(cell, scale) == self.vt_cell;
+        let since = self.settling.filter(|s| waits && s.0 == size).map(|s| s.1);
+        let small = cfg!(windows) && (size.0 < 20 || size.1 < 5);
+        if !small && (!waits || since.is_some_and(|at| at.elapsed() >= SETTLE)) {
+            self.settling = None;
+            self.fit(size.0, size.1, cell, scale);
+            return false;
+        }
+        // The same size and the new cell.
+        self.fit(now.0, now.1, cell, scale);
+        let begins = !small && since.is_none();
+        self.settling = (!small).then(|| (size, since.unwrap_or_else(Instant::now)));
+        begins
+    }
+
     fn fit(&mut self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
         (self.cell, self.scale) = (cell, scale);
         self.vt.set_theme(vt::theme());
@@ -278,7 +301,6 @@ impl TerminalView {
         });
         TerminalView {
             name: session.name(),
-            title: String::new(),
             ended: None,
             selecting: false,
             extending: false,
@@ -288,6 +310,7 @@ impl TerminalView {
             edge_drag: None,
             agy: false,
             link: None,
+            address: None,
             right_click_to_program: false,
             grid: Rc::new(RefCell::new(Grid {
                 vt,
@@ -295,6 +318,7 @@ impl TerminalView {
                 cell: size(px(9.0), px(18.0)),
                 scale: 1.0,
                 vt_cell: (9, 18),
+                settling: None,
                 origin: Point::default(),
                 buttons_down: Vec::new(),
                 images: HashMap::new(),
@@ -304,9 +328,9 @@ impl TerminalView {
                 cursor_at: None,
                 bar: Bar::default(),
                 painted: Vec::new(),
-                painted_with: (0, Size::default(), font(""), 0, 0, false, false),
+                painted_with: (0, Size::default(), font(""), 0),
                 blinks: false,
-                dark: false,
+                light: 1.0,
             })),
             focus: cx.focus_handle(),
             was_focused: false,
@@ -316,13 +340,9 @@ impl TerminalView {
             hover_cell: Cell::new((u16::MAX, u16::MAX)),
             text_at: Cell::new(None),
             beat: None,
-            scrolled: point(0.0, 0.0),
-            search_open: false,
-            search_keys: false,
-            search_query: String::new(),
-            search_input: None,
-            pending_search_nav: None,
-            search_task: None,
+            pressed: Vec::new(),
+            wheel: Wheel::new(),
+            finder: Finder::default(),
             _render_hold: None,
             _reader: Some(reader),
         }
@@ -330,15 +350,6 @@ impl TerminalView {
 
     pub fn session(&self) -> Arc<Session> {
         self.grid.borrow().session.clone()
-    }
-
-    /// Its title as shown (see `shown_title`); news only when that changed.
-    fn set_title(&mut self, title: &str, cx: &mut Context<Self>) {
-        let shown = shown_title(title);
-        if shown != self.title {
-            self.title = shown.into_owned();
-            cx.emit(TerminalEvent::TitleChanged);
-        }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -355,24 +366,16 @@ impl TerminalView {
     fn ingest(&mut self, batch: impl IntoIterator<Item = Output>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
         let mut copied = None;
-        let title = {
+        {
             let mut g = self.grid.borrow_mut();
             for item in batch {
                 match item {
                     Output::Data(bytes) => {
-                        g.vt.allow_clipboard_write(crate::settings::get().clipboard_write);
                         g.vt.write(&bytes);
-                        let [clipboard, primary] = g.vt.take_clipboard();
-                        if let Some(text) = clipboard {
+                        if let Some(text) = g.vt.take_clipboard() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                             copied = Some(text);
                         }
-                        #[cfg(target_os = "linux")]
-                        if let Some(text) = primary {
-                            cx.write_to_primary(ClipboardItem::new_string(text));
-                        }
-                        #[cfg(not(target_os = "linux"))]
-                        let _ = primary;
                         // What the program asked the terminal itself (colours, sizes, kitty graphics).
                         let replies = g.vt.take_replies();
                         g.session.input(&replies);
@@ -383,10 +386,6 @@ impl TerminalView {
                     }
                 }
             }
-            g.vt.take_title()
-        };
-        if let Some(title) = title {
-            self.set_title(&title, cx);
         }
         self.selection_changed(cx);
         if let Some(text) = copied {
@@ -414,6 +413,7 @@ impl TerminalView {
         if self.shown.get() && self.grid.borrow_mut().vt.shows_change() {
             self.redraw_soon(cx);
         }
+        self.count_soon(cx);
         // The bell rings from there too.
         if self.grid.borrow_mut().vt.take_bell() {
             cx.emit(TerminalEvent::Bell);
@@ -469,19 +469,25 @@ impl TerminalView {
     fn blink(&mut self, active: bool, cx: &mut Context<Self>) {
         if !active || !self.grid.borrow().blinks {
             self.beat = None;
-            self.grid.borrow_mut().dark = false;
+            self.grid.borrow_mut().light = 1.0;
             return;
         }
         let typed = self.typed_at.get();
         if self.beat.as_ref().is_some_and(|(since, _)| *since == typed) {
             return;
         }
-        self.grid.borrow_mut().dark = false;
+        self.grid.borrow_mut().light = 1.0;
+        let steps = FADE.len() - 1;
         let beat = cx.spawn(async move |this, cx| {
-            for n in 0..BLINKS {
+            if steps > 1 {
                 cx.background_executor().timer(BLINK).await;
+            }
+            for n in 0..BLINKS * steps {
+                cx.background_executor().timer(BLINK / steps as u32).await;
+                let step = n % steps + 1;
+                let light = FADE[if (n / steps) % 2 == 0 { step } else { steps - step }];
                 let gone = this.update(cx, |this, cx| {
-                    this.grid.borrow_mut().dark = n % 2 == 0;
+                    this.grid.borrow_mut().light = light;
                     cx.notify();
                 });
                 if gone.is_err() {
@@ -490,11 +496,6 @@ impl TerminalView {
             }
         });
         self.beat = Some((typed, beat));
-    }
-
-    /// Sizes a terminal that isn't on screen as its pane would be (`AppWindow::fit_hidden_tabs`).
-    pub fn fit(&self, cols: u16, rows: u16, cell: Size<Pixels>, scale: f32) {
-        self.grid.borrow_mut().fit(cols, rows, cell, scale);
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -589,36 +590,6 @@ impl TerminalView {
         self.grid.borrow().vt.text_rows(from, count)
     }
 }
-
-/// A title as it's shown: an agent's spinner in front of it (`\u{2733} Fix the
-/// tests`, braille dots) is no part of it, nor braille dots after a short
-/// prefix (`\u{03c0} \u{2839} task`). Herdr draws its own, and a title that
-/// spins would redraw every mod that shows titles, 10 times a second.
-pub(crate) fn shown_title(title: &str) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-    // Frames agents spin, not status icons (\u{2713} build stays): braille dots,
-    // Claude Code's stars and its half circles.
-    let spinner = |c: char| {
-        matches!(c, '\u{2800}'..='\u{28ff}' | '\u{00b7}' | '\u{2722}' | '\u{2733}' | '\u{2736}' | '\u{273b}' | '\u{273d}' | '\u{25d0}'..='\u{25d3}')
-    };
-    let rest = title.trim_start_matches(|c: char| spinner(c) || c.is_whitespace());
-    let led = title.len() - rest.len();
-    if !rest.is_empty() && title[..led].chars().any(spinner) && title[..led].ends_with(char::is_whitespace) {
-        return Cow::Borrowed(rest);
-    }
-    let braille = |w: &str| !w.is_empty() && w.chars().all(|c| matches!(c, '\u{2800}'..='\u{28ff}'));
-    let mut words = title.splitn(3, ' ');
-    match (words.next(), words.next()) {
-        (Some(prefix), Some(frame)) if !prefix.is_empty() && prefix.chars().count() <= 3 && !braille(prefix) && braille(frame) => {
-            match words.next().map(str::trim_start).filter(|r| !r.is_empty()) {
-                Some(rest) => Cow::Owned(format!("{prefix} {rest}")),
-                None => Cow::Borrowed(prefix),
-            }
-        }
-        _ => Cow::Borrowed(title),
-    }
-}
-
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {

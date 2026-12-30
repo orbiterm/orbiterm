@@ -200,11 +200,20 @@ impl InboxPage {
         self.model.read(cx).unreachable || self.st.link == Link::Unreachable
     }
 
-    /// Shows one item in the reading pane (by its id, as the list knows it).
-    pub fn show(&mut self, id: &str, cx: &mut Context<Self>) {
+    /// The tab is in front again: a new reading, from the top.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
         self.filter = Filter::All;
-        self.rebuild(cx);
-        self.select(id, cx);
+        self.sel = None;
+        self.open.clear();
+        self.unfolded = None;
+        self.burning = None;
+        self.reading = false;
+        self.waiting = 0;
+        self.came = None;
+        self.signing = None;
+        self.born = Instant::now();
+        self.list.scroll_to(ListOffset::default());
+        self.model.update(cx, |m, cx| m.opened(cx));
     }
 
     pub(super) fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -336,12 +345,9 @@ impl Page for InboxPage {
 impl Render for InboxPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = self.narrow;
-        let this = cx.weak_entity();
-        // The tab is in front again after something came behind it: a new reading.
+        let (this, again) = (cx.weak_entity(), cx.weak_entity());
         if !self.model.read(cx).is_open && in_front(super::KEY, cx) {
-            self.waiting = 0;
-            let model = self.model.clone();
-            cx.defer(move |cx| model.update(cx, |m, cx| m.opened(cx)));
+            cx.defer(move |cx| _ = again.update(cx, |this, cx| this.reopen(cx)));
         }
         let m = self.model.read(cx);
         let new = items::flat(&self.items).iter().filter(|i| i.unread && !i.pinned).count();

@@ -64,9 +64,10 @@ impl Painter {
         if dashed {
             b = b.dash_array(&[px(4.0 * self.scale), px(2.0 * self.scale)]);
         }
-        b.move_to(self.pt(cx - r, cy));
-        b.arc_to(point(px(r * self.scale), px(r * self.scale)), px(0.0), false, true, self.pt(cx + r, cy));
+        // From its right end on, as an SVG circle's dashes are laid.
+        b.move_to(self.pt(cx + r, cy));
         b.arc_to(point(px(r * self.scale), px(r * self.scale)), px(0.0), false, true, self.pt(cx - r, cy));
+        b.arc_to(point(px(r * self.scale), px(r * self.scale)), px(0.0), false, true, self.pt(cx + r, cy));
         b.close();
         if let Ok(path) = b.build() {
             window.paint_path(path, color);
@@ -78,6 +79,11 @@ impl Painter {
         self.disc(window, lane, r, color);
         self.ring(window, lane, r, STROKE, c("panel"), false);
     }
+
+    /// The outermost one: nothing is around it in a row under the mouse, which has a colour of its own.
+    fn outer(&self, window: &mut Window, lane: usize, r: f32, color: Hsla, over: bool) {
+        if over { self.disc(window, lane, r, color) } else { self.node(window, lane, r, color) }
+    }
 }
 
 /// How wide the lanes' drawing is, in graph pixels.
@@ -85,8 +91,9 @@ pub fn width(row: &GraphRow) -> f32 {
     W * row.lanes_wide() as f32
 }
 
-/// Paints one commit's lanes and node into `bounds`; `open`: its files are listed under it, and its line leads to them.
-pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow, open: bool) {
+/// Paints one commit's lanes and node into `bounds`; `open`: its files are listed under it, and its line leads to them;
+/// `over`: the mouse is over the row.
+pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow, open: bool, over: bool) {
     let scale = f32::from(bounds.size.height) / H;
     let p = Painter { at: bounds.origin, scale };
     let (input, output) = (&row.input, &row.output);
@@ -134,26 +141,31 @@ pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow, op
     }
     let rx = W * (r as f32 + 1.0);
     if let Some(n) = n {
-        p.stroke(window, &[Cmd::M(rx, 0.0), Cmd::L(rx, H / 2.0)], look::lane(input[n].color), 1.0);
+        p.stroke(window, &[Cmd::M(rx, 0.0), Cmd::L(rx, H / 2.0)], look::lane(input[n].color), if open && item.parent_ids.is_empty() { 3.0 } else { 1.0 });
     }
     if !item.parent_ids.is_empty() {
         p.stroke(window, &[Cmd::M(rx, H / 2.0), Cmd::L(rx, H)], color, if open { 3.0 } else { 1.0 });
     }
     match row.kind {
         RowKind::Head => {
-            p.node(window, r, R + 3.0, color);
+            p.outer(window, r, R + 3.0, color, over);
             p.disc(window, r, R, c("panel"));
         }
         RowKind::Incoming | RowKind::Outgoing => {
-            p.node(window, r, R + 3.0, color);
-            p.node(window, r, R + 1.0, c("panel"));
+            p.outer(window, r, R + 3.0, color, over);
+            p.disc(window, r, R + 1.0, c("panel"));
+            p.ring(window, r, R + 1.0, STROKE + 1.0, c("panel"), false);
+            // What leaves has a black middle in main, what comes the panel's colour.
+            if row.kind == RowKind::Outgoing {
+                p.disc(window, r, R + 1.0, black());
+            }
             p.ring(window, r, R + 1.0, 1.0, color, true);
         }
         RowKind::Node if item.parent_ids.len() > 1 => {
-            p.node(window, r, R + 2.0, color);
+            p.outer(window, r, R + 2.0, color, over);
             p.node(window, r, R - 1.0, color);
         }
-        RowKind::Node => p.node(window, r, R + 1.0, color),
+        RowKind::Node => p.outer(window, r, R + 1.0, color, over),
     }
 }
 

@@ -22,6 +22,13 @@ impl Side {
     fn forward(self) -> bool {
         matches!(self, Side::Right | Side::Down)
     }
+
+    /// How far `to` is from `from` that way, twice as far for each point off to the side. None: not at least `least` points that way.
+    pub fn far(self, from: Point<Pixels>, to: Point<Pixels>, least: f32) -> Option<f32> {
+        let way = to - from;
+        let along = f32::from(way.along(self.axis())) * if self.forward() { 1.0 } else { -1.0 };
+        (along > least).then(|| along + 2.0 * f32::from(way.along(self.axis().invert())).abs())
+    }
 }
 
 /// A tab's terminals: one, or a row or a column of nodes with the share each takes.
@@ -32,10 +39,39 @@ pub enum Node {
 }
 
 impl Node {
-    pub(super) fn leaves(&self, out: &mut Vec<EntityId>) {
+    fn leaves(&self, out: &mut Vec<EntityId>) {
         match self {
             Node::Leaf(id) => out.push(*id),
             Node::Split { children, .. } => children.iter().for_each(|(n, _)| n.leaves(out)),
+        }
+    }
+
+    pub(super) fn ids(&self) -> Vec<EntityId> {
+        let mut out = Vec::new();
+        self.leaves(&mut out);
+        out
+    }
+
+    /// The places its children have in `area`, one gap apart.
+    fn parts(&self, area: Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
+        let Node::Split { axis, children } = self else { return vec![area] };
+        let room = area.size.along(*axis) - px(GAP) * children.len().saturating_sub(1) as f32;
+        let all: f32 = children.iter().map(|(_, share)| share).sum();
+        let mut from = area.origin.along(*axis);
+        let part = |(_, share): &(Node, f32)| {
+            let long = room * (share / all.max(f32::EPSILON));
+            let at = from;
+            from += long + px(GAP);
+            Bounds { origin: area.origin.apply_along(*axis, |_| at), size: area.size.apply_along(*axis, |_| long) }
+        };
+        children.iter().map(part).collect()
+    }
+
+    /// Where each of its terminals is in `area`.
+    pub(super) fn places(&self, area: Bounds<Pixels>) -> Vec<(EntityId, Bounds<Pixels>)> {
+        match self {
+            Node::Leaf(id) => vec![(*id, area)],
+            Node::Split { children, .. } => children.iter().zip(self.parts(area)).flat_map(|((n, _), part)| n.places(part)).collect(),
         }
     }
 
@@ -78,8 +114,7 @@ impl Node {
         let Some(i) = children.iter().position(|(n, _)| matches!(n, Node::Leaf(id) if *id == at)) else {
             return children.iter().find_map(|(n, _)| n.beside(at));
         };
-        let mut near = Vec::new();
-        children[if i > 0 { i - 1 } else { 1 }].0.leaves(&mut near);
+        let near = children[if i > 0 { i - 1 } else { 1 }].0.ids();
         let side = match (axis, i > 0) {
             (Axis::Horizontal, true) => Side::Right,
             (Axis::Horizontal, false) => Side::Left,
@@ -89,15 +124,20 @@ impl Node {
         Some((*near.first()?, side))
     }
 
-    /// Takes a terminal out; its room goes to the ones beside it. True when nothing is left.
+    /// Takes a terminal out. On the Mac its room goes to the one before it, or after it when it was the first; on Windows each of the
+    /// others gets its share of it. True when nothing is left.
     pub(super) fn remove(&mut self, at: EntityId) -> bool {
         match self {
             Node::Leaf(id) => *id == at,
             Node::Split { children, .. } => {
-                children.retain_mut(|(n, _)| !n.remove(at));
-                let total: f32 = children.iter().map(|(_, r)| r).sum();
-                if total > 0.0 {
-                    children.iter_mut().for_each(|(_, r)| *r /= total);
+                if let Some(i) = children.iter_mut().position(|(n, _)| n.remove(at)) {
+                    let (_, room) = children.remove(i);
+                    let near = children.get_mut(i.saturating_sub(1));
+                    if cfg!(target_os = "macos") {
+                        near.into_iter().for_each(|(_, share)| *share += room);
+                    } else {
+                        children.iter_mut().for_each(|(_, share)| *share /= (1.0 - room).max(f32::EPSILON));
+                    }
                 }
                 match children.len() {
                     0 => true,
@@ -111,40 +151,43 @@ impl Node {
         }
     }
 
-    /// Moves the divider nearest to `at` towards `side` by `step` of the split's room.
-    fn push(&mut self, at: EntityId, side: Side, step: f32) -> bool {
+    /// Moves the divider nearest to `at` that runs across `side` 40 points that way.
+    fn push(&mut self, at: EntityId, side: Side, area: Bounds<Pixels>) -> bool {
+        let parts = self.parts(area);
         let Node::Split { axis, children } = self else { return false };
-        let Some(i) = children.iter().position(|(n, _)| {
-            let mut ids = Vec::new();
-            n.leaves(&mut ids);
-            ids.contains(&at)
-        }) else {
-            return false;
-        };
-        if children[i].0.push(at, side, step) {
+        let Some(i) = children.iter().position(|(n, _)| n.ids().contains(&at)) else { return false };
+        if children[i].0.push(at, side, parts[i]) {
             return true;
         }
         if *axis != side.axis() {
             return false;
         }
-        let first = if i + 1 < children.len() { i } else { i.saturating_sub(1) };
-        move_divider(children, first, if side.forward() { step } else { -step });
+        let first = i.min(children.len().saturating_sub(2));
+        let to = parts[first].bottom_right().along(*axis) + px(if side.forward() { 40.0 } else { -40.0 });
+        set_divider(*axis, children, first, &parts, to);
         true
     }
 }
 
-const SMALLEST: f32 = 0.08;
 /// Between two terminals.
-const GAP: f32 = 5.0;
+pub(super) const GAP: f32 = 5.0;
 
-fn move_divider(children: &mut [(Node, f32)], first: usize, by: f32) {
-    let both = children[first].1 + children[first + 1].1;
-    let to = (children[first].1 + by).clamp(SMALLEST.min(both / 2.0), (both - SMALLEST).max(both / 2.0));
-    children[first].1 = to;
-    children[first + 1].1 = both - to;
+/// The divider behind child `i` goes to `to`: the two beside it share their room anew, neither under 60 points on the Mac and a tenth of
+/// it on Windows.
+fn set_divider(axis: Axis, children: &mut [(Node, f32)], i: usize, parts: &[Bounds<Pixels>], to: Pixels) {
+    let [a, b] = parts[i..=i + 1] else { return };
+    let (both, share) = (f32::from(a.size.along(axis) + b.size.along(axis)), children[i].1 + children[i + 1].1);
+    if both <= 0.0 {
+        return;
+    }
+    let first = f32::from(to - a.origin.along(axis));
+    let first = if cfg!(target_os = "macos") { first.max(60.0).min(both - 60.0) / both } else { (first / both).clamp(0.1, 0.9) };
+    children[i].1 = share * first;
+    children[i + 1].1 = share * (1.0 - first);
 }
 
-/// The divider being dragged: its split, by the terminal before it, and where the drag was last.
+/// The divider being dragged, by the first terminals of the two parts beside it.
+#[derive(Clone, Copy)]
 pub(super) struct DividerDrag {
     before: EntityId,
     after: EntityId,
@@ -158,21 +201,25 @@ impl Render for DividerDrag {
 }
 
 impl Workspace {
-    pub(super) fn push_divider(&mut self, side: Side, cx: &mut Context<Self>) {
-        if let Some(tab) = self.tabs.get_mut(self.active)
-            && tab.root.push(tab.active, side, 0.03)
-        {
-            cx.notify();
-        }
+    /// The room the terminals of the tab in front share, from the last frame.
+    pub(super) fn area(&self) -> Option<Bounds<Pixels>> {
+        self.drawn.iter().map(|(_, b)| *b).reduce(|a, b| a.union(&b))
     }
 
-    pub(super) fn divider(&self, before: &Node, after: &Node, axis: Axis, cx: &mut Context<Self>) -> impl IntoElement {
-        let edge = |n: &Node| {
-            let mut ids = Vec::new();
-            n.leaves(&mut ids);
-            ids[0]
-        };
-        let (before, after) = (edge(before), edge(after));
+    /// A key moves the nearest divider. With one terminal alone over the others the Mac shows them all first; Windows does nothing.
+    pub(super) fn push_divider(&mut self, side: Side, cx: &mut Context<Self>) {
+        let Some(area) = self.area() else { return };
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if cfg!(windows) && tab.maximized {
+            return;
+        }
+        tab.maximized = false;
+        tab.root.push(tab.active, side, area);
+        cx.notify();
+    }
+
+    pub(super) fn divider(&self, before: &Node, after: &Node, axis: Axis) -> impl IntoElement + use<> {
+        let (before, after) = (before.ids()[0], after.ids()[0]);
         let across = axis == Axis::Horizontal;
         // Windows' lights up under the pointer and while it is dragged.
         let (color, thick) = match (cfg!(windows), self.dividing == Some((before, after))) {
@@ -196,68 +243,31 @@ impl Workspace {
             .justify_center()
             .when(axis == Axis::Horizontal, |d| d.w(cpx(GAP)).h_full().cursor_col_resize())
             .when(axis == Axis::Vertical, |d| d.h(cpx(GAP)).w_full().cursor_row_resize())
-            .on_drag(DividerDrag { before, after, axis }, |d, _, _, cx| cx.new(|_| DividerDrag { before: d.before, after: d.after, axis: d.axis }))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                // Double click: the two share their room evenly.
-                if ev.click_count() == 2 {
-                    this.with_divider(before, after, |children, i| {
-                        let half = (children[i].1 + children[i + 1].1) / 2.0;
-                        (children[i].1, children[i + 1].1) = (half, half);
-                    });
-                    cx.notify();
-                }
-            }))
+            .on_drag(DividerDrag { before, after, axis }, |d, _, _, cx| cx.new(|_| *d))
             .child(line)
     }
 
-    /// The split of the front tab where `after` starts right behind the part `before` starts.
-    fn with_divider(&mut self, before: EntityId, after: EntityId, f: impl FnOnce(&mut Vec<(Node, f32)>, usize)) {
-        fn find(node: &mut Node, before: EntityId, after: EntityId) -> Option<(&mut Vec<(Node, f32)>, usize)> {
+    /// The split of the front tab where `after` starts right behind the part `before` starts, and where its parts are.
+    fn split_at(&mut self, before: EntityId, after: EntityId) -> Option<(&mut Vec<(Node, f32)>, usize, Vec<Bounds<Pixels>>)> {
+        fn find(node: &mut Node, before: EntityId, after: EntityId, area: Bounds<Pixels>) -> Option<(&mut Vec<(Node, f32)>, usize, Vec<Bounds<Pixels>>)> {
+            let parts = node.parts(area);
             let Node::Split { children, .. } = node else { return None };
-            let first = |n: &Node| {
-                let mut ids = Vec::new();
-                n.leaves(&mut ids);
-                ids[0]
-            };
-            match children.windows(2).position(|w| first(&w[0].0) == before && first(&w[1].0) == after) {
-                Some(i) => Some((children, i)),
-                None => children.iter_mut().find_map(|(n, _)| find(n, before, after)),
+            match children.windows(2).position(|w| w[0].0.ids()[0] == before && w[1].0.ids()[0] == after) {
+                Some(i) => Some((children, i, parts)),
+                None => children.iter_mut().zip(parts).find_map(|((n, _), part)| find(n, before, after, part)),
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active)
-            && let Some((children, i)) = find(&mut tab.root, before, after)
-        {
-            f(children, i);
-        }
+        let area = self.area()?;
+        find(&mut self.tabs.get_mut(self.active)?.root, before, after, area)
     }
 
-    /// Where a dragged divider goes: the pointer's place between the far edges of the two parts beside it.
+    /// The divider is dragged: its middle goes with the pointer.
     pub(super) fn drag_divider(&mut self, ev: &DragMoveEvent<DividerDrag>, cx: &mut Context<Self>) {
-        let drag = ev.drag(cx);
-        let (before, after, axis) = (drag.before, drag.after, drag.axis);
-        let drawn = self.drawn.clone();
+        let DividerDrag { before, after, axis } = *ev.drag(cx);
         self.dividing = Some((before, after));
-        self.with_divider(before, after, |children, i| {
-            let span = |n: &Node| {
-                let mut ids = Vec::new();
-                n.leaves(&mut ids);
-                let mut all = drawn.iter().filter(|(id, _)| ids.contains(id)).map(|(_, b)| *b);
-                let first = all.next()?;
-                Some(all.fold(first, |a, b| a.union(&b)))
-            };
-            let (Some(a), Some(b)) = (span(&children[i].0), span(&children[i + 1].0)) else { return };
-            let (from, to, at) = match axis {
-                Axis::Horizontal => (a.left(), b.right(), ev.event.position.x),
-                Axis::Vertical => (a.top(), b.bottom(), ev.event.position.y),
-            };
-            if to <= from {
-                return;
-            }
-            let both = children[i].1 + children[i + 1].1;
-            let want = both * ((at - from) / (to - from)).clamp(0.0, 1.0);
-            let by = want - children[i].1;
-            move_divider(children, i, by);
-        });
+        if let Some((children, i, parts)) = self.split_at(before, after) {
+            set_divider(axis, children, i, &parts, ev.event.position.along(axis) - px(GAP / 2.0));
+        }
         cx.notify();
     }
 }

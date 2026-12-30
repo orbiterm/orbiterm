@@ -3,6 +3,7 @@
 //! `take` and feedbackfiles.js.
 
 use super::parts::{size_text, type_of};
+use super::still::still;
 use super::video;
 use gpui::{App, ClipboardEntry, Image, ImageFormat, RenderImage};
 use orbiterm_base::{t, tp};
@@ -14,7 +15,7 @@ use std::sync::Arc;
 /// At most this many files are looked at from one pick, paste or drop.
 const LOOK_AT: usize = 20;
 /// The side of the small pictures (a tile is 6.5rem; this is a sharp picture on a big screen).
-const THUMB: u32 = 400;
+pub(super) const THUMB: u32 = 400;
 /// Above this many pixels a photo gets no small picture.
 const THUMB_PIXELS: u64 = 60_000_000;
 
@@ -213,37 +214,11 @@ fn tile_part(whole: &RenderImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(part)])))
 }
 
-fn small(path: &Path) -> Option<Arc<RenderImage>> {
+pub(super) fn small(path: &Path) -> Option<Arc<RenderImage>> {
     orbiterm_ui::pictures::decode(&std::fs::read(path).ok()?, THUMB).ok().map(Arc::new)
 }
 
-/// A video's still picture, from the Mac's Quick Look. Nothing on Windows gives one without another library: the tile shows the
-/// file's type there.
-fn still(path: &Path) -> Option<Arc<RenderImage>> {
-    if !cfg!(target_os = "macos") {
-        return None;
-    }
-    let dir = temp_dir().join("stills");
-    std::fs::create_dir_all(&dir).ok()?;
-    let quiet = std::process::Stdio::null;
-    let mut look = std::process::Command::new("/usr/bin/qlmanage").args(["-t", "-s", &THUMB.to_string(), "-o"]).arg(&dir).arg(path).stdout(quiet()).stderr(quiet()).spawn().ok()?;
-    // It takes a fifth of a second.
-    let start = std::time::Instant::now();
-    while look.try_wait().ok()?.is_none() {
-        if start.elapsed().as_secs() >= 3 {
-            let _ = look.kill();
-            let _ = look.wait();
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    }
-    let made = dir.join(format!("{}.png", path.file_name()?.to_string_lossy()));
-    let picture = small(&made);
-    let _ = std::fs::remove_file(made);
-    picture
-}
-
-fn temp_dir() -> PathBuf {
+pub(super) fn temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("orbiterm-fbk-{}", std::process::id()))
 }
 

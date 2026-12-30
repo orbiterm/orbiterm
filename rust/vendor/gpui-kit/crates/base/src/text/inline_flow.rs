@@ -1212,9 +1212,8 @@ fn layout_measured_flow(
                         let size = image_sizes[item_ix]
                             .expect("image size should be measured before layout");
                         line_width += size.width;
-                        let baseline = (size.height / 2. + body_baseline - line_height / 2.)
-                            .max(Pixels::ZERO)
-                            .min(size.height);
+                        // ORBITERM: a picture stands on the line, as in a browser.
+                        let baseline = size.height;
                         line_ascent = line_ascent.max(baseline);
                         line_descent = line_descent.max(size.height - baseline);
                         line_fragments.push(LineFragmentLayout {

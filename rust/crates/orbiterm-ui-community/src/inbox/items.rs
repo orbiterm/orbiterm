@@ -270,8 +270,7 @@ fn number(v: &Value) -> Option<f64> {
 
 /// A badge's rarity as the API wrote it ("4", "0.4"), whatever it sent.
 pub fn pct(v: &Value) -> String {
-    let n = number(v).unwrap_or(0.0).to_string();
-    if crate::common::lang() == "tr" { n.replace('.', ",") } else { n }
+    number(v).unwrap_or(0.0).to_string()
 }
 
 pub fn rare(v: &Value) -> bool {

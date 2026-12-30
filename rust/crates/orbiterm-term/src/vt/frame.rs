@@ -10,7 +10,6 @@ pub struct Cell {
     pub selection_bg: Option<Rgb>,
     pub bold: bool,
     pub italic: bool,
-    pub faint: bool,
     pub underline: Option<Underline>,
     /// The underline's own color (SGR 58); `None` draws it in the text's color.
     pub underline_color: Option<Rgb>,
@@ -61,8 +60,7 @@ pub struct Frame {
     pub cursor_cell: Option<(u16, u16)>,
     pub bg: Rgb,
     pub alt_screen: bool,
-    /// Search highlights on the current viewport, already converted from
-    /// Ghostty's short-lived grid references into cell coordinates.
+    /// What the search found, lit already: for the lines round them.
     pub search_spans: Vec<SearchSpan>,
 }
 
@@ -205,7 +203,9 @@ impl Vt {
             self.rendered_alt = self.shared.captured_alt;
             ghostty_render_state_clean(state);
             let cursor_cell = cur.viewport_has_value.then_some((cur.viewport_x, cur.viewport_y));
-            Frame { rows, cursor, cursor_cell, bg: bg_default, alt_screen: self.shared.captured_alt, search_spans: self.search_spans.clone() }
+            let search_spans = self.search_spans();
+            self.light_rows(&mut rows, &search_spans);
+            Frame { rows, cursor, cursor_cell, bg: bg_default, alt_screen: self.shared.captured_alt, search_spans }
         }
     }
 
@@ -233,13 +233,11 @@ impl Vt {
                 == GHOSTTY_SUCCESS)
                 .then(|| Rgb::from(bg));
 
-            let (mut fg, mut bg) = (fg, bg);
-            if style.inverse {
-                let new_fg = bg.unwrap_or(self.theme.bg);
-                bg = Some(fg);
-                fg = new_fg;
+            // Windows shows the links a program marked at all times, the Mac the one under the pointer.
+            let mut linked = false;
+            if cfg!(windows) {
+                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_HAS_HYPERLINK, &mut linked as *mut _ as *mut c_void);
             }
-            let selection_bg = selected.then_some(self.theme.selection_bg);
             let mut text = String::new();
             if wide != GHOSTTY_CELL_WIDE_SPACER_TAIL && wide != GHOSTTY_CELL_WIDE_SPACER_HEAD && !style.invisible {
                 let mut len: u32 = 0;
@@ -257,12 +255,10 @@ impl Vt {
                 style.strikethrough = false;
             }
 
-            // Contrast adjustment is opt-in; graphics always keep their colors.
-            if self.theme.minimum_contrast > 1.0 && !preserves_graphics_color(&text) {
-                fg = readable(fg, selection_bg.or(bg).unwrap_or(self.theme.bg), self.theme.minimum_contrast);
-            }
+            let (fg, bg, selection_bg) = self.colours(&style, (fg, bg), palette, preserves_graphics_color(&text), selected);
 
             let underline = match style.underline as GhosttySgrUnderline {
+                _ if linked => Some(Underline::Dashed),
                 GHOSTTY_SGR_UNDERLINE_NONE => None,
                 GHOSTTY_SGR_UNDERLINE_DOUBLE => Some(Underline::Double),
                 GHOSTTY_SGR_UNDERLINE_CURLY => Some(Underline::Curly),
@@ -272,7 +268,7 @@ impl Vt {
             };
             // Reverse video swaps the text's colors, not the underline's own.
             // Lazy, so cells without an underline skip the decode.
-            let underline_color = underline.and_then(|_| match style.underline_color.tag {
+            let underline_color = underline.filter(|_| !(cfg!(target_os = "macos") && selected)).and_then(|_| match style.underline_color.tag {
                 GHOSTTY_STYLE_COLOR_PALETTE => Some(Rgb::from(palette[style.underline_color.value.palette as usize])),
                 GHOSTTY_STYLE_COLOR_RGB => Some(Rgb::from(style.underline_color.value.rgb)),
                 _ => None,
@@ -285,12 +281,54 @@ impl Vt {
                 selection_bg,
                 bold: style.bold,
                 italic: style.italic,
-                faint: style.faint,
                 underline,
                 underline_color,
                 strike: style.strikethrough,
                 wide: wide == GHOSTTY_CELL_WIDE_WIDE,
             }
+        }
+    }
+
+    /// The colours a cell is drawn in, from its own: of its letter, of what is behind it, and of that when it is selected.
+    fn colours(&self, style: &GhosttyStyle, (fg, bg): (Rgb, Option<Rgb>), palette: &[GhosttyColorRgb; 256], graphics: bool, selected: bool) -> (Rgb, Option<Rgb>, Option<Rgb>) {
+        let theme = &self.theme;
+        let (mut fg, bg, own) = if style.inverse { (bg.unwrap_or(theme.bg), Some(fg), &style.bg_color) } else { (fg, bg, &style.fg_color) };
+        // Bold text takes the bright one of the theme's first colours; white stays as it is on the Mac.
+        const BRIGHT: u8 = if cfg!(windows) { 8 } else { 7 };
+        // SAFETY: the tag says which of them it holds.
+        if let Some(n) = (own.tag == GHOSTTY_STYLE_COLOR_PALETTE).then(|| unsafe { own.value.palette }).filter(|n| style.bold && *n < BRIGHT) {
+            fg = palette[usize::from(n) + 8].into();
+        }
+        let behind = bg.unwrap_or(theme.bg);
+        if selected {
+            if cfg!(target_os = "macos") {
+                return (theme.selection_fg, bg, Some(theme.selection_bg));
+            }
+            let selection = bg.map_or(theme.selection_bg, |bg| mix(bg, theme.selection_bg, 0.5));
+            return (if graphics { mix(fg, theme.selection_bg, 0.5) } else { readable(theme.selection_fg, selection, LEAST_CONTRAST) }, bg, Some(selection));
+        }
+        if cfg!(windows) {
+            // What is dim needs half of the contrast, or nothing would be left of its dimness.
+            let seen = if graphics { fg } else { readable(fg, behind, if style.faint { LEAST_CONTRAST / 2.0 } else { LEAST_CONTRAST }) };
+            return (if style.faint && seen == fg { mix(fg, behind, 0.5) } else { seen }, bg, None);
+        }
+        if style.faint {
+            fg = mix(fg, behind, 0.5);
+        }
+        (if graphics { fg } else { readable(fg, behind, LEAST_CONTRAST) }, bg, None)
+    }
+}
+
+/// The link under the pointer, on the Mac: in the theme's colour for one, over dashes.
+pub fn show_link(rows: &mut [Rc<Vec<Cell>>], spans: &[(u16, u16, u16)]) {
+    let theme = theme();
+    for (y, from, to) in spans {
+        let Some(row) = rows.get_mut(usize::from(*y)) else { continue };
+        for cell in Rc::make_mut(row).iter_mut().take(usize::from(*to) + 1).skip(usize::from(*from)) {
+            if cell.selection_bg.is_none() {
+                cell.fg = readable(theme.link, cell.bg.unwrap_or(theme.bg), LEAST_CONTRAST);
+            }
+            (cell.underline, cell.underline_color) = (Some(Underline::Dashed), None);
         }
     }
 }

@@ -1,7 +1,8 @@
 //! The second row of a terminal window's head: the chat's figures and what it does now, and the window's buttons.
 use super::signs::{self, Sign};
-use super::{Facts, act, env_facts, frame, keyed, names, pin};
+use super::{Facts, act, copies_reply, env_facts, folder, frame, keyed, pin, starred};
 use crate::home::panels::cat_color;
+use crate::hub::Hub;
 use crate::ui::scope::cpx;
 use crate::ui::{self, c, ca, fmt, one_line};
 use crate::workspace::Workspace;
@@ -11,7 +12,7 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::SessionBrief;
 use orbiterm_model::streamer;
 
-pub(super) fn row(f: &Facts, starred: bool, per_tab: bool, split: bool, color: Hsla, cx: &mut Context<Workspace>) -> Div {
+pub(super) fn row(f: &Facts, front: &Facts, per_tab: bool, split: bool, color: Hsla, cx: &mut Context<Workspace>) -> Div {
     // The row's own ground is as high as its buttons; its lines run over them.
     let line = |top: f32, strength: f32| div().absolute().left_0().right_0().top(cpx(top)).h(cpx(1.0)).bg(color.opacity(strength));
     div()
@@ -25,7 +26,7 @@ pub(super) fn row(f: &Facts, starred: bool, per_tab: bool, split: bool, color: H
         .text_color(c("dim"))
         .child(div().absolute().left_0().right_0().top(cpx(5.0)).h(cpx(20.0)).bg(black().opacity(0.16)))
         .child(figures(f, color, per_tab, split))
-        .children(buttons(f, starred, per_tab, split, color, cx))
+        .children(buttons(f, front, per_tab, split, color, cx))
         .child(line(5.0, 0.18))
         .child(line(24.0, 0.35))
 }
@@ -37,7 +38,7 @@ fn figures(f: &Facts, color: Hsla, per_tab: bool, split: bool) -> Div {
     let Some(b) = &f.brief else {
         let text = match f.starting {
             Some(ai) => tp("chat.hud.starting", &[("ai", ai)]),
-            None => tp("chat.hud.terminalIn", &[("dir", &names(f).1)]),
+            None => tp("chat.hud.terminalIn", &[("dir", &folder(f))]),
         };
         return row.child(one_line(text));
     };
@@ -148,19 +149,28 @@ fn square(id: &'static str, face: Face, active: bool, dot: bool, help: String, c
 }
 
 /// The buttons at the row's end. With split panes each pane's bar has its own (each may run in another folder).
-fn buttons(f: &Facts, starred: bool, per_tab: bool, split: bool, color: Hsla, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
+fn buttons(f: &Facts, front: &Facts, per_tab: bool, split: bool, color: Hsla, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
     let mut all = Vec::new();
     let terminal = f.status() == "terminal";
-    if !terminal && !split {
+    let ai = if cfg!(windows) { f.brief.is_some() } else { !terminal };
+    if ai && !split && f.brief.as_ref().is_none_or(copies_reply) {
         all.push(square("copy-reply", Face::Sign(signs::COPY), false, false, keyed("chat.help.copyReply", "copyReply"), color).on_click(act(f.id, Workspace::copy_reply, cx)));
-        all.push(square("read-reply", Face::Word(t("chat.reader.button")), false, false, keyed("chat.help.speedRead", "speedRead"), color).on_click(act(f.id, Workspace::speed_read, cx)));
     }
-    if !split || f.env_open {
-        let env = env_facts(f, cx);
-        all.push(square("env", Face::Word("env".into()), f.env_open, env.dot, env_help(f, env.unsaved), c("amber")).on_click(act(f.id, Workspace::env_files, cx)));
+    if ai && !split {
+        all.push(square("read-reply", Face::Word(t("chat.reader.button")), false, false, keyed("chat.help.speedRead", "speedRead"), color).on_click(act(front.id, Workspace::speed_read, cx)));
     }
-    if !per_tab {
-        let help = t(if starred { "chat.help.favRemove" } else { "chat.help.favAdd" });
+    if !split || front.env_open {
+        let env = env_facts(front, cx);
+        all.push(square("env", Face::Word("env".into()), front.env_open, env.dot, env_help(front, env.unsaved), c("amber")).on_click(act(front.id, Workspace::env_files, cx)));
+    }
+    if !per_tab && (ai || !cfg!(windows)) {
+        let starred = starred(f.brief.as_ref(), Hub::global(cx).read(cx));
+        let help = t(match (cfg!(windows), starred) {
+            (true, true) => "chat.star.on",
+            (true, false) => "chat.star.off",
+            (false, true) => "chat.help.favRemove",
+            (false, false) => "chat.help.favAdd",
+        });
         all.push(square("star", Face::Sign(if starred { signs::STAR_FILL } else { signs::STAR }), starred, false, help, c("amber")).on_click(act(f.id, Workspace::star, cx)));
     }
     let pinned = crate::pin::is(cx.entity_id(), cx);
@@ -168,7 +178,7 @@ fn buttons(f: &Facts, starred: bool, per_tab: bool, split: bool, color: Hsla, cx
     all.push(square("pin", Face::Sign(if pinned { signs::PIN_FILL } else { signs::PIN }), pinned, false, help, color).on_click(act(f.id, pin, cx)));
     // With two or more tabs the × of each chip ends that tab, and each pane's bar has its own end: the window's would be ambiguous.
     if !per_tab {
-        let end = t(if !terminal { "chat.help.endChat" } else if cfg!(windows) { "chat.help.endTerminalWin" } else { "chat.help.endTerminal" });
+        let end = t(if cfg!(windows) { "chat.help.endTerminalWin" } else if !terminal { "chat.help.endChat" } else { "chat.help.endTerminal" });
         all.push(square("end", Face::Sign(signs::POWER), false, false, end, c("red")).on_click(act(f.id, Workspace::ask_end, cx)));
     }
     all

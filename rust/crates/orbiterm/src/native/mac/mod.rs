@@ -1,11 +1,13 @@
 //! The Mac's side.
 
 mod crt;
+mod edge;
 mod panel;
 mod ride;
 mod tile;
 
 pub use crt::{crt, crt_over};
+pub use edge::edge;
 pub use panel::{pin, terminal};
 pub use ride::*;
 pub use tile::{fill, tile};

@@ -122,7 +122,7 @@ impl CleanupPage {
                 let (n, unit) = text.split_once(' ').unwrap_or((&text, ""));
                 div().flex().items_baseline().child(format!("{n} ")).child(div().text_color(c("txt3")).text_size(r(0.75)).font_weight(FontWeight::MEDIUM).child(unit.to_owned())).into_any_element()
             }
-            None if disk => skeleton(self.turn(1.2, cx)).into_any_element(),
+            None if disk => skeleton(cx).into_any_element(),
             None => "—".into_any_element(),
         };
         let status = div().flex().flex_none().items_center().gap(r(0.375)).text_size(r(0.75)).text_color(c("txt3")).child(status);
@@ -343,7 +343,7 @@ impl CleanupPage {
         let measuring = d.measuring || d.worktrees.iter().any(|w| w.state != "gone" && w.size.is_none());
         let trash = trash();
         let wts_sum = if measuring && !done {
-            sum_of(div().h(r(1.125)).pt(r(0.1875)).child(skeleton(self.turn(1.2, cx))), t("cleanup.sum.measuring"))
+            sum_of(div().h(r(1.125)).pt(r(0.1875)).child(skeleton(cx)), t("cleanup.sum.measuring"))
         } else {
             group_sum(self.totals().1, true, if done { tp("cleanup.sum.inTrash", &[("trash", &trash)]) } else { t("cleanup.sum.ofDisk") })
         };

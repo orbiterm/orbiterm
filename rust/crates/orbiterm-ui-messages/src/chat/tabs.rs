@@ -1,5 +1,5 @@
 //! The top of the window: the tabs and the switcher.
-use super::lines::{shimmer, shimmering};
+use super::lines::shimmer;
 use super::*;
 use orbiterm_ui::gradient::{Far, spot};
 use orbiterm_ui::menu::ButtonPlace;
@@ -72,7 +72,7 @@ impl ChatPage {
             .child(one_line(sub.clone()));
         let words = div().flex().flex_col().flex_1().min_w_0();
         // The shapes of a friend whose name isn't here yet (`.fc-wait`).
-        let shape = |w: f32, h: f32| shimmering(move |phase| shimmer(phase).w(u(w)).h(u(h)).into_any_element());
+        let shape = |w: f32, h: f32| shimmer(cx).w(u(w)).h(u(h));
         let inside = if waiting { [div().flex_none().mr(u(9.0)).child(shape(28.0, 28.0)).into_any_element(), words.gap(u(4.0)).child(shape(96.0, 11.0)).child(shape(60.0, 8.0)).into_any_element()] } else { [picture.into_any_element(), words.child(name).child(line).into_any_element()] };
         let base = div()
             .id(group.clone())

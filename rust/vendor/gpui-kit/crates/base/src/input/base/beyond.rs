@@ -1,9 +1,9 @@
 //! ORBITERM: an editor whose page draws something over the right of its text (a minimap), and whose text goes as far and comes into
 //! view as Monaco's does; and what such a page reads of it.
 
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
-use gpui::{Path, PathBuilder, Pixels, Point, point, px};
+use gpui::{Corners, LineLayout, Path, PathBuilder, Pixels, Point, ShapedLine, point, px};
 
 use super::{InputModeKind, state::InputBaseState};
 
@@ -23,6 +23,50 @@ pub struct Beyond {
     pub gutter: Pixels,
     /// How round the outer corners of what is selected are.
     pub round: Pixels,
+    /// One of the page's pixels: the line numbers' column, what is lit in the text and the cursors stand on whole ones of them.
+    pub css: Pixels,
+    /// How wide a cursor between two letters is: as high as its row, and one of the page's pixels into the letter before it.
+    pub caret: Pixels,
+    /// How wide the room is that `RoomsOf` asks for.
+    pub room: Pixels,
+}
+
+/// The places of a line (its bytes) before which there is room for something the page draws there. Where rows wrap it counts as a letter.
+pub type RoomsOf = Rc<dyn Fn(&str) -> Vec<usize>>;
+
+/// Moves a row's letters on for the rooms before them.
+pub(super) fn leave_rooms(line: &mut ShapedLine, rooms: &[usize], wide: Pixels) {
+    if rooms.is_empty() {
+        return;
+    }
+    let mut layout: LineLayout = (***line).clone();
+    let on = |index: usize| wide * rooms.partition_point(|at| *at <= index) as f32;
+    for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
+        glyph.position.x += on(glyph.index);
+    }
+    layout.width += wide * rooms.len() as f32;
+    **line = std::sync::Arc::new(layout);
+}
+
+impl Beyond {
+    pub(super) fn whole(&self, v: Pixels) -> Pixels {
+        self.css * (v / self.css).round()
+    }
+
+    /// A cursor's left edge and width at this distance from where the text begins.
+    pub(super) fn cursor(&self, x: Pixels) -> (Pixels, Pixels) {
+        let x = self.whole(x);
+        if x < self.css { (x, self.css * 2.) } else { (x - self.css, self.caret) }
+    }
+
+    /// The parts of a range in their rows: where they begin and how wide they are, each in whole pixels.
+    pub(super) fn snap(&self, rows: &mut [Corners<Point<Pixels>>]) {
+        for row in rows {
+            let left = self.whole(row.top_left.x);
+            let right = left + self.whole(row.top_right.x - row.top_left.x);
+            (row.top_left.x, row.bottom_left.x, row.top_right.x, row.bottom_right.x) = (left, left, right, right);
+        }
+    }
 }
 
 /// An outline drawn clockwise with its outer corners round.
@@ -54,6 +98,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Like [`Self::set_editor_style`], this does not notify.
     pub fn set_beyond(&mut self, beyond: Option<Beyond>) {
         self.beyond = beyond;
+    }
+
+    /// Set before the text is.
+    pub fn set_rooms(&mut self, rooms: RoomsOf) {
+        self.rooms = Some(rooms);
     }
 
     /// Every selection, the active one first.

@@ -1,6 +1,6 @@
 //! Settings > Appearance: the theme, the companion, the interface's text, the terminals' text and the AIs' colours.
 
-use crate::fonts::{self, SIZES};
+use crate::fonts;
 use crate::kit::{self, Look, u};
 use crate::page::SettingsPage;
 use crate::{Changed, MascotAsset, host};
@@ -10,7 +10,7 @@ use orbiterm_base::{prefs, t, themes, tp};
 use orbiterm_cloud::client::STAGING;
 use orbiterm_model::aicolors;
 use orbiterm_model::shortcuts::Shortcuts;
-use orbiterm_model::termlook::TerminalFont;
+use orbiterm_model::termlook::{TerminalFont, TerminalSize};
 use orbiterm_term::settings as term;
 use orbiterm_ui::controls::{Picked, Select};
 use orbiterm_ui::motion::{ms, toward};
@@ -301,13 +301,13 @@ impl SettingsPage {
     }
 
     fn terminal_text(&self) -> Div {
-        let (size, family, picked) = (fonts::size(), fonts::current(), TerminalFont::picked());
+        let (size, family, picked) = (TerminalSize::current(), fonts::current(), TerminalFont::picked());
         let note = if !picked.is_empty() && picked != family { tp("fonts.missing", &[("family", &picked), ("current", &family)]) } else { t("fonts.note") };
         let keys = Shortcuts::default();
         let (big, small) = (keys.label(&keys.combo("biggerText")), keys.label(&keys.combo("smallerText")));
         let hint = if big.is_empty() || small.is_empty() { t("fonts.hint") } else { tp("fonts.keyHint", &[("big", &big), ("small", &small)]) };
         let step = |id: &'static str, sign: &'static str, by: f64, name: &str| {
-            let able = SIZES.contains(&(size + by));
+            let able = TerminalSize::RANGE.contains(&(size + by));
             div()
                 .id(id)
                 .flex()
@@ -331,7 +331,7 @@ impl SettingsPage {
                         .hover(|s| s.bg(c("accent")).text_color(c("ink")))
                         .focus_visible(|s| s.bg(ca("accent", 0.3)))
                         .on_click(move |_, _, cx| {
-                            fonts::set_size(size + by);
+                            TerminalSize::set(size + by);
                             terminal_changed(cx);
                         })
                 })
@@ -358,7 +358,7 @@ impl SettingsPage {
             .border_color(ca("accent", 0.22))
             .bg(c("code-bg"))
             .text_color(c("code-fg"))
-            .font_family(SharedString::from(if term::has_font(&family) { family } else { term::terminal_font() }))
+            .font_family(SharedString::from(if term::has_font(&family) { term::drawn_as(&family).to_owned() } else { term::terminal_font() }))
             .text_size(cpx(points))
             .line_height(relative(1.35))
             .whitespace_nowrap()

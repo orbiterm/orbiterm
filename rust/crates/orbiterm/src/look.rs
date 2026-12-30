@@ -2,11 +2,9 @@
 
 use gpui::{App, Window};
 use orbiterm_base::prefs;
-use orbiterm_model::termlook::{self, ITermLook, TerminalFont};
+use orbiterm_model::termlook::{self, ITermLook, TerminalFont, TerminalSize};
 use orbiterm_term::settings::{self, has_font};
 use orbiterm_term::vt::CursorShape;
-
-const SIZE_KEY: &str = "terminalFontSize";
 
 /// Hands the user's choices to the terminals: at launch and after a change in Settings.
 pub fn apply() {
@@ -16,7 +14,7 @@ pub fn apply() {
     let family = TerminalFont::current(family, &has_font);
     let look = settings::Settings {
         font_family: if has_font(&family) { family } else { crate::ui::mono().into() },
-        font_size: size(iterm.as_ref()),
+        font_size: TerminalSize::current() as f32,
         // The theme's cursor when it asks for one, else the user's own of iTerm2.
         cursor: match iterm.as_ref().map(|l| l.cursor.shape) {
             _ if theme.cursor_bar => CursorShape::Bar,
@@ -25,26 +23,16 @@ pub fn apply() {
             _ => CursorShape::Block,
         },
         cursor_blink: theme.cursor_blink.unwrap_or_else(|| iterm.as_ref().is_none_or(|l| l.cursor.blink)),
-        ..(*settings::get()).clone()
     };
     settings::set(look);
     #[cfg(target_os = "macos")]
     gpui_macos::set_option_as_alt(Some(if iterm.is_some_and(|l| l.option_as_meta) { gpui_macos::OptionAsAlt::Both } else { gpui_macos::OptionAsAlt::None }));
 }
 
-fn size(iterm: Option<&ITermLook>) -> f32 {
-    let usual = iterm.and_then(|l| l.font_size).unwrap_or(13.0);
-    prefs::number(SIZE_KEY).filter(|s| *s >= 9.0).map_or(usual, |s| s.min(24.0)) as f32
-}
-
 /// ⌘+ and ⌘-: every terminal's text, a point at a time. None: back to the usual size.
 pub fn text_size(by: Option<f32>, window: &mut Window, cx: &mut App) {
-    let size = match by {
-        Some(by) => (settings::get().font_size + by).clamp(9.0, 24.0),
-        None => ITermLook::current().and_then(|l| l.font_size).unwrap_or(13.0) as f32,
-    };
-    prefs::set(SIZE_KEY, f64::from(size));
-    settings::set(settings::Settings { font_size: size, ..(*settings::get()).clone() });
+    TerminalSize::set(by.map_or_else(TerminalSize::usual, |by| f64::from(settings::get().font_size + by)));
+    settings::set(settings::Settings { font_size: TerminalSize::current() as f32, ..(*settings::get()).clone() });
     window.refresh();
     orbiterm_ui_settings::changed(orbiterm_ui_settings::Changed::TerminalLook, cx);
 }

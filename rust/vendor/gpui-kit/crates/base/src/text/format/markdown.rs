@@ -282,6 +282,8 @@ fn inline_html_mark(name: &str, attrs: &str) -> Option<TextMark> {
         "em" | "i" => TextMark::default().italic(),
         "u" => TextMark::default().underline(),
         "s" | "del" | "strike" => TextMark::default().strikethrough(),
+        "code" => TextMark::default().code(),
+        "kbd" => TextMark::default().key(),
         "mark" => {
             let color = super::html::mark_color_from_values(
                 inline_html_attr(attrs, "color"),
@@ -1184,14 +1186,11 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
     };
 
     let has_surfaces = cx.markdown_extensions.has_block_surfaces();
-    let blocks = root
-        .children
-        .into_iter()
-        .map(|node| match node {
-            Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
-            node => ast_to_node(source, node, cx),
-        })
-        .collect();
+    // ORBITERM: `gather` also puts what stands between `<details>` and its end into it.
+    let blocks = super::groups::gather(root.children, cx, |node, cx| match node {
+        Node::Blockquote(quote) if has_surfaces => blockquote_to_node(source, quote, cx),
+        node => ast_to_node(source, node, cx),
+    });
     ParsedDocument {
         source: source.to_string().into(),
         blocks: Arc::new(blocks),
@@ -1359,11 +1358,19 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             }
         }
         Node::List(list) => {
-            let children = list
+            let mut children: Vec<_> = list
                 .children
                 .into_iter()
                 .map(|c| ast_to_node(source, c, cx))
                 .collect();
+            // ORBITERM: an empty line between two items makes the whole list a loose one.
+            if list.spread {
+                for item in &mut children {
+                    if let BlockNode::ListItem { spread, .. } = item {
+                        *spread = true;
+                    }
+                }
+            }
             BlockNode::List {
                 ordered: list.ordered,
                 start: list.start,

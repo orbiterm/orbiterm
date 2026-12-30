@@ -483,6 +483,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) scroll_beyond_last_line: Option<usize>,
     /// ORBITERM: see `beyond.rs`.
     pub(super) beyond: Option<super::Beyond>,
+    pub(super) rooms: Option<super::RoomsOf>,
     /// ORBITERM: the cursor was last put somewhere by the mouse.
     pub(super) pressed: bool,
     pub(super) cursor_surrounding_lines: Option<usize>,
@@ -859,6 +860,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.display_map.set_font(font, font_size, cx);
         self.display_map
             .set_tab_size(self.tab_columns(), cx);
+        self.display_map.set_rooms(self.rooms.as_ref(), cx);
         self.display_map
             .on_layout_changed(self.soft_wrap.then_some(wrap_width), cx);
         self.display_map
@@ -1054,6 +1056,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             wrapping_indent: WrappingIndent::default(),
             scroll_beyond_last_line: None,
             beyond: None,
+            rooms: None,
             pressed: false,
             cursor_surrounding_lines: None,
             blink_cursor,

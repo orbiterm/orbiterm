@@ -10,7 +10,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::notice::light;
-use orbiterm_ui::motion::{ms, toward};
+use orbiterm_ui::motion::{bone, ms, toward};
 use orbiterm_ui::pages;
 use orbiterm_ui::shape::{pointer, spaced};
 use orbiterm_ui::{c, ca, fmt, hair, icons, one_line, sysmono, tip};
@@ -62,10 +62,9 @@ fn line_of(text: String, marks: Vec<(std::ops::Range<usize>, HighlightStyle)>) -
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(StyledText::new(text).with_highlights(marks))
 }
 
-/// A grey shape of something on its way. It breathes without the page being drawn again.
+/// A grey shape of something on its way.
 pub(crate) fn skeleton(cx: &App) -> Div {
-    let breath = TimedTransformation::new(Duration::from_millis(1400)).from(Transformation::alpha(0.4)).to(Transformation::alpha(1.0)).with_easing(Easing::EaseInOut).alternate().with_max_fps(20.0);
-    div().rounded(r(0.5)).bg(ca("accent", 0.14)).when(!cx.reduce_motion(), |d| d.with_timed_background_opacity(breath))
+    bone(cx).rounded(r(0.5))
 }
 
 impl Leaderboard {

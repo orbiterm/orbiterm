@@ -230,6 +230,7 @@ pub fn label(text: String) -> Div {
 }
 
 /// The frame of a text field, lit while it is written in, red when what it holds can't be used.
+#[track_caller]
 pub fn field(focused: bool, bad: bool) -> Div {
     let color = if bad { c("red") } else { c("accent") };
     div()

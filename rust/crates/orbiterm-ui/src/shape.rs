@@ -12,6 +12,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, themes};
 use std::sync::atomic::{AtomicBool, Ordering};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// What stands at a panel's corners.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -514,6 +515,11 @@ pub fn upper(text: &str) -> String {
 pub fn capital(text: &str) -> String {
     let mut all = text.chars();
     all.next().map(|first| upper(&first.to_string()) + all.as_str()).unwrap_or_default()
+}
+
+/// How long a text is, as today's apps count it: letters as the eye sees them on the Mac, the pages' UTF-16 on Windows.
+pub fn letters(text: &str) -> usize {
+    if cfg!(windows) { text.encode_utf16().count() } else { text.graphemes(true).count() }
 }
 
 /// A few words with space between their letters (`by` em of the text's own size, as CSS `letter-spacing`, after the last

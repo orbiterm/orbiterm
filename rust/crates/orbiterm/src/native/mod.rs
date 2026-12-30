@@ -64,6 +64,45 @@ pub fn crt(window: &Window, on: bool, glow: [[f64; 3]; 3]) {
     let _ = (window, on, glow);
 }
 
+/// The edge of a window of terminals, the Mac's (NeonBorderView): the colours that go round it once in `turn` seconds (0: they stand),
+/// and the light of the thin line in it that comes and goes.
+#[derive(Clone, PartialEq)]
+pub struct Edge {
+    pub ring: Vec<[f64; 3]>,
+    pub turn: f64,
+    pub light: [f64; 3],
+}
+
+impl Edge {
+    pub fn of(status: &str) -> Edge {
+        let (ring, turn, light): (&[&str], f64, &str) = match status {
+            // One that waits for the user looks as the turn it is in: the corner's notice says it.
+            "busy" | "waiting" => (&["accent", "amber", "warn", "accent"], 3.2, "accent"),
+            "idle" | "terminal" => (&["cyan", "idle-deep", "violet", "cyan"], 9.0, "cyan"),
+            _ => (&["dim2", "ended-deep", "dim2"], 0.0, "dim2"),
+        };
+        Edge { ring: ring.iter().map(|token| part(token)).collect(), turn, light: part(light) }
+    }
+}
+
+/// A colour of the theme for the system's own layers.
+pub fn part(token: &str) -> [f64; 3] {
+    let c = orbiterm_ui::c(token).to_rgb();
+    [c.r, c.g, c.b].map(f64::from)
+}
+
+/// Draws it round the window as large as that is now; `anew`: in other colours than before. False: the window hasn't been on the screen
+/// yet and has nothing to draw it on. On Windows the system frames the window.
+pub fn edge(window: &Window, edge: &Edge, anew: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return system::edge(window, edge, anew);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, edge, anew);
+        true
+    }
+}
+
 /// The effect of a window that showed is over.
 pub fn crt_over(window: &Window) {
     #[cfg(target_os = "macos")]

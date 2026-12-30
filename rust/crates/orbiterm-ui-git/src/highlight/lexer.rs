@@ -1,8 +1,12 @@
 //! The line lexer: what one line of a language is made of.
 mod markup;
+mod script;
+mod shell;
 mod special;
 
 use super::*;
+use script::Tags;
+use shell::mark;
 
 pub(super) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
@@ -21,7 +25,7 @@ pub(super) fn in_type(before: &str) -> bool {
 /// After these a function's name comes, and after those a type's.
 pub(super) const NAMES_FUNC: &[&str] = &["function", "func", "fn", "def", "fun", "sub"];
 
-pub(super) const NAMES_TYPE: &[&str] = &["class", "struct", "enum", "interface", "trait", "type", "protocol", "extension", "actor", "record", "union", "namespace", "module", "typealias", "model"];
+pub(super) const NAMES_TYPE: &[&str] = &["class", "struct", "enum", "interface", "trait", "type", "protocol", "extension", "actor", "record", "union", "namespace", "module", "mod", "typealias", "model"];
 
 pub(super) struct Lexer<'a> {
     pub(super) line: &'a str,
@@ -30,11 +34,48 @@ pub(super) struct Lexer<'a> {
     pub(super) runs: Vec<Run>,
     /// Where the function's parameters end, while the lexer is in them.
     pub(super) params: usize,
-    /// Shell: the next word is a command.
+    /// Shell: the next word is a command; the words are a list's; the text that follows ends with this.
     pub(super) command: bool,
+    pub(super) list: bool,
+    pub(super) text: Option<u32>,
+    /// It is in a string's `$(…)`: signs without a colour have the string's.
+    pub(super) quoted: bool,
+    pub(super) tags: Tags,
+}
+
+/// C#'s names of types: after `using` and `new`, in an attribute. The outer None: another rule says it.
+fn csharp_name(word: &str, before: &str, next: &str, prev: &str, prev_sign: char) -> Option<Option<Kind>> {
+    let first = before.trim_start();
+    let path = |start: &str| before.rsplit_once(start).is_some_and(|(_, names)| names.chars().all(|c| is_word(c) || c == '.'));
+    if !word.starts_with(char::is_uppercase) {
+        return None;
+    }
+    if first.starts_with("using ") && path("using ") || prev == "new" || path("new ") || prev_sign == '[' && first.starts_with('[') {
+        return Some(Some(Kind::Type));
+    }
+    (next.starts_with('=') && !next.starts_with("==") && matches!(prev_sign, '{' | ',')).then_some(None)
+}
+
+/// What stands for a value in a string that is filled in later (`%s`, `{0}`): how long it is.
+fn placeholder(id: &str, rest: &str) -> Option<usize> {
+    let after = |skip: &[char], from: usize| rest[from..].find(|c: char| !skip.contains(&c)).map(|e| from + e);
+    if rest.starts_with('%') && matches!(id, "c" | "cpp" | "objc" | "python") {
+        let flags = after(&['-', '+', ' ', '#', '.', '*', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'h', 'l', 'z', 'j', 't', 'L'], 1)?;
+        return rest[flags..].starts_with(|c| "diouxXeEfFgGaAcspn@%r".contains(c)).then_some(flags + 1);
+    }
+    if rest.starts_with('{') && id == "python" {
+        let end = rest.find('}')?;
+        let name = rest[1..end].split([':', '!']).next().unwrap_or("");
+        return name.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '[' | ']')).then_some(end + 1);
+    }
+    None
 }
 
 impl<'a> Lexer<'a> {
+    pub(super) fn new(line: &'a str, lang: &'static Lang) -> Self {
+        Lexer { line, lang, at: 0, runs: vec![], params: 0, command: true, list: false, text: None, quoted: false, tags: Tags::default() }
+    }
+
     fn rest(&self) -> &'a str {
         &self.line[self.at..]
     }
@@ -78,8 +119,10 @@ impl<'a> Lexer<'a> {
     /// The code between two places, as a line of its own.
     fn inner(&mut self, end: usize) {
         let from = self.at;
-        let (runs, _) = lex_line(&self.line[from..end], self.lang, State::Code);
-        self.runs.extend(runs.into_iter().map(|(r, k)| (r.start + from..r.end + from, k)));
+        let mut inner = Lexer::new(&self.line[from..end], self.lang);
+        inner.quoted = self.quoted;
+        inner.go(&mut State::Code);
+        self.runs.extend(inner.runs.into_iter().map(|(r, k)| (r.start + from..r.end + from, k)));
         self.at = end;
     }
 
@@ -88,17 +131,26 @@ impl<'a> Lexer<'a> {
         let raw = matches!(self.lang.id, "sql" | "batch" | "powershell" | "vb" | "html" | "xml" | "yaml" | "ini") || (quote == '\'' && matches!(self.lang.family, Family::Shell)) || (quote == '`' && self.lang.id == "go");
         while self.at < self.line.len() {
             let ch = self.next();
-            if let Some((open, kind)) = code.filter(|(open, _)| self.rest().starts_with(open))
+            // A brace written twice is a brace.
+            if self.rest().starts_with("{{") && code.is_some_and(|(open, _)| open == "{") {
+                self.to(self.at + 2, Some(Kind::String));
+            } else if let Some((open, kind)) = code.filter(|(open, _)| self.rest().starts_with(open))
                 && let Some(end) = self.closing(self.at + open.len() - 1)
             {
                 self.to(self.at + open.len(), Some(kind));
-                self.inner(end);
+                if kind == Kind::String && self.lang.id != "csharp" {
+                    self.template(end);
+                } else {
+                    self.inner(end);
+                }
                 self.to(end + 1, Some(kind));
+            } else if let Some(n) = placeholder(self.lang.id, self.rest()).filter(|_| !triple && code.is_none()) {
+                self.to(self.at + n, Some(Kind::Keyword));
             } else if ch == '\\' && !raw {
                 let more = self.rest()[1..].chars().next().map_or(0, char::len_utf8);
                 self.to(self.at + 1 + more, Some(Kind::Keyword));
             } else if self.lang.family == Family::Shell && ch == '$' && quote == '"' {
-                self.variable();
+                self.variable(true);
             } else if ch == quote && (!triple || self.rest().starts_with(&quote.to_string().repeat(3))) {
                 self.to(self.at + if triple { 3 } else { 1 }, Some(Kind::String));
                 return true;
@@ -138,14 +190,22 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             match *state {
-                State::Block => {
-                    let end = lang.block.map_or("", |b| b.1);
-                    match self.rest().find(end) {
-                        Some(p) => {
-                            self.to(self.at + p + end.len(), Some(Kind::Comment));
-                            *state = State::Code;
-                        }
-                        None => self.to(self.line.len(), Some(Kind::Comment)),
+                State::Block | State::Doc => {
+                    let close = lang.block.map_or("", |b| b.1);
+                    let end = self.rest().find(close).map_or(self.line.len(), |p| self.at + p + close.len());
+                    let ends = self.rest().contains(close);
+                    if *state == State::Doc { self.doc(end) } else { self.to(end, Some(Kind::Comment)) }
+                    if ends {
+                        *state = State::Code;
+                    }
+                    continue;
+                }
+                State::Here(word) => {
+                    if mark(self.line.trim()) == word {
+                        self.to(self.line.len(), None);
+                        *state = State::Code;
+                    } else {
+                        self.to(self.line.len(), Some(Kind::String));
                     }
                     continue;
                 }
@@ -163,13 +223,16 @@ impl<'a> Lexer<'a> {
                 }
                 _ => {}
             }
+            if self.tag_text() {
+                continue;
+            }
             let ch = self.next();
             if ch.is_whitespace() {
                 self.to(self.at + ch.len_utf8(), None);
                 continue;
             }
             if let Some(b) = lang.block.filter(|b| self.rest().starts_with(b.0)) {
-                *state = State::Block;
+                *state = if matches!(lang.id, "javascript" | "typescript") && self.rest().starts_with("/**") && !self.rest().starts_with("/**/") { State::Doc } else { State::Block };
                 self.to(self.at + b.0.len(), Some(Kind::Comment));
                 continue;
             }
@@ -193,7 +256,9 @@ impl<'a> Lexer<'a> {
                 Family::Yaml | Family::Pairs if self.pair() => continue,
                 _ => {}
             }
-            if lang.quotes.contains(ch) {
+            // The apostrophe of a word isn't a quote.
+            let apostrophe = ch == '\'' && matches!(lang.id, "javascript" | "typescript") && self.line[..self.at].ends_with(char::is_alphanumeric) && self.rest()[1..].starts_with(char::is_alphabetic);
+            if lang.quotes.contains(ch) && !apostrophe {
                 self.quoted(ch, state);
             } else if ch.is_ascii_digit() || (ch == '.' && !self.line[..self.at].ends_with('.') && self.rest()[1..].starts_with(|c: char| c.is_ascii_digit())) {
                 self.number();
@@ -203,6 +268,19 @@ impl<'a> Lexer<'a> {
                 self.sign(ch);
             }
         }
+        if let Some(word) = self.text.take() {
+            *state = State::Here(word);
+        }
+        if lang.family == Family::Yaml && *state == State::Code && self.block_follows() {
+            *state = State::Scalar(leading(self.line));
+        }
+    }
+
+    /// YAML: `name: |` and `name: >-`, whose text comes on the lines below.
+    fn block_follows(&self) -> bool {
+        let line = self.line.split(" #").next().unwrap_or("").trim_end();
+        let sign = line.trim_end_matches(|c: char| matches!(c, '+' | '-') || c.is_ascii_digit());
+        sign.ends_with([' ', ':', '-', '|', '>']) && sign.ends_with(['|', '>']) && sign[..sign.len() - 1].trim_end().ends_with([':', '-']) && sign[..sign.len() - 1].ends_with(' ')
     }
 
     /// A "#" in the middle of a word isn't a comment.
@@ -273,7 +351,10 @@ impl<'a> Lexer<'a> {
         }
         // The letters of f"…" and r"…".
         if after.starts_with(['"', '\'']) && word.len() < 3 && matches!(lang.id, "python" | "rust") {
-            return self.to(end, Some(Kind::Keyword));
+            return self.to(end, Some(if lang.id == "rust" { Kind::String } else { Kind::Keyword }));
+        }
+        if let Some(end) = self.attribute() {
+            return self.to(end, Some(Kind::Constant));
         }
         if lang.id == "rust" && matches!(word, "r" | "br") && after.starts_with('#') {
             let marks = after.bytes().take_while(|b| *b == b'#').count();
@@ -315,15 +396,46 @@ impl<'a> Lexer<'a> {
             if NAMES_FUNC.contains(&prev) {
                 return Some(Kind::Func);
             }
+            if matches!(id, "c" | "objc") && NAMES_TYPE.contains(&prev) {
+                return None;
+            }
+            if id == "swift" && prev == "import" {
+                return Some(Kind::Type);
+            }
             if NAMES_TYPE.contains(&prev) && !(js && prev == "type" && next.starts_with([',', '}', ':'])) && (id != "python" || prev == "class") {
                 return Some(if id == "dart" { Kind::Constant } else { Kind::Type });
             }
             if js && matches!(prev, "extends" | "implements") || id == "php" && matches!(prev, "extends" | "new" | "use") || matches!(id, "java" | "dart") && prev == "extends" {
                 return Some(Kind::Constant);
             }
-            if js && prev == "new" && !lang.blue.contains(&word) {
+            if js && prev == "new" && !lang.blue.contains(&word) && !after.starts_with('.') {
                 return Some(Kind::Func);
             }
+        }
+        if id == "swift" && let Some(kind) = self.swift_name(before, after, prev_sign) {
+            return Some(kind);
+        }
+        if id == "rust" && !dotted && (before.ends_with('\'') || word.starts_with(char::is_uppercase) && before.ends_with("::") && after.starts_with('(')) {
+            return Some(if before.ends_with('\'') { Kind::Type } else { Kind::Func });
+        }
+        // An attribute's own names.
+        if id == "rust" && before.trim_start().starts_with("#![") {
+            return None;
+        }
+        if id == "python" && before.trim_start().starts_with("class ") && before.contains('(') && !before.contains(')') {
+            return Some(Kind::Constant);
+        }
+        if id == "python" && after.starts_with('[') && lang.blue.contains(&word) {
+            return None;
+        }
+        if id == "python" && matches!(word, "self" | "cls") && before.trim_start().trim_start_matches("async ").starts_with("def ") {
+            return None;
+        }
+        if id == "sql" && prev_sign.is_alphanumeric() && ["table", "index", "view", "function", "trigger", "type", "schema", "sequence"].iter().any(|k| prev.eq_ignore_ascii_case(k)) && before.trim_start().get(..6).is_some_and(|w| w.eq_ignore_ascii_case("create")) {
+            return Some(Kind::Func);
+        }
+        if id == "csharp" && let Some(kind) = csharp_name(word, before, next, prev, prev_sign) {
+            return kind;
         }
         if self.at < self.params && !lang.red.contains(&w) && !dotted {
             let name = match lang.params {
@@ -334,28 +446,8 @@ impl<'a> Lexer<'a> {
                 return Some(Kind::Type);
             }
         }
-        if js {
-            if next.starts_with("=>") {
-                return Some(Kind::Type);
-            }
-            // name = (…) => …, name: function
-            if next.starts_with(['=', ':']) && !next.starts_with("==") && !dotted && self.is_function(next[1..].trim_start()) {
-                return Some(Kind::Func);
-            }
-            // An attribute of a tag.
-            if after.starts_with('=') && matches!(after.as_bytes().get(1), Some(b'"' | b'\'' | b'{')) && before.ends_with([' ', '\t']) {
-                return Some(Kind::Constant);
-            }
-            // A field of a type or a class: name?: string;
-            if id == "typescript" && next.trim_start_matches('?').starts_with(':') && (after.trim_end().ends_with(';') || before.trim_end().ends_with(';')) && (only_modifiers(before) || matches!(prev_sign, ';' | '{') && in_type(before)) {
-                return Some(Kind::Type);
-            }
-            if id == "typescript" && word == "void" && prev_sign == ':' {
-                return Some(Kind::Constant);
-            }
-            if id == "typescript" && word.starts_with(char::is_uppercase) && (matches!(prev_sign, ':' | '<' | '|' | '&') || matches!(prev, "as" | "keyof" | "typeof" | "is")) && !next.starts_with('(') {
-                return Some(Kind::Type);
-            }
+        if js && let Some(kind) = self.script_name(word, before, after, prev, prev_sign, dotted) {
+            return kind;
         }
         let key = js && after.starts_with(':') && w != "default";
         if (!dotted || (id == "rust" && w == "await")) && !key {
@@ -373,13 +465,14 @@ impl<'a> Lexer<'a> {
         if lang.amber.contains(&w) && !dotted {
             return Some(Kind::Type);
         }
-        if js && dotted && matches!(word, "length" | "exports") || id == "swift" && dotted && matches!(word, "isEmpty" | "count" | "first" | "last" | "rawValue" | "description" | "startIndex" | "endIndex") {
+        if id == "swift" && dotted && matches!(word, "isEmpty" | "count" | "first" | "last" | "rawValue" | "description" | "startIndex" | "endIndex" | "size" | "utf8" | "arguments") {
             return Some(Kind::Constant);
         }
-        if (js || id == "go") && prev == "const" || js && before.trim_start().trim_start_matches("export ").starts_with("const ") && !before.contains('=') && matches!(prev_sign, '{' | '[' | ',') {
+        if (js || id == "go") && prev == "const" {
             return Some(Kind::Constant);
         }
-        if id == "python" && after.starts_with('=') && !after.starts_with("==") && matches!(prev_sign, '(' | ',') && !before.trim_start().starts_with("def ") {
+        let given = matches!(prev_sign, '(' | ',') || before.trim().is_empty() && after.trim_end().ends_with(',');
+        if id == "python" && next.starts_with('=') && !next.starts_with("==") && given && !before.trim_start().starts_with("def ") {
             return Some(Kind::Type);
         }
         // Swift's names of arguments, a Ruby symbol's.
@@ -391,10 +484,10 @@ impl<'a> Lexer<'a> {
         if js && after.starts_with('(') && before.ends_with("Math.") {
             return Some(Kind::Constant);
         }
-        let generic = matches!(id, "typescript" | "csharp" | "java" | "swift") && after.starts_with('<') && after.find(">(").is_some_and(|e| !after[..e].contains(['(', ';', '=']));
+        let generic = matches!(id, "csharp" | "java" | "swift") && after.starts_with('<') && after.find(">(").is_some_and(|e| !after[..e].contains(['(', ';', '=']));
         if after.starts_with('(') && !(id == "rust" && capital) || id == "rust" && after.starts_with("::<") || generic {
             // The words of an attribute aren't functions.
-            return lang.call.filter(|_| !(id == "rust" && before.trim_start().starts_with("#[")));
+            return lang.call.filter(|_| !(id == "rust" && before.trim_start().starts_with("#["))).filter(|_| id != "sql" || SQL_CALLS.contains(&w));
         }
         if id == "swift" && (word.starts_with('$') || dotted && after.starts_with(" {") && word.starts_with(char::is_lowercase)) {
             return Some(Kind::Constant);
@@ -411,7 +504,7 @@ impl<'a> Lexer<'a> {
         if id == "powershell" && word.contains('-') {
             return Some(Kind::Constant);
         }
-        if shouts && lang.family == Family::Code && !dotted && !matches!(id, "sql" | "dockerfile" | "batch" | "swift" | "log") && !lang.ops.is_empty() {
+        if shouts && lang.family == Family::Code && (js || !dotted) && !matches!(id, "sql" | "dockerfile" | "batch" | "swift" | "csharp" | "log") && !lang.ops.is_empty() {
             return Some(Kind::Constant);
         }
         if capital && let Some(kind) = lang.capital {
@@ -442,11 +535,4 @@ impl<'a> Lexer<'a> {
         name > 0 && value[name..].trim_start().starts_with("=>")
     }
 
-    // ---------- pages ----------
-
-    // ---------- style sheets ----------
-
-    // ---------- names and values ----------
-
-    // ---------- shells ----------
 }

@@ -91,6 +91,11 @@ fn linked(cwd: &str) -> Option<WorktreeInfo> {
     trees::info(cwd).filter(|i| i.linked)
 }
 
+/// The repo's name, for a folder in a linked worktree.
+pub fn repo(cwd: &str) -> Option<String> {
+    Some(trees::home(&linked(cwd)?.main).0)
+}
+
 /// The app's terminals: the session's name, the folder it is in, the AI in it.
 fn terminals(cx: &mut App) -> Vec<(String, String, Option<SessionBrief>)> {
     let all = Desk::global(cx).read(cx).workspaces();

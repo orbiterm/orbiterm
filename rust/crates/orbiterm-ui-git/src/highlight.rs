@@ -11,7 +11,7 @@ use gpui::*;
 use orbiterm_ui::c;
 use std::ops::Range;
 
-use crate::languages::{Family, Params, lang};
+use crate::languages::{Family, Params, SQL_CALLS, lang};
 pub use crate::languages::{Lang, by_name, label_of, language_of};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,16 +23,36 @@ pub enum Kind {
     Type,
     Tag,
     Comment,
+    /// Markdown's: a title, **bold**, *italic*, ~~gone~~ and an address.
+    Heading,
+    Bold,
+    Italic,
+    Strike,
+    Link,
     /// An escape inside a regular expression (`\.`): bold, in the tags' colour.
     Escape,
+    /// Its set of letters (`[a-z]`) and how often (`{2}`): what is in brackets there is text. So it is between Markdown's backticks.
+    Raw,
+    Times,
     /// A line a patch takes away.
     Gone,
 }
 
+impl Kind {
+    /// What stands there is text, not code: its brackets are none.
+    pub fn is_text(self) -> bool {
+        matches!(self, Kind::Comment | Kind::String | Kind::Escape | Kind::Raw | Kind::Times)
+    }
+}
+
 pub fn style(kind: Kind) -> HighlightStyle {
     let token = match kind {
-        Kind::Keyword => "a1",
-        Kind::Constant => "a12",
+        Kind::Bold => return FontWeight::BOLD.into(),
+        Kind::Italic => return FontStyle::Italic.into(),
+        Kind::Strike => return HighlightStyle { strikethrough: Some(StrikethroughStyle { thickness: px(1.0), color: None }), ..Default::default() },
+        Kind::Link => return HighlightStyle { underline: Some(UnderlineStyle { thickness: px(1.0), ..Default::default() }), ..Default::default() },
+        Kind::Keyword | Kind::Times => "a1",
+        Kind::Constant | Kind::Heading | Kind::Raw => "a12",
         Kind::String => "a14",
         Kind::Func => "a13",
         Kind::Type => "a3",
@@ -41,7 +61,7 @@ pub fn style(kind: Kind) -> HighlightStyle {
         Kind::Escape => "a2",
         Kind::Gone => "a9",
     };
-    HighlightStyle { color: Some(c(token)), font_weight: (kind == Kind::Escape).then_some(FontWeight::BOLD), ..Default::default() }
+    HighlightStyle { color: Some(c(token)), font_weight: matches!(kind, Kind::Escape | Kind::Heading).then_some(FontWeight::BOLD), ..Default::default() }
 }
 
 /// A comment that starts with a tag of the user's Better Comments has its colour (git-editor.js `BETTER`).
@@ -74,23 +94,30 @@ pub fn is_css(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, e)| ["css", "scss", "less"].iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// The colours a line of a style sheet names, and where: "#rgb", "#rrggbb", with or without an alpha, "rgb(…)", "rgba(…)".
+/// The colours a line of a style sheet names, and where: "#rgb", "#rrggbb", with or without an alpha, "rgb(…)", "hsl(…)".
 pub fn swatches(line: &str) -> Vec<(usize, Hsla)> {
     let mut out = vec![];
     for (i, _) in line.match_indices('#') {
-        let hex: String = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        let hex: String = line[i + 1..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
         if matches!(hex.len(), 3 | 4 | 6 | 8)
             && let Ok(color) = Rgba::try_from(format!("#{hex}").as_str())
         {
             out.push((i, color.into()));
         }
     }
-    for (i, _) in line.match_indices("rgb") {
-        let rest = line[i + 3..].trim_start_matches('a');
+    for (name, i) in ["rgb", "hsl"].iter().flat_map(|name| line.match_indices(name).map(move |(i, _)| (*name, i))) {
+        let rest = line[i + 3..].strip_prefix('a').unwrap_or(&line[i + 3..]);
         let Some(inner) = rest.strip_prefix('(').and_then(|r| r.split_once(')')).map(|r| r.0) else { continue };
-        let n: Vec<f32> = inner.split([',', ' ', '/']).filter_map(|p| p.trim().parse().ok()).collect();
-        if let [r, g, b, more @ ..] = n.as_slice() {
-            out.push((i, Rgba { r: r / 255.0, g: g / 255.0, b: b / 255.0, a: more.first().copied().unwrap_or(1.0) }.into()));
+        // A number, or a part of a hundred of what is the whole for it.
+        let part = |text: &str, whole: f32| match text.strip_suffix('%') {
+            Some(n) => n.parse::<f32>().ok().map(|n| n / 100.0),
+            None => text.trim_end_matches("deg").parse::<f32>().ok().map(|n| n / whole),
+        };
+        let texts: Vec<&str> = inner.split([',', ' ', '/']).filter(|p| !p.is_empty()).collect();
+        let [x, y, z, more @ ..] = texts.as_slice() else { continue };
+        let whole = if name == "rgb" { [255.0, 255.0, 255.0] } else { [360.0, 100.0, 100.0] };
+        if let (Some(x), Some(y), Some(z), Some(a)) = (part(x, whole[0]), part(y, whole[1]), part(z, whole[2]), more.first().map_or(Some(1.0), |a| part(a, 1.0))) {
+            out.push((i, if name == "rgb" { Rgba { r: x, g: y, b: z, a }.into() } else { hsla(x, y, z, a) }));
         }
     }
     out.sort_by_key(|(i, _)| *i);
@@ -103,6 +130,12 @@ pub enum State {
     Code,
     /// Inside a block comment.
     Block,
+    /// Inside a documentation comment, whose tags have colours.
+    Doc,
+    /// In the text a shell script gives a command, up to a line of this word (`shell::mark`).
+    Here(u32),
+    /// In a text of YAML's, which goes on while the lines are further in than this.
+    Scalar(usize),
     /// Inside a string that goes over the lines: the quote (a backtick, or the first of a triple quote).
     Multi(char, bool),
     /// Inside a tag of a page.
@@ -127,6 +160,11 @@ pub fn lex(text: &str, lang: &'static Lang) -> Vec<Vec<Run>> {
     out
 }
 
+/// How far in a line begins.
+fn leading(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
 /// A line longer than this has no colours (VS Code's `editor.maxTokenizationLineLength`).
 pub const LONG: usize = 20_000;
 
@@ -145,11 +183,17 @@ pub fn lex_line(line: &str, lang: &'static Lang, mut state: State) -> (Vec<Run>,
         }
         state = State::Code;
     }
+    if let State::Scalar(edge) = state {
+        if line.trim().is_empty() || leading(line) > edge {
+            return (vec![(0..line.len(), Kind::String)], state);
+        }
+        state = State::Code;
+    }
     match lang.family {
         Family::Markdown => markdown(line),
         Family::Diff => (diff(line), State::Code),
         _ => {
-            let mut l = Lexer { line, lang, at: 0, runs: vec![], params: 0, command: true };
+            let mut l = Lexer::new(line, lang);
             l.go(&mut state);
             (l.runs, state)
         }

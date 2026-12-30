@@ -119,12 +119,10 @@ impl Render for UpdateButton {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenUpdate)))
             .child(div().relative().flex_none().child(part(TRAY)).child(div().absolute().inset_0().child(part(DROP))))
             .child(label);
-        // `hk-glow`
-        ui::motion::looping(Duration::from_millis(2200), move |k| {
-            let k = ui::ease::ease_in_out(1.0 - (2.0 * k - 1.0).abs());
-            button.shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("green", 0.5 * k)).blur_radius(cpx(14.0 * k))]).into_any_element()
-        })
-        .into_any_element()
+        // `hk-glow`, over the frame's line, which is outside of what `inset_0` is.
+        let glow = BoxShadow::new(px(0.0), px(0.0), ca("green", 0.5)).blur_radius(cpx(14.0));
+        let glow = ui::motion::breathing(Duration::from_millis(2200), div().size_full().shadow(vec![glow]));
+        button.child(div().absolute().inset(px(-1.0)).child(glow)).into_any_element()
     }
 }
 

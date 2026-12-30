@@ -50,7 +50,7 @@ fn tail(s: &WorktreeStatus, deleted: bool, compact: bool, still: bool) -> Option
 
 /// The chip of a terminal in a linked worktree. A click shows the changes. `compact`: without their numbers.
 pub fn chip(f: &Facts, compact: bool, cx: &mut App) -> Option<AnyElement> {
-    let tree = linked(&f.cwd)?;
+    let tree = linked(&f.opened)?;
     let (ship, hidden, width) = (model_source::ship(), streamer::on(), f.width * ui::TEXT);
     let (status, deleted) = (ship.status(&tree.top), ship.is_deleted(&tree.top));
     let branch = status.as_ref().map_or(&tree.branch, |s| &s.branch).clone();
@@ -113,7 +113,7 @@ fn face_mark(kind: &str) -> Mark {
 
 /// The button beside it: the worktree's next step, and a second part with every one.
 pub fn button(f: &Facts, cx: &mut App) -> Option<AnyElement> {
-    let tree = linked(&f.cwd)?;
+    let tree = linked(&f.opened)?;
     let ship = model_source::ship();
     if ship.is_deleted(&tree.top) {
         return None;

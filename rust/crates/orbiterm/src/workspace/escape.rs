@@ -62,6 +62,11 @@ impl Workspace {
         if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() {
             return;
         }
+        // Windows: Esc drops a tab or a terminal that is being dragged, and nothing moves.
+        if cfg!(windows) && self.carried.is_some() && cx.stop_active_drag(window) {
+            self.call_off(cx);
+            return cx.stop_propagation();
+        }
         let Some(id) = self.typing(window, cx) else { return };
         if !Shortcuts::esc_closes() || ESC_SENT.get() {
             if !ev.is_held {

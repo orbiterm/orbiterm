@@ -91,6 +91,11 @@ impl Bar {
         self.until = Some(now + LOOK.stays);
     }
 
+    /// Where it stands while `row` is the first one shown.
+    fn place(&self, row: u64) -> f64 {
+        self.between.filter(|(at, _)| *at == row).map_or(row as f64, |(_, at)| at)
+    }
+
     /// The wheel was turned: the Mac's shows even where there is nowhere to go.
     pub(super) fn wheel(&mut self) {
         if !cfg!(windows) {
@@ -138,27 +143,26 @@ impl Grid {
             return None;
         }
 
-        let zoom = if cfg!(windows) { crate::settings::zoom() } else { 1.0 };
         let [_, top, right, _] = pad();
         let room = if cfg!(windows) {
             let place = point(bounds.right() - px(right), bounds.top() + px(top));
-            Bounds::new(place, size(px(LOOK.room * zoom), self.cell.height * f32::from(self.vt.rows)))
+            Bounds::new(place, size(px(LOOK.room), self.cell.height * f32::from(self.vt.rows)))
         } else {
             Bounds::new(point(bounds.right() - px(LOOK.room), bounds.top()), size(px(LOOK.room), bounds.size.height))
         };
-        let way = f32::from(room.size.height) / zoom - LOOK.edge * 2.0;
+        let way = f32::from(room.size.height) - LOOK.edge * 2.0;
         let part = sb.len as f32 / sb.total as f32;
         let long = if cfg!(windows) { (way * part).floor() } else { (way * part.max(0.01)).round() }.max(LOOK.least);
         if long > way {
             return wait;
         }
-        let at = self.bar.between.filter(|(row, _)| *row == sb.offset).map_or(sb.offset as f64, |(_, at)| at);
+        let at = self.bar.place(sb.offset);
         let down = (way - long) * (at / rows as f64) as f32;
         let down = if cfg!(windows) { down.round() } else { down };
-        let start = room.top() + px(LOOK.edge * zoom);
-        let place = point(room.right() - px((LOOK.edge + LOOK.knob) * zoom), start + px(down * zoom));
-        let knob = Bounds::new(place, size(px(LOOK.knob * zoom), px(long * zoom)));
-        self.bar.lane = Some(Lane { room, knob, start, travel: px((way - long) * zoom), rows });
+        let start = room.top() + px(LOOK.edge);
+        let place = point(room.right() - px(LOOK.edge + LOOK.knob), start + px(down));
+        let knob = Bounds::new(place, size(px(LOOK.knob), px(long)));
+        self.bar.lane = Some(Lane { room, knob, start, travel: px(way - long), rows });
         wait
     }
 
@@ -184,6 +188,13 @@ impl Grid {
         window.with_timed(way, lane.room, |window| window.paint_quad(knob));
     }
 
+    /// xterm's wheel: so many rows up, which needn't be whole.
+    pub(super) fn turn_bar(&mut self, rows: f32) {
+        let sb = self.vt.scrollbar();
+        let at = self.bar.place(sb.offset) - f64::from(rows);
+        self.go_to(at.clamp(0.0, sb.total.saturating_sub(sb.len) as f64));
+    }
+
     fn go_to(&mut self, at: f64) {
         let row = if cfg!(windows) { at.round() } else { at.floor() };
         self.bar.between = cfg!(windows).then_some((row as u64, at));
@@ -194,7 +205,7 @@ impl Grid {
     fn hold_bar(&mut self, at: Point<Pixels>) {
         let Some(lane) = self.bar.lane else { return };
         match &mut self.bar.held {
-            Some(Held::Knob { x, from, .. }) if cfg!(windows) && f32::from((at.x - *x).abs()) > ASTRAY * crate::settings::zoom() => {
+            Some(Held::Knob { x, from, .. }) if cfg!(windows) && f32::from((at.x - *x).abs()) > ASTRAY => {
                 let from = *from;
                 self.go_to(from);
             }
@@ -236,8 +247,7 @@ impl TerminalView {
                 g.go_to(f64::from(top / lane.travel.max(px(0.01))) * lane.rows as f64);
                 lane.knob.origin.y = lane.start + top;
             }
-            let row = g.vt.scrollbar().offset;
-            let from = g.bar.between.filter(|(at, _)| *at == row).map_or(row as f64, |(_, at)| at);
+            let from = g.bar.place(g.vt.scrollbar().offset);
             g.bar.held = Some(Held::Knob { grab: y - lane.knob.top(), x: ev.position.x, from });
         }
         drop(g);

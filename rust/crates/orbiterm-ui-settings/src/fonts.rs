@@ -1,12 +1,8 @@
 //! The terminals' font: the monospaced families of this computer, and the size and family the terminals draw in now.
 
-use orbiterm_base::prefs;
-use orbiterm_model::termlook::{ITermLook, TerminalFont};
+use orbiterm_model::termlook::{SYSTEM_MAC, TerminalFont};
 use orbiterm_term::settings as term;
 use std::sync::OnceLock;
-
-pub const SIZES: std::ops::RangeInclusive<f64> = 9.0..=24.0;
-const SIZE_KEY: &str = "terminalFontSize";
 
 static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
 
@@ -21,6 +17,10 @@ pub fn find(text: &gpui::TextSystem) {
         let mut found: Vec<String> = monospaced(text).into_iter().filter(|f| term::has_font(f)).collect();
         found.sort_by_key(|f| f.to_lowercase());
         found.dedup();
+        if cfg!(target_os = "macos") {
+            found.retain(|f| f != SYSTEM_MAC);
+            found.insert(0, SYSTEM_MAC.to_owned());
+        }
         found
     });
 }
@@ -54,7 +54,7 @@ fn iterm_family() -> Option<String> {
         static FAMILY: OnceLock<Option<String>> = OnceLock::new();
         FAMILY
             .get_or_init(|| {
-                let name = ITermLook::current()?.font_name?;
+                let name = orbiterm_model::termlook::ITermLook::current()?.font_name?;
                 let font = core_text::font::new_from_name(&name, 13.0).ok()?;
                 // For a font that isn't here the system hands over a stand-in.
                 (font.postscript_name() == name).then(|| font.family_name())
@@ -75,13 +75,4 @@ pub fn usual() -> (String, bool) {
 /// The family the terminals draw in now.
 pub fn current() -> String {
     TerminalFont::current(iterm_family(), &term::has_font)
-}
-
-/// The size of the terminals' text in points.
-pub fn size() -> f64 {
-    prefs::number(SIZE_KEY).filter(|s| *s >= *SIZES.start()).or_else(|| ITermLook::current().and_then(|l| l.font_size)).unwrap_or(13.0).clamp(*SIZES.start(), *SIZES.end())
-}
-
-pub fn set_size(n: f64) {
-    prefs::set(SIZE_KEY, n.clamp(*SIZES.start(), *SIZES.end()));
 }

@@ -4,15 +4,17 @@ use super::replace::With;
 use super::*;
 use orbiterm_base::t;
 
-/// What the bar was when it was shut: it opens with that again.
+/// What the bar was when it was shut, or its text left: it opens with that again.
 #[derive(Clone, Default)]
-pub(super) struct Kept {
+pub struct Kept {
     query: String,
     with: String,
     pub(super) how: How,
     keep: bool,
-    /// It has been open once.
-    opened: bool,
+    /// It is open.
+    open: bool,
+    /// Its second row was there.
+    replacing: bool,
 }
 
 pub(super) struct Find {
@@ -43,6 +45,28 @@ impl Find {
     pub(super) fn height(&self) -> f32 {
         if self.replacing { 62.0 } else { 33.0 }
     }
+
+    /// Those to be lit, and whether each is the one gone to: of a great many, the ones around the cursor.
+    fn near(&self) -> impl Iterator<Item = (&Range<usize>, bool)> {
+        let from = self.found.partition_point(|r| r.start < self.from).max(self.now.unwrap_or(0)).saturating_sub(2000);
+        self.found.iter().enumerate().skip(from).take(4000).map(|(i, r)| (r, Some(i) == self.now))
+    }
+
+    /// Those that `Spots` draws.
+    pub(super) fn spots(&self) -> Vec<(Range<usize>, bool)> {
+        self.near().filter(|(r, now)| *now || r.is_empty()).map(|(r, now)| (r.clone(), now)).collect()
+    }
+
+    /// What was asked for isn't a pattern.
+    pub(super) fn bad(&self) -> bool {
+        self.how.regex && self.search.is_none() && !self.asked.is_empty()
+    }
+}
+
+/// The next one from a place on: not the empty one (of `$`) that is there itself.
+fn onward(found: &[Range<usize>], at: usize) -> usize {
+    let next = found.partition_point(|r| r.start < at);
+    (next + usize::from(found.get(next) == Some(&(at..at)))) % found.len()
 }
 
 impl Tools {
@@ -79,29 +103,11 @@ impl Tools {
     fn reveal(&mut self, replacing: bool, picked: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let mut other = self.find.is_none();
         if other {
-            let kept = self.kept.clone();
-            let query = cx.new(|cx| InputState::new(window, cx).default_value(kept.query).placeholder_from(|| t("chat.find.placeholder")));
-            let with = cx.new(|cx| InputState::new(window, cx).default_value(kept.with).placeholder_from(|| t("editor.find.replace")));
-            let subs = [
-                cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change if this.find.as_ref().is_some_and(|f| f.asked != f.query.read(cx).value()) => this.search(true, cx),
-                    InputEvent::PressEnter { shift, secondary: false } => this.step(*shift, window, cx),
-                    InputEvent::Focus | InputEvent::Blur => this.refocused(window, cx),
-                    _ => {}
-                }),
-                cx.subscribe_in(&with, window, |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { secondary: false, .. } => this.replace(false, window, cx),
-                    InputEvent::Focus | InputEvent::Blur => this.refocused(window, cx),
-                    _ => {}
-                }),
-            ];
-            let from = self.state.read(cx).cursor();
-            self.find = Some(Find { query, with, replacing, how: kept.how, keep: kept.keep, only: false, asked: SharedString::default(), search: None, found: vec![], at: 0, now: None, from, _subs: subs });
-            let free = self.under_bar(cx);
-            // Without the room that is there anyway; the first time in an editor that is added, and scrolled over.
-            self.make_room(33.0 - self.placed.top / self.placed.scale, !free, cx);
-            if !std::mem::replace(&mut self.kept.opened, true) {
-                self.make_room(33.0, true, cx);
+            self.build(replacing, window, cx);
+            // The room that is there anyway counts, unless the second row comes or goes now.
+            let there = if self.kept.replacing == replacing { self.placed.top / self.placed.scale } else { 0.0 };
+            if let Some(f) = &self.find {
+                self.make_room(f.height() - there, true, cx);
             }
         }
         if replacing && self.find.as_ref().is_some_and(|f| !f.replacing) {
@@ -120,12 +126,51 @@ impl Tools {
         }
     }
 
+    /// The bar with what it had when it was shut.
+    fn build(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let kept = self.kept.clone();
+        let query = cx.new(|cx| InputState::new(window, cx).default_value(kept.query).placeholder_from(|| t("chat.find.placeholder")));
+        let with = cx.new(|cx| InputState::new(window, cx).default_value(kept.with).placeholder_from(|| t("editor.find.replace")));
+        let subs = [
+            cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change if this.find.as_ref().is_some_and(|f| f.asked != f.query.read(cx).value()) => this.search(true, cx),
+                InputEvent::PressEnter { shift, secondary: false } => this.step(*shift, window, cx),
+                InputEvent::Focus | InputEvent::Blur => this.refocused(window, cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&with, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { secondary: false, .. } => this.replace(false, window, cx),
+                InputEvent::Focus | InputEvent::Blur => this.refocused(window, cx),
+                _ => {}
+            }),
+        ];
+        for field in [&query, &with] {
+            field.update(cx, |f, _| f.set_editor_style(InputEditorStyle { muted_foreground: rgb(0xaaaaaa).into(), ..Default::default() }));
+        }
+        let from = self.state.read(cx).cursor();
+        self.find = Some(Find { query, with, replacing, how: kept.how, keep: kept.keep, only: false, asked: SharedString::default(), search: None, found: vec![], at: 0, now: None, from, _subs: subs });
+    }
+
     /// The row for what to put in its place, there or not.
     pub(super) fn turn_replace(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
         f.replacing = !f.replacing;
+        // The one gone to doesn't stand out any more.
+        f.now = None;
         let height = f.height();
+        self.owed = false;
         self.make_room(height, true, cx);
+        self.show_found(cx);
+    }
+
+    /// The room above the text of a file that came in front while the bar was open: it is made once something is looked for or the text
+    /// is scrolled.
+    pub(super) fn pay_room(&mut self, cx: &mut Context<Self>) {
+        if let Some(f) = self.find.as_ref().filter(|_| self.owed) {
+            let height = f.height();
+            self.owed = false;
+            self.make_room(height, true, cx);
+        }
     }
 
     /// The field's frame, and what is lit only while something of the editor has the keys.
@@ -169,6 +214,9 @@ impl Tools {
 
     /// Looks for the text. `go`: to the first place it is at from where the cursor was put.
     pub(super) fn search(&mut self, go: bool, cx: &mut Context<Self>) {
+        if go {
+            self.pay_room(cx);
+        }
         let (scopes, sel) = (self.scopes(cx), self.state.read(cx).selected_range());
         let Some(f) = &mut self.find else { return };
         let text = self.state.read(cx).text();
@@ -181,8 +229,12 @@ impl Tools {
         f.now = None;
         let touched = f.found.iter().position(|r| r.end >= sel.start && r.start <= sel.end);
         f.at = touched.map_or_else(|| f.found.partition_point(|r| r.start < sel.start), |i| i + 1);
-        let (next, n) = (f.found.partition_point(|r| r.start < f.from), f.found.len());
-        if go && n > 0 { self.go_found(next % n, cx) } else { self.show_found(cx) }
+        if go && !f.found.is_empty() {
+            let next = onward(&f.found, f.from);
+            self.go_found(next, cx);
+        } else {
+            self.show_found(cx);
+        }
         self.relight(cx);
     }
 
@@ -194,13 +246,19 @@ impl Tools {
         }
         let sel = self.state.read(cx).selected_range();
         let Some(f) = self.find.as_ref().filter(|f| !f.found.is_empty()) else { return };
-        let n = f.found.len();
-        let at = if back { f.found.partition_point(|r| r.end <= sel.start) + n - 1 } else { f.found.partition_point(|r| r.start < sel.end) };
-        self.go_found(at % n, cx);
+        let at = if back {
+            let (before, n) = (f.found.partition_point(|r| r.end <= sel.start), f.found.len());
+            let here = before > 0 && f.found[before - 1] == (sel.start..sel.start);
+            (before + 2 * n - 1 - usize::from(here)) % n
+        } else {
+            onward(&f.found, sel.end)
+        };
+        self.go_found(at, cx);
     }
 
     /// To one of those found: it is selected, and on the screen.
     fn go_found(&mut self, i: usize, cx: &mut Context<Self>) {
+        self.pay_room(cx);
         let Some(f) = &mut self.find else { return };
         (f.now, f.at) = (Some(i), i + 1);
         let to = f.found[i].clone();
@@ -215,10 +273,8 @@ impl Tools {
     /// What was found is lit; the one gone to stands out.
     pub(super) fn show_found(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &self.find else { return };
-        // Of a great many, those around the cursor.
-        let from = f.found.partition_point(|r| r.start < f.from).max(f.now.unwrap_or(0)).saturating_sub(2000);
-        let mark = |(i, r): (usize, &Range<usize>)| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(ca("amber", if Some(i) == f.now { 0.333 } else { 0.149 }));
-        let found = f.found.iter().enumerate().skip(from).take(4000).map(mark).collect();
+        let mark = |(r, now): (&Range<usize>, bool)| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(Spots::color(now));
+        let found = f.near().filter(|(r, _)| !r.is_empty()).map(mark).collect();
         self.found.set(found, cx);
         cx.notify();
     }
@@ -240,7 +296,7 @@ impl Tools {
         }
         let Some(search) = &f.search else { return };
         let with = With::new(&f.with.read(cx).value(), f.how.regex, f.keep);
-        let put = |r: &Range<usize>| search.groups(&text, r).map_or_else(String::new, |found| with.put(&found));
+        let put = |r: &Range<usize>| search.groups(&text, r).map_or_else(|| text[r.clone()].to_string(), |found| with.put(&found));
         if !all {
             let new = put(&sel);
             self.state.update(cx, |s, cx| s.replace(new, window, cx));
@@ -274,12 +330,36 @@ impl Tools {
 
     /// The find bar goes, and the text has the keys.
     pub(super) fn shut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            self.leave(cx);
+            self.state.update(cx, |s, cx| s.focus(window, cx));
+            self.relight(cx);
+        }
+    }
+
+    /// Another file takes this one's place, and the bar with what is in it: the page has one editor for all of them.
+    pub fn give_bar(&mut self, cx: &mut Context<Self>) -> Kept {
+        self.kept.open = self.find.is_some();
+        self.leave(cx);
+        self.kept.clone()
+    }
+
+    /// The bar as the file before this one had it; the text has the keys, and no room is made above it.
+    pub fn take_bar(&mut self, kept: Kept, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept = kept;
+        if self.find.is_none() && std::mem::take(&mut self.kept.open) {
+            self.build(self.kept.replacing && self.writable(cx), window, cx);
+            self.owed = true;
+            self.search(false, cx);
+        }
+    }
+
+    fn leave(&mut self, cx: &mut Context<Self>) {
         let Some(f) = self.find.take() else { return };
-        self.kept = Kept { query: f.query.read(cx).value().to_string(), with: f.with.read(cx).value().to_string(), how: f.how, keep: f.keep, opened: true };
+        self.kept = Kept { query: f.query.read(cx).value().to_string(), with: f.with.read(cx).value().to_string(), how: f.how, keep: f.keep, open: self.kept.open, replacing: f.replacing };
+        self.owed = false;
         self.make_room(0.0, true, cx);
         self.found.clear(cx);
         self.scope.clear(cx);
-        self.state.update(cx, |s, cx| s.focus(window, cx));
-        self.relight(cx);
     }
 }

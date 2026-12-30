@@ -91,12 +91,13 @@ fn paint(whole: Bounds<Pixels>, part: Bounds<Pixels>, vignette: &Arc<RenderImage
     let ink = hsla(0.0, 0.0, 1.0, 0.022);
     window.with_content_mask(Some(ContentMask { bounds: part }), |window| {
         let _ = window.paint_image(whole, whole, Corners::default(), vignette.clone(), 0, false);
-        let mut y = whole.top();
-        while y < whole.bottom() {
+        // Counted from the bottom, as the gradient runs (`0deg`).
+        let mut y = whole.bottom() - px(1.0);
+        while y > whole.top() - px(1.0) {
             if y + px(1.0) > part.top() && y < part.bottom() {
                 window.paint_quad(fill(Bounds::new(point(whole.left(), y), size(whole.size.width, px(1.0))), ink));
             }
-            y += px(3.0);
+            y -= px(3.0);
         }
     });
 }

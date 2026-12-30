@@ -17,7 +17,7 @@ impl Workspace {
     /// The tabs as they stand, by the terminals' session names, for the next launch.
     pub fn layout(&self, cx: &App) -> Value {
         let name = |id: &EntityId| self.pane(*id).or_else(|| self.parked.iter().find(|p| p.view.entity_id() == *id)).map(|p| p.view.read(cx).session().name());
-        pub(super) fn node(n: &Node, name: &impl Fn(&EntityId) -> Option<String>) -> Value {
+        fn node(n: &Node, name: &impl Fn(&EntityId) -> Option<String>) -> Value {
             match n {
                 Node::Leaf(id) => json!(name(id)),
                 Node::Split { axis, children } => json!({
@@ -79,8 +79,20 @@ impl Workspace {
                 }
             }
         }
-        let layout = layout.unwrap_or_default();
-        pub(super) fn node(v: &Value, ids: &HashMap<String, EntityId>) -> Option<Node> {
+        let back = self.windows_of(&layout.unwrap_or_default(), &ids, order);
+        for p in std::mem::take(&mut self.panes) {
+            p.view.clone().update(cx, |v, _| v.blur());
+            self.parked.push(p);
+        }
+        self.shut.extend(back.into_iter().map(|f| (0, Shut::Window(f))));
+        cx.emit(WorkspaceEvent::Changed);
+        cx.notify();
+        lost
+    }
+
+    /// The windows as `layout` has them, with the terminals that are back (`ids` by their names, `order` as they came).
+    fn windows_of(&mut self, layout: &Value, ids: &HashMap<String, EntityId>, mut order: Vec<EntityId>) -> Vec<Folded> {
+        fn node(v: &Value, ids: &HashMap<String, EntityId>) -> Option<Node> {
             if let Some(name) = v.as_str() {
                 return ids.get(name).map(|id| Node::Leaf(*id));
             }
@@ -95,7 +107,7 @@ impl Workspace {
             }
         }
         // The windows of the last run; the older runs kept their tabs in the dashboard's own, which is the file's top level.
-        let windows: Vec<&Value> = layout["windows"].as_array().into_iter().flatten().chain(layout["closed"].as_array().into_iter().flatten()).chain(std::iter::once(&layout)).collect();
+        let windows: Vec<&Value> = layout["windows"].as_array().into_iter().flatten().chain(layout["closed"].as_array().into_iter().flatten()).chain(std::iter::once(layout)).collect();
         let mut back = Vec::new();
         // The windows' numbers of the last run, and their new ones.
         let mut numbers: HashMap<u64, u64> = HashMap::new();
@@ -116,9 +128,8 @@ impl Workspace {
             let mut front = None;
             let mut tabs = Vec::new();
             for tab in w["tabs"].as_array().into_iter().flatten() {
-                let Some(root) = node(&tab["root"], &ids) else { continue };
-                let mut leaves = Vec::new();
-                root.leaves(&mut leaves);
+                let Some(root) = node(&tab["root"], ids) else { continue };
+                let leaves = root.ids();
                 // A terminal is in one place only, whatever the file says.
                 if leaves.iter().any(|id| !order.contains(id)) {
                     continue;
@@ -131,8 +142,7 @@ impl Workspace {
                 tabs.push((root, active));
             }
             if !tabs.is_empty() {
-                let mut all = Vec::new();
-                tabs.iter().for_each(|(root, _): &(Node, EntityId)| root.leaves(&mut all));
+                let all: Vec<EntityId> = tabs.iter().flat_map(|(root, _): &(Node, EntityId)| root.ids()).collect();
                 let own = w["own"].as_str().and_then(|n| ids.get(n)).copied().filter(|id| all.contains(id)).or(all.first().copied());
                 back.push(Folded { tabs, front: front.unwrap_or(0), own, number: number(&w["number"]).unwrap_or(0), ..Default::default() });
             }
@@ -141,13 +151,6 @@ impl Workspace {
             let own = self.any_pane(id).filter(|p| p.out_of.is_none()).map(|_| id);
             back.push(Folded { tabs: vec![(Node::Leaf(id), id)], own, ..Default::default() });
         }
-        for p in std::mem::take(&mut self.panes) {
-            p.view.clone().update(cx, |v, _| v.blur());
-            self.parked.push(p);
-        }
-        self.shut.extend(back.into_iter().map(|f| (0, Shut::Window(f))));
-        cx.emit(WorkspaceEvent::Changed);
-        cx.notify();
-        lost
+        back
     }
 }

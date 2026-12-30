@@ -73,6 +73,8 @@ pub enum LinkScan {
 pub struct LinkHit {
     pub target: String,
     pub spans: Spans,
+    /// The program marked it (OSC 8): what shows needn't be the address.
+    pub marked: bool,
 }
 
 pub(super) fn hyperlink_uri(r: &GhosttyGridRef) -> Option<String> {
@@ -258,6 +260,6 @@ impl Vt {
                 _ => spans.push((vy as u16, s.x, end)),
             }
         }
-        Some(LinkHit { target, spans })
+        Some(LinkHit { target, spans, marked: spots[at].uri.is_some() })
     }
 }

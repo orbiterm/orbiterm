@@ -4,9 +4,6 @@ use super::*;
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let terminal_focused = self.focus.is_focused(window);
-        if terminal_focused {
-            self.search_keys = false;
-        }
         let search_focused = self.find_field_focused(window, cx);
         // The find input is part of this terminal's interaction, not a loss of
         // attention to the terminal itself. Keep core focus/cursor state, while
@@ -17,28 +14,56 @@ impl Render for TerminalView {
         self.blink(focused && window.is_window_active(), cx);
         let cell = cell_size(window);
         self.look_for_link(window);
-        let grid = self.grid.clone();
-        let grid_paint = self.grid.clone();
-        let selection_view = cx.entity().downgrade();
-        let (input_focus, input_view) = (self.focus.clone(), cx.entity());
-        let search_input = self.search_open.then(|| self.search_input.clone()).flatten();
-        let search_label = self.find_label();
-        let name = self.name.clone();
-        let tracks = self.grid.borrow().vt.mouse_tracking();
-        let bar_view = selection_view.clone();
+        let find_bar = self.find_bar(window, cx);
 
         div()
-            .id(SharedString::from(format!("term-{name}")))
+            .id(SharedString::from(format!("term-{}", self.name)))
             .track_focus(&self.focus)
             .key_context(if self.agy { "Terminal Agy" } else { "Terminal" })
             .size_full()
             .relative()
             .when(!see_through(window, cx), |d| d.bg(hsla(vt::theme().bg)))
-            .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection()) {
-                    cx.propagate();
-                }
+            .map(|d| Self::commands(d, cx))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.focus.focus(window, cx);
+                this.paste_paths(paths.paths(), cx);
+                cx.emit(TerminalEvent::Dropped);
             }))
+            .map(|d| self.pointer(d, cx))
+            .child(self.screen(focused, cell, window, cx))
+            .children(self.address.clone().filter(|_| cfg!(target_os = "macos")).map(address))
+            .children(find_bar)
+    }
+}
+
+/// Where the marked link under the pointer leads, at the bottom left.
+fn address(link: SharedString) -> impl IntoElement {
+    let theme = vt::theme();
+    div()
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .max_w_full()
+        .px(px(2.0))
+        .bg(hsla(theme.fg))
+        .text_color(hsla(theme.bg))
+        .font_family("Optima")
+        .text_size(px(12.0))
+        .line_height(px(15.0))
+        .truncate()
+        .child(link)
+}
+
+impl TerminalView {
+    /// The commands of the menus and the keys, which the find field has first.
+    fn commands(d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        d.on_action(cx.listener(|this, _: &Copy, window, cx| {
+            if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection()) {
+                cx.propagate();
+            }
+        }))
             .on_action(cx.listener(|this, _: &Paste, window, cx| {
                 if this.find_field_focused(window, cx) { cx.propagate() } else { this.paste(cx) }
             }))
@@ -46,8 +71,8 @@ impl Render for TerminalView {
                 if this.find_field_focused(window, cx) { cx.propagate() } else { this.select_all(cx) }
             }))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.open_search(window, cx)))
-            .on_action(cx.listener(|this, _: &FindNext, _, cx| this.queue_search_navigation(false, cx)))
-            .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.queue_search_navigation(true, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, window, cx| this.find_step(false, window, cx)))
+            .on_action(cx.listener(|this, _: &FindPrevious, window, cx| this.find_step(true, window, cx)))
             .on_action(cx.listener(|this, _: &ScrollToTop, _, cx| this.scroll_history(ScrollTarget::Top, cx)))
             .on_action(cx.listener(|this, _: &ScrollToBottom, _, cx| this.scroll_history(ScrollTarget::Bottom, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageUp, _, cx| this.scroll_history(ScrollTarget::Pages(-1.0), cx)))
@@ -56,12 +81,12 @@ impl Render for TerminalView {
             .on_action(cx.listener(|this, _: &FindSelection, window, cx| this.search_selection(window, cx)))
             .on_action(cx.listener(|this, _: &ScrollPageDown, _, cx| this.scroll_history(ScrollTarget::Pages(1.0), cx)))
             .on_action(cx.listener(|this, _: &ClearBuffer, _, cx| this.clear_buffer(cx)))
-            .on_key_down(cx.listener(Self::key_down))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.focus.focus(window, cx);
-                this.paste_paths(paths.paths(), cx);
-            }))
-            .on_scroll(cx.listener(Self::scroll))
+    }
+
+    /// What the mouse does over it, and how it looks there.
+    fn pointer(&self, d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tracks = self.grid.borrow().vt.mouse_tracking();
+        d.on_scroll(cx.listener(Self::scroll))
             // On Windows a hand over a link, and an arrow where the program has the mouse; on the Mac always the text's pointer.
             .cursor_text()
             .when(cfg!(windows) && tracks, |d| d.cursor_default())
@@ -80,8 +105,9 @@ impl Render for TerminalView {
             // Right-click is the app's menu, even when the program tracks the mouse
             // (agent TUIs do, and then a pane had no menu at all), unless the pane
             // sends right-clicks to its program.
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                this.focus.focus(window, cx);
                 if this.right_click_to_program && this.takes_mouse(ev.modifiers) {
                     this.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
                 } else {
@@ -90,52 +116,65 @@ impl Render for TerminalView {
             }))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::press_middle))
             .on_mouse_move(cx.listener(Self::moved))
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let (cols, rows) = grid_size(bounds.size, cell);
-                        let (wait, room) = {
-                            let mut grid = grid.borrow_mut();
-                            grid.fit(cols, rows, cell, window.scale_factor());
-                            (grid.lay_bar(bounds, cx.reduce_motion()), grid.bar_room())
-                        };
-                        if let Some(wait) = wait {
-                            let _ = bar_view.update(cx, |this, cx| this.watch_bar(wait, cx));
-                        }
-                        room.filter(|_| cfg!(windows)).map(|room| window.insert_hitbox(room, HitboxBehavior::Normal))
-                    },
-                    move |bounds, bar, window, cx| {
-                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                            paint_grid(bounds, &grid_paint, focused, window, cx);
-                        });
-                        if let Some(bar) = bar {
-                            window.set_cursor_style(CursorStyle::Arrow, &bar);
-                        }
-                        let view = selection_view.clone();
-                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                let _ = view.update(cx, |this, cx| this.drag(ev, cx));
-                            }
-                        });
-                        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Capture {
-                                let _ = selection_view.update(cx, |this, cx| this.let_go(ev, cx));
-                            }
-                        });
-                        // While focused, the OS input methods (Pinyin, Japanese,
-                        // dead keys) type into this terminal.
-                        if terminal_focused {
-                            window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
-                        }
-                    },
-                )
-                .size_full(),
-            )
-            .when_some(search_input, |d, input| d.child(self.find_bar(input, search_label, cx)))
     }
-}
 
-impl TerminalView {
+    /// The grid and the bar over it.
+    fn screen(&self, focused: bool, cell: Size<Pixels>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let terminal_focused = self.focus.is_focused(window);
+        let grid = self.grid.clone();
+        let grid_paint = self.grid.clone();
+        let selection_view = cx.entity().downgrade();
+        let (input_focus, input_view) = (self.focus.clone(), cx.entity());
+        let bar_view = selection_view.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let (settles, wait, room) = {
+                    let mut grid = grid.borrow_mut();
+                    let settles = grid.settle(grid_size(bounds.size, cell), cell, window.scale_factor());
+                    (settles, grid.lay_bar(bounds, cx.reduce_motion()), grid.bar_room())
+                };
+                if settles {
+                    let view = bar_view.clone();
+                    cx.spawn(async move |cx| {
+                        // A timer may be a little early.
+                        cx.background_executor().timer(SETTLE + Duration::from_millis(5)).await;
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+                if let Some(wait) = wait {
+                    let _ = bar_view.update(cx, |this, cx| this.watch_bar(wait, cx));
+                }
+                room.filter(|_| cfg!(windows)).map(|room| window.insert_hitbox(room, HitboxBehavior::Normal))
+            },
+            move |bounds, bar, window, cx| {
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    paint_grid(bounds, &grid_paint, focused, window, cx);
+                });
+                if let Some(bar) = bar {
+                    window.set_cursor_style(CursorStyle::Arrow, &bar);
+                }
+                let view = selection_view.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = view.update(cx, |this, cx| this.drag(ev, cx));
+                    }
+                });
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = selection_view.update(cx, |this, cx| this.let_go(ev, cx));
+                    }
+                });
+                // While focused, the OS input methods (Pinyin, Japanese,
+                // dead keys) type into this terminal.
+                if terminal_focused {
+                    window.handle_input(&input_focus, ElementInputHandler::new(bounds, input_view), cx);
+                }
+            },
+        )
+        .size_full()
+    }
+
     /// The link under the pointer now, and what of it is underlined.
     fn look_for_link(&mut self, window: &Window) {
         let hover = self.grid.borrow().hover;
@@ -144,10 +183,12 @@ impl TerminalView {
         let found = hover
             .filter(|_| held || cfg!(windows))
             .and_then(|pos| self.link_at(pos))
-            .filter(|(link, ..)| held || (cfg!(windows) && matches!(link, links::Target::File(_))));
-        let (link, spans) = found.map(|(link, spans, _)| (link, spans)).unzip();
+            .filter(|(link, _)| held || (cfg!(windows) && matches!(link, links::Target::File(_))));
+        let (link, hit) = found.unzip();
         self.link = link;
-        self.grid.borrow_mut().link_spans = spans.unwrap_or_default();
+        let (address, spans) = hit.map(|hit| (hit.marked.then(|| hit.target.into()), hit.spans)).unwrap_or_default();
+        self.address = address;
+        self.grid.borrow_mut().link_spans = spans;
     }
 
     /// The left button: the bar, a link, the program, or the start of a selection.
@@ -164,16 +205,8 @@ impl TerminalView {
         }
     }
 
-    /// The middle button pastes the primary selection where there is one.
-    fn press_middle(&mut self, ev: &MouseDownEvent, _: &mut Window, _cx: &mut Context<Self>) {
-        if !self.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
-            // Without a PRIMARY selection (the Mac, Windows) an unclaimed middle-click does nothing.
-            #[cfg(target_os = "linux")]
-            if let Some(text) = _cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty()) {
-                let bytes = self.grid.borrow().vt.paste_bytes(&text);
-                self.send(&bytes);
-            }
-        }
+    fn press_middle(&mut self, ev: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>) {
+        self.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers);
     }
 
     /// The pointer moved over the terminal.

@@ -91,7 +91,7 @@ pub(super) fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Optio
         return Some(vt.paste_bytes(text));
     }
     let keystroke = Keystroke::parse("ctrl-v").ok()?;
-    key_bytes(vt, &KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+    encoded(vt, &keystroke, GHOSTTY_KEY_ACTION_PRESS)
 }
 
 impl TerminalView {
@@ -144,7 +144,7 @@ impl TerminalView {
         }
     }
 
-    /// Copies the selection to the clipboard (and the primary selection on Linux).
+    /// Copies the selection to the clipboard .
     /// Returns whether anything was copied. Does not clear the selection: mouse
     /// copy-on-select uses this and keeps the highlight.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
@@ -152,8 +152,6 @@ impl TerminalView {
             return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-        #[cfg(target_os = "linux")]
-        cx.write_to_primary(ClipboardItem::new_string(text.clone()));
         cx.emit(TerminalEvent::Copied(text));
         true
     }
@@ -171,10 +169,4 @@ impl TerminalView {
         true
     }
 
-    pub(super) fn copy_primary(&self, _cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if let Some(text) = self.grid.borrow().vt.selection_text() {
-            _cx.write_to_primary(ClipboardItem::new_string(text));
-        }
-    }
 }

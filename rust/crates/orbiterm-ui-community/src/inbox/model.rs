@@ -480,13 +480,14 @@ impl Model {
         }
     }
 
-    /// Marks every notification read here and on the server.
+    /// Marks every notification read, here once the server has it: what it doesn't know still counts at the bell.
     fn read_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(n) = self.notes.as_mut() {
-            n.notifications.iter_mut().for_each(|x| x.read = true);
-            n.unread = 0;
-        }
-        online::ask(cx, |c| feed::mark_read(c, None)).detach();
+        self.fetch(cx, |c| feed::mark_read(c, None), |m, r, _| {
+            if let (Ok(()), Some(n)) = (r, m.notes.as_mut()) {
+                n.notifications.iter_mut().for_each(|x| x.read = true);
+                n.unread = 0;
+            }
+        });
     }
 
     pub fn seen(&mut self, t: f64) {
@@ -525,17 +526,6 @@ impl Model {
     pub fn votes_for(&self, version: &str) -> Vec<String> {
         let v = crate::notes::norm(version);
         self.voted.iter().filter(|(ver, _)| crate::notes::norm(ver) == v).map(|(_, t)| t.clone()).collect()
-    }
-
-    /// A badge's id taken as featured beside your name, in the model at once.
-    pub fn featured(&self) -> Option<String> {
-        self.badges.as_ref().and_then(|b| b["featured"].as_str()).map(str::to_owned)
-    }
-
-    pub fn set_featured(&mut self, id: &str) {
-        if let Some(b) = self.badges.as_mut() {
-            b["featured"] = json!(id);
-        }
     }
 }
 

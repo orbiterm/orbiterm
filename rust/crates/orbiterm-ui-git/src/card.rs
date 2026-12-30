@@ -167,9 +167,12 @@ impl SourceControl {
                 FileAct::Reveal => "folder-opened",
             };
             let button = match act {
+                // The original's is as tall as this too: over the bar's edges.
                 FileAct::Mode => bare(("fact", i), title)
-                    .gap(u(4.0))
+                    .h(u(34.0))
+                    .gap(u(2.0))
                     .py(u(2.0))
+                    .text_size(u(11.0))
                     .pl(u(5.0))
                     .pr(u(7.0))
                     .rounded(u(5.0))
@@ -330,6 +333,7 @@ impl SourceControl {
             .bg(look::side())
             .text_color(c("dim"))
             .text_size(u(12.0))
+            .line_height(look::line_of(12.0))
             .child(div().flex().items_center().h_full().min_w_0().overflow_hidden().children(left))
             .child(div().flex().flex_none().items_center().h_full().children(right))
     }

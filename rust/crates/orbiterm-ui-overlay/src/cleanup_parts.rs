@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::tp;
 use orbiterm_ui::gradient::{Far, ground, radial};
+use orbiterm_ui::motion::Shine;
 use orbiterm_ui::scope::{cpx, zoom};
 use orbiterm_ui::{c, ca, em, mix, shape, sysmono};
 use std::ops::Range;
@@ -250,11 +251,9 @@ pub(crate) fn tickable(id: impl Into<ElementId>, state: Toggled, label: String, 
 }
 
 /// A bar where a number is still to come, a light going over it.
-pub(crate) fn skeleton(turn: f32) -> Div {
-    let light = |from: Hsla, to: Hsla| linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
-    div().relative().w(r(3.5)).h(r(0.75)).rounded(r(0.25)).bg(cream(0.04)).overflow_hidden().child(
-        div().absolute().top_0().left(relative(1.0 - 2.0 * turn)).size_full().flex().child(div().h_full().w_1_2().bg(light(cream(0.0), cream(0.1)))).child(div().h_full().w_1_2().bg(light(cream(0.1), cream(0.0)))),
-    )
+pub(crate) fn skeleton(cx: &App) -> Div {
+    let light = Shine { color: cream(0.083), part: 2.0, apart: 2.0, way: (0.0, 2.0), period: Duration::from_millis(1200), easing: Easing::Linear };
+    light.through(div().w(r(3.5)).h(r(0.75)).rounded(r(0.25)).bg(cream(0.04)), cx)
 }
 
 /// A row's step while it is being ended: a quarter of the ring goes round.

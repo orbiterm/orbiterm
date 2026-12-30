@@ -273,10 +273,8 @@ pub fn compare_paths(a: &str, b: &str) -> Ordering {
 
 /// The name of a status letter in the user's language ("Modified", "Index Added"...).
 pub fn status_label(staged: bool, letter: &str) -> String {
-    let side = if staged { "index" } else { "work" };
-    let key = format!("git.status.{side}.{letter}");
-    let v = t(&key);
-    if v == key { letter.to_string() } else { v }
+    let (side, named) = if staged { ("index", "MTADRC") } else { ("work", "MTAUDR") };
+    if named.contains(letter) { t(&format!("git.status.{side}.{letter}")) } else { letter.to_string() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]

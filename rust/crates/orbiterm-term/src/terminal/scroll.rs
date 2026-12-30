@@ -9,70 +9,86 @@ pub enum ScrollTarget {
     Bottom,
 }
 
-pub(super) fn pages_to_lines(pages: f64, rows: u16) -> isize {
-    (pages * f64::from(rows)).round() as isize
+/// The mouse wheel's reports to a program: `lines` up, or down when negative.
+pub(super) fn wheel_reports(vt: &mut Vt, lines: i32, mods: Modifiers, x: f32, y: f32, size: (u32, u32, f32, f32)) -> Vec<u8> {
+    let button = if lines > 0 { GHOSTTY_MOUSE_BUTTON_FOUR } else { GHOSTTY_MOUSE_BUTTON_FIVE };
+    (0..lines.unsigned_abs()).flat_map(|_| vt.encode_mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(button), mouse_mods(mods), x, y, size, false)).collect()
 }
 
-pub(super) fn scroll_delta_steps(scrolled: &mut Point<f32>, delta: ScrollDelta, phase: TouchPhase, cell: Size<Pixels>, cols: u16, rows: u16, speed: f32) -> Point<i32> {
-    let lines = match delta {
-        // As in Ghostty, a sideways notch moves one column; a vertical one, three lines.
-        ScrollDelta::Lines(p) if cfg!(target_os = "macos") => {
-            if speed == 1.0 {
-                return point(macos_wheel_steps(p.x) / 3, macos_wheel_steps(p.y));
+/// Where a turn of the wheel goes: through the history, or to the program, as mouse reports or arrow keys.
+#[derive(Clone, Copy, PartialEq, Default)]
+enum Way {
+    #[default]
+    History,
+    Reports,
+    Keys,
+}
+
+/// The wheel, as SwiftTerm and xterm.js follow it.
+pub(super) struct Wheel {
+    way: Way,
+    /// What it turned beyond the last whole line.
+    rest: f32,
+    /// The Mac's: how many reports or keys may go now, and since when that is so.
+    may: f32,
+    since: Instant,
+}
+
+/// So many reports or keys at most in one go, and in a second.
+const BURST: f32 = 6.0;
+const A_SECOND: f32 = 100.0;
+/// xterm.js on Windows: what a line of a turn is in the browser's pixels, how many of them make a wheel's notch rather than a
+/// touchpad's, and how much faster it goes with Alt.
+const LINE: f32 = 100.0 / 3.0;
+const NOTCH: f32 = 50.0;
+const FAST: f32 = 5.0;
+
+impl Wheel {
+    pub(super) fn new() -> Wheel {
+        Wheel { way: Way::default(), rest: 0.0, may: BURST, since: Instant::now() }
+    }
+
+    /// Whole lines, up when positive. A turn that adds up to less waits for the next one.
+    fn lines(&mut self, delta: ScrollDelta, way: Way, high: f32, fast: bool) -> i32 {
+        if std::mem::replace(&mut self.way, way) != way {
+            self.rest = 0.0;
+        }
+        self.rest += match delta {
+            ScrollDelta::Lines(p) if !cfg!(windows) => {
+                self.rest = 0.0;
+                return if p.y.abs() < 0.5 { p.y.signum() as i32 } else { p.y.round() as i32 };
             }
-            let y = if p.y == 0.0 { 0.0 } else { p.y.signum() * p.y.abs().max(1.0) * 3.0 * speed };
-            return point(macos_wheel_steps(p.x) / 3, scroll_steps(&mut scrolled.y, phase, y, rows as f32));
-        },
-        ScrollDelta::Lines(p) => p,
-        ScrollDelta::Pixels(p) => point(p.x / cell.width, p.y / cell.height),
-    };
-    point(scroll_steps(&mut scrolled.x, phase, lines.x, cols as f32), scroll_steps(&mut scrolled.y, phase, lines.y * speed, rows as f32))
-}
-
-pub(super) fn scroll_mouse_bytes(vt: &mut Vt, steps: Point<i32>, mods: Modifiers, x: f32, y: f32, size: (u32, u32, f32, f32)) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (steps, positive, negative) in [
-        (steps.y, GHOSTTY_MOUSE_BUTTON_FOUR, GHOSTTY_MOUSE_BUTTON_FIVE),
-        (steps.x, GHOSTTY_MOUSE_BUTTON_SIX, GHOSTTY_MOUSE_BUTTON_SEVEN),
-    ] {
-        let button = if steps > 0 { positive } else { negative };
-        for _ in 0..steps.unsigned_abs() {
-            out.extend(vt.encode_mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(button), mouse_mods(mods), x, y, size, false));
-        }
+            ScrollDelta::Pixels(p) if !cfg!(windows) => f32::from(p.y) / high,
+            _ => {
+                let turn = turned(delta);
+                turn / high * if turn.abs() < NOTCH { 0.3 } else { 1.0 } * if fast { FAST } else { 1.0 }
+            }
+        };
+        let lines = self.rest.trunc();
+        self.rest -= lines;
+        lines as i32
     }
-    out
-}
 
-/// Whole lines to scroll for one scroll event. A touchpad sends many small
-/// moves: they add up to a line before one scrolls (as in Zed), and each
-/// gesture starts from nothing. Kept under a screen, so turning back is quick.
-pub(super) fn scroll_steps(scrolled: &mut f32, phase: TouchPhase, lines: f32, rows: f32) -> i32 {
-    match phase {
-        TouchPhase::Started => {
-            *scrolled = 0.0;
-            0
+    /// How many of them go to the program: a notch is one report, whatever it scrolls; xterm.js sends one of either.
+    fn granted(&mut self, lines: i32, way: Way, notch: bool) -> i32 {
+        if cfg!(windows) {
+            return lines.signum();
         }
-        TouchPhase::Moved => {
-            let before = scrolled.trunc() as i32;
-            *scrolled += lines;
-            let after = scrolled.trunc() as i32;
-            *scrolled %= rows.max(1.0);
-            after - before
-        }
-        _ => 0,
+        let now = Instant::now();
+        self.may = (self.may + (now - std::mem::replace(&mut self.since, now)).as_secs_f32() * A_SECOND).min(BURST);
+        let wanted = if way == Way::Reports && notch { 1.0 } else { (lines.unsigned_abs() as f32).min(BURST) };
+        let granted = wanted.min(self.may.floor());
+        self.may -= granted;
+        granted as i32 * lines.signum()
     }
 }
 
-/// Lines for a macOS mouse wheel event, as Ghostty scrolls them. macOS reports
-/// wheel ticks, a slow notch as a fraction of one (often 0.1), so an event counts
-/// as at least one tick, times Ghostty's default wheel multiplier of 3, with the
-/// fraction dropped.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn macos_wheel_steps(ticks: f32) -> i32 {
-    if ticks == 0.0 {
-        return 0;
+/// How far the wheel turned, in the browser's pixels.
+fn turned(delta: ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines(p) => p.y * LINE,
+        ScrollDelta::Pixels(p) => p.y.into(),
     }
-    (ticks.signum() * ticks.abs().max(1.0) * 3.0).trunc() as i32
 }
 
 impl TerminalView {
@@ -80,43 +96,63 @@ impl TerminalView {
         cx.stop_propagation();
         // The Mac scrolls the terminal's own history for any program but an AI's (main's terminal hands the wheel to AIs only).
         let program_wheel = !cfg!(target_os = "macos") || self.ai_front();
+        let (mods, delta) = (ev.modifiers, ev.delta);
+        let still = match delta {
+            ScrollDelta::Lines(p) => p.y == 0.0,
+            ScrollDelta::Pixels(p) => p.y == px(0.0),
+        };
+        // Shift turns it sideways on Windows, where there is nowhere to go.
+        if still || (cfg!(windows) && mods.shift) {
+            return;
+        }
         let mut g = self.grid.borrow_mut();
-        let steps = scroll_delta_steps(&mut self.scrolled, ev.delta, ev.touch_phase, g.cell, g.vt.cols, g.vt.rows, crate::settings::get().terminal_scroll_speed);
-        let n = steps.y.unsigned_abs() as usize;
-        if steps.x == 0 && n == 0 {
+        let own = !cfg!(windows) && (mods.shift || mods.alt);
+        let way = if !own && program_wheel && g.vt.mouse_tracking() {
+            Way::Reports
+        } else if !g.vt.alt_screen() {
+            Way::History
+        } else if own || !(cfg!(windows) || g.vt.alternate_scroll()) {
+            self.wheel.rest = 0.0;
             return;
-        }
-        let up = steps.y > 0;
-        if g.vt.mouse_tracking() && program_wheel {
-            let ((x, y), size) = mouse_at(&g, ev.position);
-            let out = scroll_mouse_bytes(&mut g.vt, steps, ev.modifiers, x, y, size);
-            self.send_pointer_input(&g, &out, true);
-        } else if n == 0 {
-            return;
-        } else if g.vt.alt_screen() {
-            let key = if up { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
-            let mut out = Vec::new();
-            for _ in 0..n {
-                out.extend(g.vt.encode_key(key, 0, 0, None, None));
-            }
-            self.send_pointer_input(&g, &out, true);
         } else {
-            g.vt.scroll_viewport(if up { -(n as isize) } else { n as isize });
-            g.bar.wheel();
+            Way::Keys
+        };
+        let high = f32::from(g.cell.height).max(1.0);
+        if cfg!(windows) && way == Way::History {
+            g.turn_bar(turned(delta) / 2.0 * if mods.alt { FAST } else { 1.0 } / high);
+            drop(g);
+            return cx.notify();
         }
-        drop(g);
-        cx.notify();
+        let lines = self.wheel.lines(delta, way, high, mods.alt || mods.control);
+        if lines == 0 {
+            return;
+        }
+        if way == Way::History {
+            g.vt.scroll_viewport(-(lines as isize));
+            g.bar.wheel();
+            drop(g);
+            return cx.notify();
+        }
+        let lines = self.wheel.granted(lines, way, matches!(delta, ScrollDelta::Lines(_)));
+        let out = if way == Way::Reports {
+            let ((x, y), size) = mouse_at(&g, ev.position);
+            wheel_reports(&mut g.vt, lines, mods, x, y, size)
+        } else {
+            let key = if lines > 0 { GHOSTTY_KEY_ARROW_UP } else { GHOSTTY_KEY_ARROW_DOWN };
+            (0..lines.unsigned_abs()).flat_map(|_| g.vt.encode_key(GHOSTTY_KEY_ACTION_PRESS, key, 0, 0, None, None)).collect()
+        };
+        self.send_pointer_input(&g, &out, true);
     }
 
     pub fn scroll_history(&mut self, target: ScrollTarget, cx: &mut Context<Self>) {
         // An AI's full-screen view keeps its own history (the terminal's is empty there): it gets its scroll keys, the wheel at
         // the middle of the screen, Page Up and Down, Ctrl+Home and Ctrl+End.
         if self.ai_view() {
-            let wheel = |this: &Self, steps: i32| {
+            let wheel = |this: &Self, lines: i32| {
                 let mut g = this.grid.borrow_mut();
                 let at = (f32::from(g.vt.cols / 2) + 0.5, f32::from(g.vt.rows / 2) + 0.5);
                 let size = (g.vt.cols as u32, g.vt.rows as u32, 1.0, 1.0);
-                scroll_mouse_bytes(&mut g.vt, point(0, steps), Modifiers::default(), at.0, at.1, size)
+                wheel_reports(&mut g.vt, lines, Modifiers::default(), at.0, at.1, size)
             };
             let bytes = match target {
                 ScrollTarget::Lines(n) => wheel(self, -(n.clamp(-5, 5) as i32)),
@@ -132,7 +168,7 @@ impl TerminalView {
 
         match target {
             ScrollTarget::Lines(lines) => g.vt.scroll_viewport(lines),
-            ScrollTarget::Pages(pages) => g.vt.scroll_viewport(pages_to_lines(pages, rows)),
+            ScrollTarget::Pages(pages) => g.vt.scroll_viewport((pages * f64::from(rows)).round() as isize),
             ScrollTarget::Top => g.vt.scroll_to_top(),
             ScrollTarget::Bottom => g.vt.scroll_to_bottom(),
         }

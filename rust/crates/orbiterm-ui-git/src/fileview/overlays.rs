@@ -62,9 +62,9 @@ impl FileView {
         let (gutter, shown) = (code::text_left(s)?, rows.len());
         // The first over the others: what is pushed out goes behind the one before it.
         let lines = rows.into_iter().enumerate().rev().map(|(i, row)| {
-            let (text, line) = syntax.line(row);
+            let (text, runs) = syntax.colored(row);
             let text = text.trim_end_matches(['\r', '\n']).to_string();
-            let runs: Vec<_> = line.runs.into_iter().filter(|(r, _)| r.end <= text.len()).collect();
+            let runs: Vec<_> = runs.into_iter().filter(|(r, _)| r.end <= text.len()).collect();
             div()
                 .id(("sticky", row))
                 .absolute()
@@ -139,6 +139,7 @@ impl FileView {
             .size_full()
             .overflow_hidden()
             .font_family(font)
+            .font_features(FontFeatures(Arc::new(vec![("calt".into(), 0), ("liga".into(), 0)])))
             .text_size(px(size))
             .line_height(px(line_h))
             .text_color(look::code_fg())
@@ -172,9 +173,7 @@ impl FileView {
             let Ok(syntax) = syntax.try_borrow() else { return Default::default() };
             let (mut text, line) = syntax.line(row);
             text.truncate(text.trim_end_matches(['\r', '\n']).len());
-            // Brackets are plain there.
-            let plain = |r: &Range<usize>| line.brackets.binary_search_by_key(&r.start, |b| b.at).is_ok();
-            let colors = line.runs.iter().filter(|(r, _)| !plain(r)).filter_map(|(r, st)| Some((r.clone(), st.color?))).collect();
+            let colors = line.runs.iter().filter_map(|(r, st)| Some((r.clone(), st.color?))).collect();
             (text, colors)
         });
         (key, cells)

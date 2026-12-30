@@ -2,9 +2,11 @@
 //! MOST USED AI, the tokens box and "How XP and ranks work". All are plain functions: the page holds the data.
 
 mod ranks;
+mod tokens;
 mod weeks;
 
 pub use ranks::how_xp;
+pub use tokens::tokens_box;
 
 use crate::common::{self, b, int, list, n, s, sans, u};
 use gpui::prelude::*;
@@ -30,6 +32,8 @@ pub fn label(text: impl Into<SharedString>) -> Div {
 
 /// A part's heading (`.pp-h`, `.ps-ch`): the accent, bold, small, with a quiet note after it.
 pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
+    // The note's own letters make the line a pixel taller.
+    let tall = if note.is_some() { 15.0 } else { 14.0 };
     div()
         .flex()
         .items_baseline()
@@ -39,7 +43,7 @@ pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
             orbiterm_ui::shape::spaced(&text, 0.16, u(11.0)).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
         })
         .children(note.map(|n| div().min_w_0().text_color(c("txt3")).text_size(u(12.0)).line_height(u(14.0)).font_family(sans()).child(n)))
-        .h(u(15.0))
+        .h(u(tall))
 }
 
 /// A dark box edged in the rank's colour.
@@ -124,8 +128,8 @@ pub struct Hours<'a> {
     pub dim: bool,
 }
 
-fn skeleton(w: f32, h: f32) -> Div {
-    div().w(u(w)).h(u(h)).bg(ca("accent", 0.1)).rounded(u(3.0))
+fn skeleton(w: impl Into<Length> + Clone, h: f32, cx: &App) -> Div {
+    crate::board_rank::skeleton(cx).flex_none().w(w).h(u(h))
 }
 
 /// A 1 px dashed line (CSS's `border-top: 1px dashed`: dashes 2.5 px long with gaps as long), as wide as its box.
@@ -217,13 +221,12 @@ impl Hours<'_> {
     }
 
     /// The hours box: the strip and the weeks day by day.
-    pub fn draw(mut self) -> Div {
+    pub fn draw(mut self, cx: &App) -> Div {
         let who = self.who.take();
         let data = self.data.filter(|d| d.get("days").is_some_and(|d| d.get("seconds").is_some()));
         let strip = match self.x {
             Some(x) => Some(self.strip(x)),
-            None if self.failed || data.is_some() => None,
-            None => Some(four(std::array::from_fn(|_| div().child(skeleton(56.0, 10.0).my(u(2.0))).child(skeleton(80.0, 22.0).my(u(2.0))).child(skeleton(104.0, 10.0).my(u(4.0)))), self.rc, self.wide())),
+            None => None,
         };
         let (title, body) = match data {
             Some(data) => weeks::drawn(&self, data),
@@ -231,7 +234,10 @@ impl Hours<'_> {
                 let body = if self.failed {
                     div().flex().items_center().justify_center().min_h(u(196.0)).text_center().text_color(c("txt3")).child(t(if self.is_self { "profile.stats.waitYour" } else { "profile.stats.waitTheir" }))
                 } else {
-                    div().flex().items_end().gap(u(16.0)).h(u(196.0)).pb(u(72.0)).children([48.0, 72.0, 60.0, 88.0, 64.0].map(|p| div().flex_1().h(relative(p / 100.0)).bg(ca("accent", 0.08)).rounded(u(3.0))))
+                    let part = || div().flex().flex_col().min_w_0().gap(u(6.0)).child(skeleton(u(56.0), 10.0, cx)).child(skeleton(u(80.0), 22.0, cx)).child(skeleton(u(104.0), 10.0, cx));
+                    div()
+                        .child(div().grid().grid_cols(4).gap(u(12.0)).mb(u(20.0)).children((0..4).map(|_| part())))
+                        .child(div().flex().items_end().gap(u(10.0)).h(u(104.0)).children([48.0, 72.0, 60.0, 88.0, 64.0].map(|p| crate::board_rank::skeleton(cx).flex_1().h(relative(p / 100.0)))))
                 };
                 (t(if self.is_self { "profile.stats.yourWeeks" } else { "profile.stats.weeks.title" }), body)
             }
@@ -310,7 +316,7 @@ fn percents(list: &[(f64, usize)]) -> Vec<i64> {
 }
 
 /// MOST USED AI for the identity card. `who`: who sees it, at the end of the heading's line; `dim`: only you do.
-pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<AnyElement>, dim: bool) -> Div {
+pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<AnyElement>, dim: bool, cx: &App) -> Div {
     let span = data.map(|d| {
         if let Some(since) = d.get("toolsSince").and_then(Value::as_str) {
             if !s(d, "joined").is_empty() && since <= s(d, "joined").as_str() { t(if is_self { "profile.stats.sinceYouJoined" } else { "profile.stats.sinceTheyJoined" }) } else { tp("profile.stats.since", &[("date", &short(since))]) }
@@ -324,7 +330,7 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
     let wrap = |inner: Div| div().flex().flex_col().gap(u(12.0)).font_family(sans()).child(div().flex().flex_wrap().items_center().justify_between().gap_x(u(8.0)).gap_y(u(4.0)).child(head).children(who.map(|w| div().ml_auto().child(w)))).child(inner.opacity(if dim { 0.42 } else { 1.0 }).transition(ms(200).calm()));
     let empty = |text: String| div().text_color(c("txt3")).text_size(u(13.0)).line_height(u(18.0)).child(text);
     let Some(data) = data else {
-        return wrap(if failed { empty(t("profile.stats.offline")) } else { div().flex().flex_col().gap(u(6.0)).child(div().h(u(10.0)).bg(ca("accent", 0.1)).rounded(u(3.0))).child(div().w(relative(0.72)).h(u(12.0)).bg(ca("accent", 0.08)).rounded(u(3.0))) });
+        return wrap(if failed { empty(t("profile.stats.offline")) } else { div().flex().flex_col().gap(u(6.0)).child(skeleton(relative(1.0), 10.0, cx).mb(u(4.0))).child(skeleton(relative(0.72), 12.0, cx)).child(skeleton(relative(0.54), 12.0, cx)) });
     };
     let items: Vec<(usize, f64)> = list(data, "tools").iter().filter_map(|tv| {
         let id = tv.get("tool").and_then(Value::as_str)?;
@@ -356,73 +362,6 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
     }));
     let model = common::opt(data, "model").map(|m| div().mt(u(10.0)).text_size(u(12.0)).line_height(u(16.0)).text_color(c("txt3")).child(model_line(&tp("profile.stats.mostUsedModel", &[("model", &m)]))));
     wrap(div().flex().flex_col().child(stack).child(rows).children(model))
-}
-
-// ---------- tokens ----------
-
-fn tool_label(id: &str) -> String {
-    match id {
-        "claude" => "Claude".into(),
-        "codex" => "Codex".into(),
-        "antigravity" => "Antigravity".into(),
-        "cursor" => "Cursor".into(),
-        _ => id.chars().next().map(|f| f.to_uppercase().collect::<String>() + &id[f.len_utf8()..]).unwrap_or_default(),
-    }
-}
-
-fn tk_bar(share: f64, rc: Hsla) -> Div {
-    div().flex_1().h(px(6.0)).rounded(u(3.0)).bg(white().opacity(0.07)).child(div().h_full().w(relative(share.clamp(0.01, 1.0) as f32)).rounded(u(3.0)).bg(rc.opacity(0.8)))
-}
-
-/// TOKENS: this week and ever, then by AI and model. None when there is nothing to show; `loading` draws the skeleton.
-/// `narrow`: the numbers stand over the list.
-pub fn tokens_box(tok: Option<&Value>, loading: bool, rc: Hsla, narrow: bool, who: Option<AnyElement>, dim: bool) -> Option<Div> {
-    let head = div().flex().items_center().gap(u(8.0)).child(heading(t("profile.tokens.title"), Some(t("profile.tokens.sub"))).flex_1().min_w_0()).children(who);
-    let frame = |body: Div| boxed(rc).px(u(20.0)).py(u(14.0)).gap(u(14.0)).font_family(sans()).text_size(u(13.0)).line_height(u(18.0)).child(head).child(body.opacity(if dim { 0.42 } else { 1.0 }).transition(ms(200).calm()));
-    let two = |a: Div, b: Div| div().flex().map(|d| if narrow { d.flex_col().gap(u(16.0)) } else { d.gap(u(28.0)) }).child(if narrow { a } else { a.flex_1().min_w_0() }).child(if narrow { b } else { b.flex_1().min_w_0() });
-    let Some(tok) = tok.filter(|t| !b(t, "hidden") && t.get("error").is_none() && t.get("week").is_some()) else {
-        if !loading {
-            return None;
-        }
-        let stats = div().grid().grid_cols(2).gap(u(12.0)).children((0..4).map(|_| div().flex().flex_col().gap(u(6.0)).child(skeleton(72.0, 10.0)).child(skeleton(88.0, 18.0))));
-        let rows = div().flex().flex_col().gap(u(10.0)).children([0.9, 0.7, 0.8, 0.5].map(|w| div().h(u(12.0)).w(relative(w)).bg(ca("accent", 0.08)).rounded(u(3.0))));
-        return Some(frame(two(stats, rows)));
-    };
-    let week = &tok["week"];
-    let all_t = tok.get("all").map(|a| n(a, "tokens")).unwrap_or(0.0);
-    let tools: Vec<&Value> = list(tok, "tools").iter().filter(|x| n(x, "tokens") > 0.0).collect();
-    if n(week, "tokens") == 0.0 && all_t == 0.0 && tools.is_empty() {
-        return None;
-    }
-    let total = n(week, "tokens").max(1.0);
-    let stat = |lb: String, v: f64| {
-        let exact = orbiterm_base::i18n::grouped(v as i64);
-        div().id(SharedString::from(lb.clone())).flex().flex_col().gap(u(2.0)).child(label(lb)).child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(15.0)).line_height(u(20.0)).child(common::tokens(v))).tooltip(tip(exact))
-    };
-    let stats = div().grid().grid_cols(2).gap(u(12.0)).child(stat(t("profile.thisWeek"), n(week, "tokens"))).child(stat(t("profile.allTime"), all_t)).child(stat(t("profile.tokens.cacheReads"), n(week, "cache_read"))).child(stat(t("profile.tokens.reasoning"), n(week, "reasoning")));
-    let number = |v: f64| div().w(u(56.0)).flex_none().text_right().child(common::tokens(v));
-    let mut rows = div().flex().flex_col().gap(u(6.0));
-    for tool in tools {
-        rows = rows.child(div().flex().items_center().gap(u(8.0)).child(div().w(u(88.0)).flex_none().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(tool_label(&s(tool, "tool")))).child(tk_bar(n(tool, "tokens") / total, rc)).child(number(n(tool, "tokens")).text_color(c("txt2"))));
-        for m in list(tool, "models").iter().filter(|m| n(m, "tokens") > 0.0) {
-            rows = rows.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(u(8.0))
-                    .pl(u(16.0))
-                    .text_size(u(12.0))
-                    .child(orbiterm_ui::one_line(s(m, "model")).w(u(150.0)).flex_none().text_color(c("txt2")))
-                    .child(tk_bar(n(m, "tokens") / total, rc.opacity(0.7)))
-                    .child(number(n(m, "tokens")).text_color(c("txt3"))),
-            );
-            let efforts: Vec<&Value> = list(m, "efforts").iter().filter(|e| n(e, "tokens") > 0.0 && !s(e, "effort").is_empty() && s(e, "effort") != "none").collect();
-            if efforts.len() > 1 {
-                rows = rows.child(div().flex().flex_wrap().gap_x(u(10.0)).pl(u(16.0)).text_size(u(11.0)).text_color(c("txt3")).children(efforts.iter().map(|e| div().child(format!("{} {}", s(e, "effort"), common::tokens(n(e, "tokens")))))));
-            }
-        }
-    }
-    Some(frame(two(stats, rows)))
 }
 
 /// UP NEXT (profile-stats.js `next`): the badges nearest their first tier, as three small rows with a bar. `mine` is your

@@ -21,17 +21,17 @@ impl Vt {
         }
     }
 
-    /// Encodes one key press with the program's current keyboard modes.
+    /// Encodes one key going down, held or up, with the program's current keyboard modes.
     /// `consumed`: the modifiers that went into making `text` (Shift for ":",
     /// Option for "\u{df}" on a Mac), as Ghostty reports them. Without it the
     /// kitty keyboard protocol reports shift+; and Neovim never sees ":".
-    pub fn encode_key(&mut self, key: GhosttyKey, mods: GhosttyMods, consumed: GhosttyMods, text: Option<&str>, unshifted: Option<char>) -> Vec<u8> {
+    pub fn encode_key(&mut self, action: GhosttyKeyAction, key: GhosttyKey, mods: GhosttyMods, consumed: GhosttyMods, text: Option<&str>, unshifted: Option<char>) -> Vec<u8> {
         unsafe {
             ghostty_key_encoder_setopt_from_terminal(self.keys, self.term);
             #[cfg(target_os = "macos")]
             ghostty_key_encoder_setopt(self.keys, GHOSTTY_KEY_ENCODER_OPT_MACOS_OPTION_AS_ALT, &self.option_as_alt as *const _ as *const c_void);
             let e = self.key_event;
-            ghostty_key_event_set_action(e, GHOSTTY_KEY_ACTION_PRESS);
+            ghostty_key_event_set_action(e, action);
             ghostty_key_event_set_key(e, key);
             ghostty_key_event_set_mods(e, mods);
             let printable = text.is_some_and(|t| !t.is_empty() && !t.chars().any(|c| c.is_control()));

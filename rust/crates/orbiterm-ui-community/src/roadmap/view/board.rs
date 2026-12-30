@@ -5,14 +5,16 @@ use super::*;
 pub(super) fn up_line(u: &LastUpdate) -> Div {
     let k = health(&u.status);
     let warn = k != "on_track";
+    let text = if warn { format!("{} · {}", t(&format!("build.hp.{k}")), ago(&u.at)) } else { format!("{} {}", t("build.card.updated"), ago(&u.at)) };
     div()
         .flex()
         .items_center()
         .gap(p(5.0))
         .text_color(if warn { c("accent-soft") } else { c("txt3") })
         .css_font(orbiterm_ui::mono(), 11.5)
+        .line_height(holding(&text, &orbiterm_ui::mono(), 11.5))
         .when(warn, |d| d.child(health_icon(k, 12.0, c("accent-soft"))))
-        .child(if warn { format!("{} · {}", t(&format!("build.hp.{k}")), ago(&u.at)) } else { format!("{} {}", t("build.card.updated"), ago(&u.at)) })
+        .child(div().min_w_0().child(text))
 }
 
 /// A column with nothing in it.
@@ -310,7 +312,7 @@ impl Roadmap {
     pub(super) fn card(&mut self, it: &Job, kind: &'static str, cx: &mut Context<Self>) -> AnyElement {
         let id = it.id;
         let you = it.mine;
-        let sub = |s: String| div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 11.5).child(s);
+        let sub = |s: String| div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 11.5).line_height(holding(&s, &orbiterm_ui::mono(), 11.5)).child(s);
         let (m, who): (String, Div) = match kind {
             "open" => {
                 let m = tp(if it.votes == 1 { "build.card.open_one" } else { "build.card.open_other" }, &[("size", &size(it.size)), ("count", &it.votes.to_string())]);

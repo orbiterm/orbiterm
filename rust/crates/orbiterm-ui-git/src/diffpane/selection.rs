@@ -18,9 +18,7 @@ impl DiffPane {
         };
         self.sel = Some((side, (n, from), (n, to)));
         self.selecting = true;
-        let row = r.flat.iter().position(|(i, _)| r.model.rows[*i as usize].number(side) == Some(n)).unwrap_or(0);
-        let top = self.list.bounds_for_item(row).map_or(px(0.0), |b| b.top() - self.list.viewport_bounds().top()) - self.list.scroll_px_offset_for_scrollbar().y;
-        self.cursor = Some(Cursor { line: n, side, col: text[..at].chars().count() as u32 + 1, top: f32::from(top) });
+        self.cursor = Some(Cursor { line: n, side, col: text[..at].encode_utf16().count() as u32 + 1 });
         self.ask_blame(side, n, cx);
         cx.emit(Changed);
         cx.notify();

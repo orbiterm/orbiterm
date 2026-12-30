@@ -474,6 +474,9 @@ impl MarkdownExtensions {
 
     pub(crate) fn parse_options(&self) -> ParseOptions {
         let mut options = ParseOptions::gfm();
+        // ORBITERM: `[^1]` stays as it is written, as in the original's preview.
+        options.constructs.gfm_footnote_definition = false;
+        options.constructs.gfm_label_start_footnote = false;
         options.constructs.frontmatter = self.enable_frontmatter;
         options.constructs.math_text = true;
         // Both fences or neither: with only `math_text` on, the inline

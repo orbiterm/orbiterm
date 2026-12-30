@@ -29,6 +29,9 @@ pub struct Hooks {
     pub open_whatsnew: Go,
     /// The chat with a friend (their account id).
     pub open_chat: GoWith,
+    /// The badge displayed beside my name (its id), and displaying one of mine there: done once the server has answered.
+    pub featured: Option<Rc<dyn Fn(&mut App) -> Option<String>>>,
+    pub feature: Option<Rc<dyn Fn(&str, &mut App) -> Task<()>>>,
     /// The badge's full-screen reveal again: (id, tier).
     pub replay_badge: Option<Rc<dyn Fn(&str, i64, &mut Window, &mut App)>>,
     /// A shared note accepted: show it. The sign-in a guest needs first (`why` = "open").

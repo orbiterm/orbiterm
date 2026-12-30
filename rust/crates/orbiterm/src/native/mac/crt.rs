@@ -11,7 +11,7 @@ use objc2::{class, msg_send};
 const OURS: &str = "orbiterm-crt";
 
 #[repr(C)]
-struct CGColor([u8; 0]);
+pub(super) struct CGColor([u8; 0]);
 // SAFETY: only ever pointed to, by the name the Mac gives it.
 unsafe impl RefEncode for CGColor {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
@@ -28,14 +28,14 @@ unsafe impl Encode for Transform {
 /// The colours the light has: the theme's accent, its pale and its soft one.
 type Glow = [[f64; 3]; 3];
 
-unsafe fn colour(c: [f64; 3], alpha: f64) -> *mut CGColor {
+pub(super) unsafe fn colour(c: [f64; 3], alpha: f64) -> *mut CGColor {
     unsafe {
         let ns: *mut AnyObject = msg_send![class!(NSColor), colorWithSRGBRed: c[0], green: c[1], blue: c[2], alpha: alpha];
         msg_send![ns, CGColor]
     }
 }
 
-unsafe fn list(things: impl Iterator<Item = *mut AnyObject>) -> *mut AnyObject {
+pub(super) unsafe fn list(things: impl Iterator<Item = *mut AnyObject>) -> *mut AnyObject {
     unsafe {
         let list: *mut AnyObject = msg_send![class!(NSMutableArray), array];
         for t in things {
@@ -85,7 +85,7 @@ unsafe fn shine(layer: *mut AnyObject, c: [f64; 3], radius: f64) {
 }
 
 /// The layer of the window's content and the one around it, which the effect doesn't squeeze.
-unsafe fn layers(window: *mut AnyObject) -> Option<(*mut AnyObject, *mut AnyObject, *mut AnyObject)> {
+pub(super) unsafe fn layers(window: *mut AnyObject) -> Option<(*mut AnyObject, *mut AnyObject, *mut AnyObject)> {
     unsafe {
         let content: *mut AnyObject = msg_send![window, contentView];
         if content.is_null() {

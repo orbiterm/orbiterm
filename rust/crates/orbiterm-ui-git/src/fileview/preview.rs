@@ -1,5 +1,6 @@
 //! The Markdown preview: its text view, links, pictures and code colours.
 use super::*;
+use orbiterm_ui::scope::cpx;
 
 pub(super) type CodeColors = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
 
@@ -9,8 +10,6 @@ pub(super) type Pictures = Arc<Mutex<Vec<(SharedUri, Arc<Image>)>>>;
 pub(super) struct Preview {
     pub(super) state: Entity<TextViewState>,
     pub(super) text: Arc<str>,
-    /// How long the empty space after the text is.
-    pub(super) tail: usize,
     /// One for as long as the theme stays: the blocks' colours are kept by it.
     pub(super) code: (Hsla, CodeColors),
     pub(super) pictures: Pictures,
@@ -102,37 +101,42 @@ pub(super) fn code_runs(code: &str, lang: Option<&str>) -> Vec<(Range<usize>, Hi
         .collect()
 }
 
-pub(super) fn markdown_style(text: &str) -> TextViewStyle {
+/// The original's `.fe-md`: `below` is the empty space the page ends in.
+pub(super) fn markdown_style(below: Pixels) -> TextViewStyle {
     let hi = c("txt");
-    let mut cell = StyleRefinement::default().px(u(12.0)).py(u(5.0));
-    cell.border_color = Some(hair());
-    // A column is given the width its longest cell is drawn with, and gpui breaks lines by the letters' own widths, a little
-    // more than that: without long rows nothing is broken.
-    if !text.lines().any(|l| l.trim_start().starts_with('|') && l.len() > 110) {
-        cell = cell.whitespace_nowrap();
-    }
-    // Wider than the page, it scrolls.
-    let mut table = StyleRefinement::default().bg(transparent_black());
-    table.overflow.x = Some(Overflow::Scroll);
+    let height = 14.0 * 1.6;
+    let page = PageStyle {
+        width: cpx(880.0 + 2.0 * 26.0),
+        padding: Edges { top: cpx(18.0), right: cpx(26.0), bottom: below, left: cpx(26.0) },
+        line_height: if cfg!(target_os = "macos") { cpx(height).floor() } else { cpx(height) },
+        strong: hi,
+        stripe: ca("accent", 0.04),
+        key: StyleRefinement::default().font_family(look::code_font()).text_size(u(14.0 * 0.85)).px(u(5.0)).py(u(1.0)).border_1().border_color(ca("accent", 0.32)).rounded(u(4.0)),
+    };
+    let code = 14.0 * 0.9;
     TextViewStyle::default()
+        .with_page(page)
         .with_foreground(look::code_fg())
         .with_muted_foreground(c("dim"))
         .with_link(c("accent"))
         .with_selection(ca("selection", 0.45))
         .with_code_background(ca("bg", 0.45))
         .with_border(hair())
-        .with_paragraph_gap(rems(1.1))
         .with_heading(move |level| {
-            let size = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(level as usize).clamp(1, 6) - 1];
-            let s = StyleRefinement::default().text_size(u(14.0 * size)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.25)).text_color(if level == 6 { c("dim") } else { hi }).pt(u(8.0));
-            if level < 3 { s.pb(u(6.0)).border_b_1().border_color(hair()) } else { s }
+            let size = 14.0 * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(level as usize).clamp(1, 6) - 1];
+            let s = StyleRefinement::default().text_size(u(size));
+            match level {
+                1 | 2 => s.pb(u(size * 0.3)).border_b_1().border_color(hair()),
+                6 => s.text_color(c("dim")),
+                _ => s,
+            }
         })
-        .with_code_block(StyleRefinement::default().px(u(14.0)).py(u(12.0)).rounded(u(6.0)).border_1().border_color(hair()).font_family(look::code_font()).text_size(px(look::code_size())).line_height(relative(1.45)))
+        .with_code_block(StyleRefinement::default().px(u(14.0)).py(u(12.0)).rounded(u(6.0)).font_family(look::code_font()).text_size(px(look::code_size())))
         .with_inline_code(HighlightStyle { background_color: Some(ca("accent", 0.1)), ..Default::default() })
-        .with_blockquote_style(StyleRefinement::default().border_l(px(3.0)).border_color(hair()).pl(u(14.0)).text_color(c("dim")))
-        .with_table(table)
-        .with_table_cell(cell)
-        .with_table_head(StyleRefinement::default().bg(transparent_black()).whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(hi))
+        .with_inline_code_style(StyleRefinement::default().font_family(look::code_font()).text_size(u(code)).px(u(code * 0.35)).py(u(code * 0.15)).rounded(u(4.0)))
+        .with_blockquote_style(StyleRefinement::default().border_l(u(3.0)).border_color(ca("accent", 0.32)).px(u(14.0)))
+        .with_table_cell(StyleRefinement::default().px(u(12.0)).py(u(5.0)))
+        .with_table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD).text_color(hi))
 }
 
 /// A Markdown text's headings: the name GitHub links them by, and where each is in the source.
@@ -175,23 +179,18 @@ impl FileView {
         let Some((text, path)) = self.files.upgrade().and_then(|f| f.read(cx).editor.tab(self.id).map(|t| (t.text().clone(), t.path.clone().unwrap_or_default()))) else {
             return div().into_any_element();
         };
-        // The page ends in empty space, 40% of the window's height (the original's `padding-bottom: 40vh`): a paragraph of nothing but
-        // a no-break space is about 37 points tall.
-        let tail = "\n\n\u{a0}".repeat((f32::from(window.viewport_size().height) * 0.4 / 37.0).ceil() as usize);
-        let shown = |text: &str| format!("{text}{tail}");
         match &mut self.preview {
-            Some(p) if (Arc::ptr_eq(&p.text, &text) || p.text == text) && p.tail == tail.len() => {}
+            Some(p) if Arc::ptr_eq(&p.text, &text) || p.text == text => {}
             Some(p) => {
                 p.text = text.clone();
-                p.tail = tail.len();
                 if let Ok(mut pictures) = p.pictures.lock() {
                     pictures.retain(|(uri, _)| text.contains(uri.as_ref()));
                 }
-                p.state.update(cx, |s, cx| s.set_text(&shown(&text), cx));
+                p.state.update(cx, |s, cx| s.set_text(&text, cx));
             }
             None => {
-                let state = cx.new(|cx| TextViewState::markdown(&shown(&text), cx).selectable(true).scrollable(true));
-                self.preview = Some(Preview { state, text: text.clone(), tail: tail.len(), code: code_colors(), pictures: Pictures::default() });
+                let state = cx.new(|cx| TextViewState::markdown(&text, cx).selectable(true).scrollable(true));
+                self.preview = Some(Preview { state, text: text.clone(), code: code_colors(), pictures: Pictures::default() });
             }
         }
         if let Some(p) = self.preview.as_mut().filter(|p| p.code.0 != look::code_fg()) {
@@ -204,13 +203,13 @@ impl FileView {
             list.scroll_to(ListOffset { item_ix: (share * list.item_count() as f64).round() as usize, offset_in_item: px(0.0) });
         }
         let body = if text.trim().is_empty() {
-            div().w_full().max_w(u(880.0)).px(u(26.0)).py(u(18.0)).italic().text_color(c("dim")).child(t("editor.empty")).into_any_element()
+            div().w_full().max_w(u(932.0)).px(u(26.0)).py(u(18.0)).italic().text_color(c("dim")).child(t("editor.empty")).into_any_element()
         } else {
             let this = cx.weak_entity();
             let dir = Path::new(&path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
             let pictures = p.pictures.clone();
             let view = TextView::new(&p.state)
-                .style(markdown_style(&text))
+                .style(markdown_style(window.viewport_size().height * 0.4))
                 .selectable(true)
                 .scrollable(true)
                 .markdown_raw_html(true)
@@ -220,21 +219,11 @@ impl FileView {
                     let link = link.to_string();
                     let _ = this.update(cx, |this, cx| this.follow(&link, window, cx));
                 });
-            div().w_full().h_full().max_w(u(880.0)).px(u(26.0)).pt(u(18.0)).child(view).into_any_element()
+            div().size_full().child(view).into_any_element()
         };
         div()
             .id("fe-preview")
             .track_focus(&self.preview_focus)
-            // Select-all takes the page's empty tail too: what is copied ends where the text does.
-            .capture_action(cx.listener(|this, _: &gpui_base::input::Copy, _, cx| {
-                let Some(p) = this.preview.as_ref() else { return };
-                let text = p.state.read(cx).selected_text();
-                let kept = text.trim_end_matches(|c: char| c.is_whitespace());
-                if kept.len() != text.len() && !kept.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(kept.to_owned()));
-                    cx.stop_propagation();
-                }
-            }))
             .size_full()
             .flex()
             .justify_center()

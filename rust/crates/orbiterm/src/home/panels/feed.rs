@@ -1,9 +1,6 @@
 //! The session log and workers panels, and their rows.
 use super::*;
 
-/// The sign of a call that still runs.
-const RUNNING: &str = "◌";
-
 /// `new`: it came while the page was open, and slides in.
 pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) -> AnyElement {
     let real = e.l.clone().unwrap_or_default();
@@ -30,20 +27,6 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) ->
         "sys" => (t("app.log.system"), c("amber"), shown("reply", &real)),
         _ => (t("app.log.status"), c("accent-soft"), if streamer::on() { made_up_event(e).l.unwrap_or_default() } else { real }),
     };
-    let result = (e.k == "tool").then(|| match e.ok {
-        None if now_ms() - e.t > 15.0 * 60_000.0 => ("·".to_owned(), c("dim")),
-        None => (RUNNING.to_owned(), c("accent-soft")),
-        Some(ok) => {
-            let mut s = if ok { "✓".to_owned() } else { "✗".to_owned() };
-            if let Some(d) = e.d {
-                s += &format!(" {}", fmt::duration(d));
-            }
-            if let Some(m) = e.m.as_deref().filter(|m| !m.is_empty()) {
-                s += &format!(" · {}", made_meta(m));
-            }
-            (s, c(if ok { "green" } else { "red" }))
-        }
-    });
     // `.ln.state` comes after `.ln.err` in the page: a turn that needs you keeps its own colour.
     let ink = match e.k.as_str() {
         "state" => c("accent-soft"),
@@ -73,17 +56,37 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) ->
         .child(one_line(cat).flex_none().w(cpx(50.0)).font_weight(FontWeight::BOLD).text_color(color))
         .child(one_line(text).flex_1().text_color(ink).when(e.k == "prompt", |d| d.font_weight(FontWeight::SEMIBOLD)).when(e.k == "say", |d| d.italic()))
         // Without a result its column is empty, the gap before it stays.
-        .child(result.map_or_else(|| div().into_any_element(), |(text, color)| {
-            if text == RUNNING {
-                return ui::motion::blinking(Duration::from_millis(800), 1.0, move |k| div().text_color(color.opacity(k)).child(RUNNING).into_any_element()).into_any_element();
-            }
-            one_line(text).text_color(color).into_any_element()
-        }));
+        .child(if e.k == "tool" { result(e) } else { div().into_any_element() });
     if !new {
         return line.into_any_element();
     }
     let come = Animation::new(Duration::from_millis(350)).with_easing(ui::ease::ease_out);
-    line.with_animation(("enter", e.t.to_bits()), come, |line, k| if k < 1.0 { line.relative().top(cpx(6.0 * (1.0 - k))).opacity(k) } else { line }).into_any_element()
+    // The show hands out its lines four times a second, some at once: each comes in from its own moment on, one after the other.
+    let since = party::is_show(&e.s).then_some(e.t);
+    line.with_animation(("enter", e.t.to_bits()), come, move |line, k| {
+        let k = since.map_or(k, |t| k.max(ui::ease::ease_out(((now_ms() - t) / 350.0).clamp(0.0, 1.0) as f32)));
+        if k < 1.0 { line.relative().top(cpx(6.0 * (1.0 - k))).opacity(k) } else { line }
+    })
+    .into_any_element()
+}
+
+/// How a call ended, or its ring while it runs; after a quarter of an hour nobody will say.
+fn result(e: &Event) -> AnyElement {
+    let Some(ok) = e.ok else {
+        if now_ms() - e.t > 15.0 * 60_000.0 {
+            return one_line("·").text_color(c("dim")).into_any_element();
+        }
+        let ring = |k: f32| div().text_color(ca("accent-soft", k)).child("◌").into_any_element();
+        return ui::motion::blinking(Duration::from_millis(800), 1.0, ring).into_any_element();
+    };
+    let mut text = if ok { "✓".to_owned() } else { "✗".to_owned() };
+    if let Some(d) = e.d {
+        text += &format!(" {}", fmt::duration(d));
+    }
+    if let Some(m) = e.m.as_deref().filter(|m| !m.is_empty()) {
+        text += &format!(" · {}", made_meta(m));
+    }
+    one_line(text).text_color(c(if ok { "green" } else { "red" })).into_any_element()
 }
 
 /// `.wk .prog`: a bar of 3 px; a running worker's light sweeps along it, a finished one's is full.

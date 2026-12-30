@@ -552,7 +552,8 @@ impl Roadmap {
             .child(
                 div()
                     .w_full()
-                    .min_h(p(72.0))
+                    // Three lines of 19.5 px.
+                    .min_h(p(78.5))
                     .px(p(11.0))
                     .py(p(9.0))
                     .rounded(p(8.0))

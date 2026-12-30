@@ -379,9 +379,35 @@ impl MainWindow {
         window.defer(cx, |window, cx| crate::ride::init(window, cx));
         Home::open(window, cx);
         let request = cx.new(|cx| RequestBanner::new(Messages::init(cx), cx));
-        let subs = vec![
+        let subs = Self::listen(&workspace, &chats, window, cx);
+        Self::bring_back(window, cx);
+        let booted = hub.read(cx).state.is_some();
+        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle: window.window_handle(), keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
+    }
+
+    /// The tabs of the last time, read off the window's thread and opened after its first picture.
+    fn bring_back(window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let handle = window.window_handle();
+        window.defer(cx, move |_, cx| {
+            restore::read(cx, move |restored, tabs, cx| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        // What it leaves out must be known before the first word of it is written down.
+                        let lost = this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
+                        this.keeper.begin(lost);
+                    });
+                });
+            });
+        });
+    }
+
+    /// What the window hears of: its pages, the desk's windows, the engine, the chats, its place on the screen.
+    fn listen(workspace: &Entity<Workspace>, chats: &Entity<ChatsView>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
+        let (hub, desk, layout) = (Hub::global(cx), Desk::global(cx), Layout::global(cx));
+        vec![
             // The friends page has the requests itself.
-            cx.observe(&workspace, |this, w, cx| {
+            cx.observe(workspace, |this, w, cx| {
                 let here = w.read(cx).front_page().is_some_and(|p| p == "friends");
                 this.request.update(cx, |r, cx| r.set_friends(here, cx));
             }),
@@ -421,7 +447,7 @@ impl MainWindow {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&chats, window, Self::on_chats),
+            cx.subscribe_in(chats, window, Self::on_chats),
             cx.observe(&layout, |_, _, cx| cx.notify()),
             cx.on_focus_lost(window, |this, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx))),
             cx.observe_window_activation(window, |_, window, cx| {
@@ -450,22 +476,7 @@ impl MainWindow {
                 async {}
             }),
             cx.on_release(|this, _| this.write_place_now()),
-        ];
-        let this = cx.weak_entity();
-        let handle = window.window_handle();
-        window.defer(cx, move |_, cx| {
-            restore::read(cx, move |restored, tabs, cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        // What it leaves out must be known before the first word of it is written down.
-                        let lost = this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
-                        this.keeper.begin(lost);
-                    });
-                });
-            });
-        });
-        let booted = hub.read(cx).state.is_some();
-        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle, keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
+        ]
     }
 
     fn write_place_now(&mut self) {

@@ -3,6 +3,7 @@
 //! editors keep their own text and what only they have.
 
 mod brackets;
+mod colors;
 mod fuzzy;
 mod lights;
 mod lines;
@@ -23,10 +24,10 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-pub use brackets::{Bracket, Brackets, BracketsOf};
+pub use brackets::{Bracket, Brackets, BracketsOf, join};
 pub use lines::{LineOp, line_height, put_text, whole_lines};
 pub use minimap::Cells;
 pub use palette::{Command, Palette, PaletteEvent};
 pub use search::is_word;
 pub use suggest::{SUGGEST_ROWS, Take, gather, pick, suggest_box, suggest_height, suggest_top};
-pub use tools::{Frame, Tools, style, text_left};
+pub use tools::{Frame, Kept, Tools, style, text_left};

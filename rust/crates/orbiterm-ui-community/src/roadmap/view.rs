@@ -10,7 +10,7 @@ use crate::common::{iso_ms, people, upper};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_ui::line::CssFont;
+use orbiterm_ui::line::{CssFont, holding};
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::shape::spaced;
 use orbiterm_ui::{c, ca, fmt, icon, one_line, panel_numbered};

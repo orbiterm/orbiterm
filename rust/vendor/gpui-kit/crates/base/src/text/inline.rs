@@ -338,13 +338,15 @@ pub(super) fn text_size_ranges(
     rem_size: Pixels,
 ) -> Vec<(Range<usize>, f32)> {
     let mut ranges: Vec<(Range<usize>, f32, bool)> = Vec::new();
-    let mut push = |range: Range<usize>, scale: f32, code: bool| {
+    // ORBITERM: a box with an edge (a key) never joins the one before it.
+    let mut push = |range: Range<usize>, scale: f32, code: bool, alone: bool| {
         if range.is_empty() {
             return;
         }
         if let Some((last, last_scale, last_code)) = ranges.last_mut()
             && *last_scale == scale
             && *last_code == code
+            && !alone
             && last.end == range.start
         {
             last.end = range.end;
@@ -354,15 +356,16 @@ pub(super) fn text_size_ranges(
     };
     let mut cursor = 0;
     for (range, highlight) in highlights {
-        push(cursor..range.start, 1., false);
+        push(cursor..range.start, 1., false, false);
         push(
             range.clone(),
             highlight.font_size(font_size, rem_size) / font_size,
             highlight.font_size_scale.is_some(),
+            highlight.code_style.as_ref().is_some_and(|style| style.border_widths.left.is_some()),
         );
         cursor = range.end;
     }
-    push(cursor..text_len, 1., false);
+    push(cursor..text_len, 1., false, false);
     ranges
         .into_iter()
         .map(|(range, scale, _)| (range, scale))
@@ -959,6 +962,20 @@ impl Inline {
         });
     }
 
+    /// The line under a link, a browser's: one point thick, one under the baseline.
+    fn underline(layout: &TextLayout, range: Range<usize>, color: Hsla, window: &mut Window) {
+        let (bounds, height) = (layout.bounds(), layout.line_height());
+        let Some(baseline) = layout.line_layouts().first().map(|line| line.unwrapped_layout.baseline(height, window.scale_factor())) else {
+            return;
+        };
+        let (align, clip) = (window.text_style().text_align, window.content_mask().bounds);
+        selection_paint::visit(layout, align, range, clip, &mut None, |rect| {
+            let row = ((rect.origin.y - bounds.origin.y) / height).floor();
+            let at = point(rect.origin.x, bounds.origin.y + height * row + baseline + px(1.));
+            window.paint_quad(gpui::fill(Bounds::new(at, size(rect.size.width, px(1.))), color));
+        });
+    }
+
     /// Get the range of the link at given mouse position.
     fn link_range_for_position(
         layout: &TextLayout,
@@ -1371,6 +1388,14 @@ impl Element for Inline {
 
         _ = text_layout.paint_foreground(window, cx);
 
+        // ORBITERM: a page's link is underlined while the pointer is on it.
+        let link_line = GlobalState::global(cx)
+            .text_view_state()
+            .and_then(|view| view.read(cx).text_view_style.page().is_some().then(|| view.read(cx).text_view_style.link()));
+        if let (Some(range), Some(color)) = (&hovered_link, link_line) {
+            Self::underline(&text_layout, range.clone(), color, window);
+        }
+
         if is_selectable {
             if let Some(text_view_state) = GlobalState::global(cx).text_view_state() {
                 let copy_layout = PaintedSelectionLayout::new(&text_layout);
@@ -1503,7 +1528,7 @@ impl Element for Inline {
                         return;
                     }
                     if !hitbox.is_hovered(window) {
-                        if link_tooltip && hovered_link.take().is_some() {
+                        if (link_tooltip || link_line.is_some()) && hovered_link.take().is_some() {
                             cx.notify(current_view);
                         }
                         return;

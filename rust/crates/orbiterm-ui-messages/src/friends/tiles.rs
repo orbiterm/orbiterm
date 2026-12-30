@@ -79,10 +79,7 @@ pub(super) fn name_tag(text: impl IntoElement) -> Div {
 
 /// Their header and cards at their own size while they load, so nothing jumps when they come.
 pub(super) fn skeleton(grid: Div, cx: &App) -> Stateful<Div> {
-    // It breathes without the page being drawn again.
-    let breath = TimedTransformation::new(Duration::from_millis(1400)).from(Transformation::alpha(0.4)).to(Transformation::alpha(1.0)).with_easing(Easing::EaseInOut).alternate().with_max_fps(20.0);
-    let still = cx.reduce_motion();
-    let bone = |h: f32| div().flex_none().h(u(h)).rounded(u(8.0)).bg(ca("accent", 0.14)).when(!still, |d| d.with_timed_background_opacity(breath.clone()));
+    let bone = |h: f32| orbiterm_ui::motion::bone(cx).flex_none().h(u(h)).rounded(u(8.0));
     let widths = [(0.64, 0.40, 0.56), (0.52, 0.48, 0.62), (0.72, 0.36, 0.50), (0.58, 0.44, 0.66), (0.46, 0.52, 0.54)];
     let head = div().flex().items_center().gap(u(14.0)).h(u(32.0)).mt(u(22.0)).mb(u(12.0)).child(bone(12.0).w(u(88.0))).child(bone(30.0).w(u(168.0))).child(bone(32.0).flex_1().max_w(u(340.0)).ml_auto());
     let grid = grid.children((0..10).map(|i| {

@@ -1,6 +1,6 @@
 //! What the find bar puts in the place of what it found, as Monaco does it: the text as it is or, for a pattern, with its `$1`, `\n`
 //! and `\u`; and in the case of what it takes the place of, when that is asked for.
-use regex::Captures;
+use crate::code::search::Found;
 
 enum Piece {
     Text(String),
@@ -20,7 +20,7 @@ impl With {
     }
 
     /// What comes in the place of this one.
-    pub(super) fn put(&self, found: &Captures) -> String {
+    pub(super) fn put(&self, found: &Found) -> String {
         if let [Piece::Text(with)] = self.pieces.as_slice() {
             return if self.keep { keep_case(&found[0], with) } else { with.clone() };
         }
@@ -83,7 +83,7 @@ fn read(with: &str) -> Vec<Piece> {
 }
 
 /// A group's text. "$12" is the first group and a 2 when the pattern has no twelfth.
-fn group(n: usize, found: &Captures) -> String {
+fn group(n: usize, found: &Found) -> String {
     let (mut n, mut after) = (n, String::new());
     loop {
         if n < found.len() {

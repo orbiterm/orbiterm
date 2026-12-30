@@ -1,10 +1,10 @@
 //! What the editor asks of a buffer's language: its colours and folds, kept up line by line as it is typed in, its indentation,
 //! the problems of a JSON file, and VS Code's keys that work on whole lines.
 
-use crate::highlight::{self, LONG, Lang, State, better, lex_line};
+use crate::highlight::{self, Kind, LONG, Lang, State, better, lex_line};
+use crate::languages::BRACKETS;
 use gpui::*;
 use gpui_base::input::{EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope, RopeExt, TabSize};
-use orbiterm_ui::c;
 use orbiterm_ui::code::{Bracket, Brackets};
 use std::cell::RefCell;
 use std::ops::Range;
@@ -14,89 +14,146 @@ use std::rc::Rc;
 #[derive(Default)]
 pub struct Line {
     pub runs: Vec<(Range<usize>, HighlightStyle)>,
-    pub brackets: Vec<Bracket>,
+    brackets: Vec<Bracket>,
     /// Where the line is a comment or a string: what is typed there brings no list of words (`quickSuggestions`).
     quiet: Vec<Range<usize>>,
 }
 
-/// The colours of one buffer. What each line starts in (a comment, a string; how deep in brackets) is worked out only as far
-/// down as something is drawn, and again from a line that was changed until it comes out as it was.
+impl Line {
+    /// The runs, with the brackets in the colours of how deep they are.
+    pub fn colored(self, plain: bool) -> Vec<(Range<usize>, HighlightStyle)> {
+        let mut own = self.brackets.iter().filter_map(|b| Some((b.at..b.at + 1, b.color(plain)?))).peekable();
+        let mut out = Vec::with_capacity(self.runs.len() + self.brackets.len());
+        for (r, style) in self.runs {
+            let mut from = r.start;
+            while let Some((b, color)) = own.next_if(|(b, _)| b.start < r.end) {
+                if from < b.start {
+                    out.push((from..b.start, style));
+                }
+                let under = if r.start <= b.start { style } else { HighlightStyle::default() };
+                from = from.max(b.end);
+                out.push((b, HighlightStyle { color: Some(color), ..under }));
+            }
+            if from < r.end {
+                out.push((from..r.end, style));
+            }
+        }
+        out.extend(own.map(|(b, color)| (b, HighlightStyle { color: Some(color), ..Default::default() })));
+        out
+    }
+}
+
+/// How many lines below one that is drawn are read for the partners of its brackets.
+const AHEAD: usize = 1500;
+
+/// What was read of a text, from its first line down.
+struct Read {
+    /// What each line starts in (a comment, a string), and the one after the last that was read.
+    starts: Vec<State>,
+    brackets: Vec<Vec<Bracket>>,
+    /// How many brackets are open where each line starts; shorter than those: they are to be joined again.
+    depths: Vec<u32>,
+}
+
+impl Default for Read {
+    fn default() -> Read {
+        Read { starts: vec![State::Code], brackets: vec![], depths: vec![] }
+    }
+}
+
+/// The colours of one buffer. Its lines are read only as far down as something is drawn, and again from a line that was changed until it
+/// comes out as it was.
 pub struct Syntax {
     lang: Option<&'static Lang>,
     text: Rope,
     /// How wide a tab is.
     pub tab: usize,
-    starts: RefCell<Vec<(State, u32)>>,
+    read: RefCell<Read>,
 }
 
 impl Syntax {
     pub fn new(lang: Option<&'static Lang>) -> Syntax {
-        Syntax { lang, text: Rope::new(), tab: 4, starts: RefCell::new(vec![(State::Code, 0)]) }
+        Syntax { lang, text: Rope::new(), tab: 4, read: RefCell::default() }
     }
 
     pub fn set_text(&mut self, text: &Rope, edit: Option<InputEdit>) {
         self.text = text.clone();
-        let starts = self.starts.get_mut();
-        let Some(e) = edit else { return starts.truncate(1) };
-        let (old, new) = (e.old_end_position.row + 1, e.new_end_position.row + 1);
-        let tail = if starts.len() > old { starts.split_off(old) } else { vec![] };
-        starts.truncate(e.start_position.row + 1);
-        if let Some(first) = tail.first() {
+        let read = self.read.get_mut();
+        let Some(e) = edit else { return *read = Read::default() };
+        let (first, old, new) = (e.start_position.row, e.old_end_position.row + 1, e.new_end_position.row + 1);
+        let starts = if read.starts.len() > old { read.starts.split_off(old) } else { vec![] };
+        let brackets = if read.brackets.len() > old { read.brackets.split_off(old) } else { vec![] };
+        read.starts.truncate(first + 1);
+        read.brackets.truncate(first);
+        read.depths.clear();
+        if let Some(state) = starts.first() {
             self.reach(new);
-            let starts = self.starts.get_mut();
-            if starts.last() == Some(first) {
-                starts.pop();
-                starts.extend(tail);
+            let read = self.read.get_mut();
+            if read.starts.last() == Some(state) {
+                read.starts.pop();
+                read.starts.extend(starts);
+                read.brackets.extend(brackets);
             }
         }
     }
 
-    /// Works out the starts down to this line's.
+    /// Reads the lines above this one.
     fn reach(&self, row: usize) {
-        let mut starts = self.starts.borrow_mut();
-        while starts.len() <= row {
-            let i = starts.len() - 1;
-            let next = self.lex(&self.text.slice_line(i).to_string(), starts[i]).1;
-            starts.push(next);
+        let mut read = self.read.borrow_mut();
+        while read.brackets.len() < row.min(self.text.lines_len()) {
+            let i = read.brackets.len();
+            let (line, next) = self.lex(&self.text.slice_line(i).to_string(), read.starts[i]);
+            read.brackets.push(line.brackets);
+            read.starts.push(next);
         }
+    }
+
+    /// Finds the partners of the brackets down to this line's.
+    fn join(&self, row: usize) {
+        self.reach(row + 1);
+        if self.read.borrow().depths.len() > row {
+            return;
+        }
+        self.reach(row + AHEAD);
+        let mut read = self.read.borrow_mut();
+        let whole = read.brackets.len() >= self.text.lines_len();
+        read.depths = orbiterm_ui::code::join(&mut read.brackets, whole);
     }
 
     /// A line's runs, and what the next one starts in.
-    fn lex(&self, line: &str, (state, mut depth): (State, u32)) -> (Line, (State, u32)) {
+    fn lex(&self, line: &str, state: State) -> (Line, State) {
         if line.len() > LONG {
-            return (Line::default(), (state, depth));
+            return (Line::default(), state);
         }
         let (runs, next) = self.lang.map_or((vec![], State::Code), |l| lex_line(line, l, state));
         let tag = better(line, &runs);
-        let mut out = Line::default();
-        let brackets = self.lang.is_none_or(Lang::brackets);
-        let mut gap = |text: Range<usize>, out: &mut Line| {
-            for (i, b) in line.as_bytes()[text.clone()].iter().enumerate().filter(|_| brackets) {
-                let Some(bracket) = Bracket::read(*b, text.start + i, &mut depth) else { continue };
-                out.runs.push((bracket.at..bracket.at + 1, HighlightStyle { color: Some(c(bracket.color())), ..Default::default() }));
-                out.brackets.push(bracket);
+        let kinds = self.lang.map_or(BRACKETS, Lang::brackets);
+        let mut texts = runs.iter().filter(|(_, kind)| kind.is_text()).map(|(r, _)| r).peekable();
+        let brackets = line.bytes().enumerate().filter(|(i, b)| {
+            kinds.contains(b) && {
+                while texts.next_if(|r| r.end <= *i).is_some() {}
+                texts.peek().is_none_or(|r| *i < r.start)
             }
-        };
-        let mut at = 0;
-        for (r, kind) in runs {
-            gap(at..r.start, &mut out);
-            at = r.end;
-            if matches!(kind, highlight::Kind::Comment | highlight::Kind::String) {
-                out.quiet.push(r.clone());
-            }
-            let style = if kind == highlight::Kind::Comment { tag.unwrap_or(highlight::style(kind)) } else { highlight::style(kind) };
-            out.runs.push((r, style));
-        }
-        gap(at..line.len(), &mut out);
-        (out, (next, depth))
+        });
+        let brackets = brackets.map(|(i, b)| Bracket::new(i, b)).collect();
+        let quiet = runs.iter().filter(|(_, kind)| matches!(kind, Kind::Comment | Kind::String)).map(|(r, _)| r.clone()).collect();
+        let styled = |kind| tag.filter(|_| kind == Kind::Comment).unwrap_or(highlight::style(kind));
+        (Line { runs: runs.into_iter().map(|(r, kind)| (r, styled(kind))).collect(), brackets, quiet }, next)
     }
 
     pub fn line(&self, row: usize) -> (String, Line) {
         self.reach(row);
         let line = self.text.slice_line(row).to_string();
-        let start = self.starts.borrow()[row];
+        let start = self.read.borrow().starts[row];
         let out = self.lex(&line, start).0;
         (line, out)
+    }
+
+    /// A line's runs with its brackets in their colours.
+    pub fn colored(&self, row: usize) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
+        let (text, mut line) = self.line(row);
+        line.brackets = self.brackets(row).on;
+        (text, line.colored(self.lang.is_none()))
     }
 
     /// Whether a place of the text is in a comment or a string.
@@ -107,8 +164,9 @@ impl Syntax {
     }
 
     pub fn brackets(&self, row: usize) -> Brackets {
-        let on = self.line(row).1.brackets;
-        Brackets { depth: self.starts.borrow()[row].1, on }
+        self.join(row);
+        let read = self.read.borrow();
+        Brackets { depth: read.depths.get(row).copied().unwrap_or(0), on: read.brackets.get(row).cloned().unwrap_or_default() }
     }
 
     /// The lines whose blocks a line is in, from the outside in.
@@ -146,7 +204,7 @@ impl InputHighlighter for Shared {
             if from >= end {
                 break;
             }
-            for (r, style) in me.line(row).1.runs {
+            for (r, style) in me.colored(row).1 {
                 let (s, e) = ((from + r.start).max(at), (from + r.end).min(end));
                 if s < e {
                     if s > at {

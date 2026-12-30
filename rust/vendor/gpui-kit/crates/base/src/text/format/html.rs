@@ -9,6 +9,7 @@ use html5ever::tendril::TendrilSink;
 use html5ever::{LocalName, ParseOpts, local_name, parse_document};
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 
+use super::groups::{aligned, placed};
 use crate::text::document::ParsedDocument;
 use crate::text::node::{
     self, BlockNode, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span,
@@ -406,6 +407,9 @@ fn parse_paragraph(paragraph: &mut HtmlParagraph, node: &Rc<Node>) {
             local_name!("code") => {
                 merge_children_with_mark(node, paragraph, Some(TextMark::default().code()));
             }
+            local_name!("kbd") => {
+                merge_children_with_mark(node, paragraph, Some(TextMark::default().key()));
+            }
             local_name!("mark") => {
                 let color = mark_color(&attrs).unwrap_or_else(default_mark_color);
                 merge_children_with_mark(
@@ -516,6 +520,7 @@ fn parse_node(
                     children: paragraph.take(),
                     span: None,
                 };
+                let heading = placed(heading, aligned(attr_value(attrs, local_name!("align"))));
                 if children.len() > 0 {
                     children.push(heading);
 
@@ -681,6 +686,23 @@ fn parse_node(
                 }
             }
             local_name!("style") | local_name!("script") => None,
+            // ORBITERM: `<details>`, and a block in the middle or at the right.
+            _ if surface(&name.local, attrs).is_some() => {
+                let mut before = vec![];
+                consume_paragraph(&mut before, paragraph);
+                let mut children = vec![];
+                for child in node.children.borrow().iter() {
+                    if let Some(child_node) = parse_node(child, paragraph, cx) {
+                        consume_paragraph(&mut children, paragraph);
+                        children.push(child_node);
+                    }
+                }
+                consume_paragraph(&mut children, paragraph);
+                if let Some(name) = surface(&name.local, attrs) {
+                    before.push(BlockNode::Surface { name: name.into(), children, span: None });
+                }
+                Some(BlockNode::Root { children: before, span: None })
+            }
             _ => {
                 if BLOCK_ELEMENTS.contains(&name.local.trim()) {
                     let mut children: Vec<BlockNode> = vec![];
@@ -730,6 +752,16 @@ fn parse_node(
         NodeData::Doctype { .. }
         | NodeData::Comment { .. }
         | NodeData::ProcessingInstruction { .. } => None,
+    }
+}
+
+/// The surface an HTML element makes of what is in it.
+fn surface(name: &LocalName, attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<&'static str> {
+    match *name {
+        local_name!("details") => Some(crate::text::page::DETAILS),
+        local_name!("center") => Some(crate::text::page::CENTER),
+        local_name!("p") | local_name!("div") => aligned(attr_value(attrs, local_name!("align"))),
+        _ => None,
     }
 }
 

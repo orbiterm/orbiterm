@@ -19,6 +19,11 @@ use std::time::Duration;
 
 pub const ROW: f32 = 22.0;
 
+/// How far in a row of this depth begins.
+fn indent(depth: usize) -> f32 {
+    8.0 * depth.max(1) as f32
+}
+
 /// A row of a list: its twistie (shut or open), then what it holds.
 fn tree_row(id: impl Into<ElementId>, selected: bool, focused: bool, depth: usize) -> Stateful<Div> {
     div()
@@ -29,22 +34,24 @@ fn tree_row(id: impl Into<ElementId>, selected: bool, focused: bool, depth: usiz
         .items_center()
         .h(u(ROW))
         .w_full()
-        .pl(u(8.0 + depth.saturating_sub(1) as f32 * 8.0 - 6.0))
+        .pl(u(indent(depth)))
+        .line_height(u(ROW))
         .rounded(u(4.0))
-        .border_1()
-        .border_color(if selected && focused { c("accent") } else { transparent_black() })
+        // An outline: it takes no room.
+        .when(selected && focused, |d| d.child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(c("accent"))))
         .cursor_pointer()
         .when(selected, |d| d.bg(look::selected()))
         .hover(|s| s.bg(if selected { look::selected() } else { look::hover() }))
 }
 
 fn twistie(shut: bool) -> Stateful<Div> {
-    div().id("twistie").flex().flex_none().items_center().justify_center().w(u(16.0)).mr(u(4.0)).h_full().child(ci(if shut { "chevron-right" } else { "chevron-down" }, look::icon_color()))
+    // The shut one is main's open one turned on its side, which stands a pixel further left than the font's own.
+    div().id("twistie").relative().left(u(if shut { 2.0 } else { 3.0 })).flex().flex_none().items_center().justify_center().w(u(16.0)).mr(u(6.0)).h_full().child(ci(if shut { "chevron-right" } else { "chevron-down" }, look::icon_color()))
 }
 
 /// The buttons a row shows under the mouse, or while it is selected.
 fn acts(buttons: Vec<Stateful<Div>>) -> Div {
-    div().flex().flex_none().items_center().gap(u(2.0)).ml(u(4.0)).h_full().children(buttons)
+    div().flex().flex_none().items_center().gap(u(2.0)).h_full().children(buttons)
 }
 
 fn letter(status: &str) -> Div {
@@ -57,11 +64,32 @@ fn name_and(name: String, after: String, strike: bool, selected: bool) -> Div {
         .flex()
         .flex_1()
         .min_w_0()
-        .items_center()
         .overflow_hidden()
         .when(strike, |d| d.line_through())
         .child(one_line(name).flex_shrink_0().max_w_full())
-        .child(one_line(after).ml(u(6.5)).min_w_0().text_size(u(11.7)).when(!selected, |d| d.opacity(0.7)))
+        .child(After { text: after.into(), selected })
+}
+
+/// The smaller words behind a name, on the name's baseline.
+#[derive(IntoElement)]
+struct After {
+    text: SharedString,
+    selected: bool,
+}
+
+/// How much further down the smaller words' line has to stand for one baseline.
+fn lower(window: &Window) -> Pixels {
+    let (high, scale) = (u(ROW).to_pixels(window.rem_size()), window.scale_factor());
+    let run = window.text_style().to_run(1);
+    let foot = |size: f32| window.text_system().shape_line("x".into(), u(size).to_pixels(window.rem_size()), std::slice::from_ref(&run), None).baseline(high, scale);
+    foot(13.0) - foot(11.7)
+}
+
+impl RenderOnce for After {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        // Half of its own letter before it.
+        one_line(self.text).relative().top(lower(window)).ml(u(5.85)).min_w_0().text_size(u(11.7)).when(!self.selected, |d| d.opacity(0.7))
+    }
 }
 
 /// What a list says that has nothing to show.
@@ -134,7 +162,7 @@ impl SourceControl {
             // The head's round corners cut the ends of its line.
             .when(which == 1, |d| d.child(div().absolute().top_0().left(px(2.0)).right(px(2.0)).h(px(1.0)).bg(hair())))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_pane(which, cx)))
-            .child(ci(if self.pane_shut[which] { "chevron-right" } else { "chevron-down" }, look::icon_color()).mx(u(2.0)))
+            .child(ci(if self.pane_shut[which] { "chevron-right" } else { "chevron-down" }, look::icon_color()).mx(u(2.0)).when(!self.pane_shut[which], |d| d.relative().top(u(1.0))))
             .child(one_line(title).flex_none().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD))
             .children(scope.map(|s| one_line(s).min_w_0().ml(u(8.0)).text_size(u(11.0)).text_color(c("dim"))))
             .child(
@@ -227,10 +255,10 @@ impl SourceControl {
             }
         });
         match row {
-            CRow::Repo(ri) => self.repo_row(ri, ix, tree_row(("row", ix), selected, focused, 1).pl(u(7.5)), cx).on_click(click).into_any_element(),
+            CRow::Repo(ri) => self.repo_row(ri, ix, tree_row(("row", ix), selected, focused, 1), cx).on_click(click).into_any_element(),
             CRow::Input(ri) => self.input_row(ri, depth, cx),
             CRow::Button(ri) => self.button_row(ri, depth, cx),
-            CRow::Group(ri, gi) => self.group_row(ri, gi, acts, tree_row(("row", ix), selected, focused, depth).pl(u(7.5 + (depth - 1) as f32 * 8.0)), cx).on_hover(over).on_click(click).into_any_element(),
+            CRow::Group(ri, gi) => self.group_row(ri, gi, acts, tree_row(("row", ix), selected, focused, depth), cx).on_hover(over).on_click(click).into_any_element(),
             CRow::File(ri, gi, fi) => self.file_row([ri, gi, fi], [selected, acts], tree_row(("row", ix), selected, focused, depth + 1), cx).on_hover(over).on_click(click).into_any_element(),
         }
     }
@@ -244,7 +272,7 @@ impl SourceControl {
             (None, _) => al("sync", "cloud-upload", t("git.publishBranch")).p(u(2.0)).act(cx, move |this, _, window, cx| this.network(&r1, "publish", window, cx)),
             (Some(ahead), behind) => al("sync", "sync", t("git.syncChanges"))
                 .p(u(2.0))
-                .when(ahead > 0 || behind > 0, |d| d.child(div().ml(u(2.0)).text_size(u(11.0)).child(format!("{behind}\u{2193} {ahead}\u{2191}"))))
+                .when(ahead > 0 || behind > 0, |d| d.child(div().ml(u(2.0)).text_size(u(11.0)).line_height(u(16.0)).child(format!("{behind}\u{2193} {ahead}\u{2191}"))))
                 .act(cx, move |this, _, window, cx| this.network(&r1, "sync", window, cx)),
         };
         row.tooltip(tip(r.path.clone()))
@@ -269,7 +297,7 @@ impl SourceControl {
                             .items_center()
                             .justify_end()
                             .gap(u(4.0))
-                            .pl(u(4.0))
+                            .pl(u(2.0))
                             .min_w(u(24.0))
                             .overflow_hidden()
                             .child(
@@ -278,7 +306,9 @@ impl SourceControl {
                                     .flex()
                                     .min_w_0()
                                     .items_center()
+                                    .p(u(2.0))
                                     .text_size(u(11.0))
+                                    .line_height(u(16.0))
                                     .tooltip(tip(rc.branch_tip.clone()))
                                     .child(ci("git-branch", look::icon_color()))
                                     .child(one_line(rc.branch_label.clone()).ml(u(2.0))),
@@ -323,7 +353,7 @@ impl SourceControl {
         let root = repo.root.clone();
         div()
             .w_full()
-            .pl(u(depth as f32 * 8.0 + 10.5))
+            .pl(u(indent(depth) + 11.0))
             .pr(u(4.0))
             .child(
                 div()
@@ -381,7 +411,7 @@ impl SourceControl {
             .h(u(28.0))
             .flex()
             .items_center()
-            .pl(u(depth as f32 * 8.0 + 10.5))
+            .pl(u(indent(depth) + 11.0))
             .pr(u(4.0))
             .child(
                 div()
@@ -396,10 +426,13 @@ impl SourceControl {
                         part("main", true)
                             .flex_1()
                             .min_w_0()
-                            .px(u(8.0))
+                            // Its frame, seen by nobody, is on its outer side alone.
+                            .pl(u(9.0))
+                            .pr(u(if more { 8.0 } else { 9.0 }))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_size(u(12.0))
+                            .line_height(u(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .aria_label(t(match what {
                                 "commit" => "git.commit",
@@ -416,7 +449,7 @@ impl SourceControl {
                     )
                     .when(more, |d| {
                         d.child(div().flex_none().py(u(4.0)).bg(c("accent")).child(div().w(px(1.0)).h_full().bg(ca("ink", 0.35)))).child(
-                            part("more", false).flex_none().px(u(4.0)).aria_label(t("git.moreActions")).child(ci("chevron-down", ink())).when(!off, |d| {
+                            part("more", false).flex_none().pl(u(4.0)).pr(u(5.0)).aria_label(t("git.moreActions")).child(ci("chevron-down", ink())).when(!off, |d| {
                                 d.act_menu(cx, move |this, at, window, cx| {
                                     this.use_repo(&r2, window, cx);
                                     let items = Self::commit_items(&r2, cx);
@@ -489,14 +522,13 @@ impl SourceControl {
                 .min_w_0()
                 .items_center()
                 .h_full()
-                .pl(u(4.0))
                 .pr(u(4.0))
                 .child(file_icon(&f.change.path))
                 .child(name_and(f.name.clone(), f.dir.clone(), f.strike, selected))
                 .when(over, |d| d.child(acts(buttons)))
                 .child(letter(&f.change.status))
                 .when(f.edited, |d| {
-                    d.child(div().id("edited").flex().flex_none().justify_center().w(u(16.0)).text_color(c("accent")).text_size(u(10.0)).tooltip(tip(t("git.editedByClaude"))).child("\u{2726}"))
+                    d.child(div().id("edited").flex().flex_none().justify_center().w(u(16.0)).ml(u(5.0)).text_color(c("accent")).text_size(u(10.0)).tooltip(tip(t("git.editedByClaude"))).child("\u{2726}"))
                 }),
         )
     }
@@ -506,10 +538,13 @@ impl SourceControl {
     /// The header's buttons that fit, in the order they are shown: push goes first, then pull, fetch, the target.
     fn fits(&self, window: &Window, pickers: &[&str]) -> usize {
         let scale = f32::from(window.rem_size()) / orbiterm_ui::TEXT;
-        let font = window.text_system().resolve_font(&window.text_style().font());
-        let wide = |s: &str| s.chars().map(|ch| f32::from(window.text_system().layout_width(font, px(12.0 * scale), ch))).sum::<f32>() / scale;
-        // The borders, the paddings, the chevron and the gap; the title; the pickers; the two buttons that always show.
-        let taken = 2.0 + 16.0 + 20.0 + 8.0 + wide(&t("git.graph")) * 1.08 + pickers.iter().map(|p| 26.0 + wide(p).min(96.0)).sum::<f32>() + 2.0 * 24.0;
+        let wide = |s: &str, size: f32, weight: FontWeight| {
+            let font = window.text_system().resolve_font(&Font { weight, ..window.text_style().font() });
+            s.chars().map(|ch| f32::from(window.text_system().layout_width(font, px(size * scale), ch))).sum::<f32>() / scale
+        };
+        let picker = |p: &&str| 26.0 + wide(p, 11.0, FontWeight::NORMAL).min(96.0);
+        // The borders, the paddings and the chevron; the title; the pickers; the two buttons that always show.
+        let taken = 2.0 + 16.0 + 20.0 + wide(&t("git.graph"), 12.0, FontWeight::SEMIBOLD) + pickers.iter().map(picker).sum::<f32>() + 2.0 * 24.0 - 4.0;
         ((self.side_w + 2.0 - taken) / 24.0).clamp(0.0, 4.0) as usize
     }
 
@@ -671,7 +706,12 @@ impl SourceControl {
     fn graph_item(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(line) = self.lines.get(i).copied() else { return div().into_any_element() };
         let selected = self.sel.is_some() && self.line_key(i) == self.sel;
-        let row = tree_row(("c", i), selected, self.lists[1].is_focused(window), 1).pl(px(0.0)).on_click(cx.listener(move |this, _, window, cx| this.click(true, i, window, cx)));
+        let row = tree_row(("c", i), selected, self.lists[1].is_focused(window), 1).pl(px(0.0)).on_click(cx.listener(move |this, _, window, cx| this.click(true, i, window, cx))).on_hover(cx.listener(move |this, on: &bool, _, cx| {
+            if *on || this.over_line == Some(i) {
+                this.over_line = on.then_some(i);
+                cx.notify();
+            }
+        }));
         // The lanes that go on beside a row that has no node of its own.
         let lanes = |ri: usize, own: bool| {
             let r = &self.graph.rows[ri];
@@ -689,8 +729,8 @@ impl SourceControl {
                     let when = history::parse_iso_ms(&item.date).map(|ms| format!(" ({} {})", fmt::date(ms), fmt::time(ms))).unwrap_or_default();
                     format!("{}, {}{when}\n\n{}\n\n{}", item.author, history::ago_short(&item.date), item.subject, &item.id[..item.id.len().min(7)])
                 };
-                let (draw, open) = (r.clone(), self.opened.contains_key(&item.id));
-                let badges = history::badges(&item.references).into_iter().map(|b| {
+                let (draw, open, over) = (r.clone(), self.opened.contains_key(&item.id), self.over_line == Some(i));
+                let badges: Vec<Div> = history::badges(&item.references).into_iter().map(|b| {
                     div()
                         .flex()
                         .items_center()
@@ -700,20 +740,23 @@ impl SourceControl {
                         .text_color(c("ink"))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(u(12.0))
+                        .line_height(u(18.0))
                         .when(b.count > 1, |d| d.child(div().pl(u(4.0)).child(b.count.to_string())))
-                        .child(div().p(u(1.0)).child(ref_icon(b.icon)))
-                        .children(b.name.map(|n| one_line(n).max_w(u(100.0)).pr(u(4.0))))
-                });
+                        .child(ref_icon(b.icon))
+                        .children(b.name.map(|n| one_line(n).max_w(u(104.0)).pr(u(4.0))))
+                }).collect();
                 row.tooltip(tip(tip_text))
                     .pr(u(4.0))
-                    .child(canvas(|_, _, _| (), move |b, _, window, _| graph::paint_row(window, b, &draw, open)).flex_none().w(u(graph::width(r))).h(u(ROW)))
-                    .child(name_and(item.subject.clone(), item.author.clone(), false, selected).when(r.kind == RowKind::Head, |d| d.font_weight(FontWeight::SEMIBOLD)))
-                    .child(div().flex().flex_none().gap(u(4.0)).ml(u(4.0)).children(badges))
+                    .child(canvas(|_, _, _| (), move |b, _, window, _| graph::paint_row(window, b, &draw, open, over)).flex_none().w(u(graph::width(r))).h(u(ROW)))
+                    // Main centres the line of the two sizes, which is higher than the row by what the smaller one stands lower.
+                    .child(name_and(item.subject.clone(), item.author.clone(), false, selected).relative().top(-lower(window) / 2.0).when(r.kind == RowKind::Head, |d| d.font_weight(FontWeight::SEMIBOLD)))
+                    .when(!badges.is_empty(), |d| d.child(div().flex().flex_none().gap(u(4.0)).ml(u(4.0)).children(badges)))
                     .into_any_element()
             }
             GLine::File(ri, fi) => {
                 let Some(f) = self.opened.get(&self.graph.rows[ri].item.id).and_then(|o| o.as_ref()?.get(fi)) else { return div().into_any_element() };
                 row.tooltip(tip(f.path.clone()))
+                    .pr(u(4.0))
                     .child(lanes(ri, true))
                     .child(file_icon(&f.path))
                     .child(name_and(actions::basename(&f.path), actions::dirname(&f.path), false, selected))
@@ -728,11 +771,11 @@ impl SourceControl {
 fn ref_icon(icon: RefIcon) -> Div {
     let name = match icon {
         RefIcon::Tag => "tag",
-        RefIcon::Branch => "git-branch",
+        RefIcon::Branch => return ci_sized("git-branch", 12.0, c("ink")).m(u(3.0)),
         RefIcon::Remote => "cloud",
         RefIcon::Target => "target",
     };
-    ci(name, c("ink"))
+    ci(name, c("ink")).m(u(1.0))
 }
 
 /// The accent frame of a text field while it is written in.

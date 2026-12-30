@@ -106,6 +106,17 @@ fn with_endings(name: &str) -> Vec<String> {
     ends.iter().map(|e| format!("{name}{e}")).collect()
 }
 
+/// Starts a program that is only opened for the user (Console, Explorer), off the caller's thread. It is waited for: one that nobody
+/// waits for stays in the list of processes until the app quits.
+pub fn start(mut cmd: Command) {
+    std::thread::spawn(move || {
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if let Err(e) = cmd.status() {
+            tracing::warn!("cannot start {}: {e}", cmd.get_program().display());
+        }
+    });
+}
+
 /// Runs a program to its end with no input, given up on after `limit`: then it is ended, and what it started with it (a login shell's
 /// `claude` would live on otherwise). How it ended (None: its time was up) and what it printed when `read`; None when it didn't
 /// start. Never waits for a program that was left running with the output still open (a shell's rc file can start one).

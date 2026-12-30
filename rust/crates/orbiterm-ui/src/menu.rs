@@ -474,21 +474,47 @@ impl Menu {
         }
     }
 
+    /// The picture of one of the page's own rows (`.pn-ctx`): in a column of 18 px; in the list beside it 12 px in the soft accent, 7 px
+    /// apart.
+    fn pic(&self, sub: bool, svg: Option<&'static str>, color: Hsla) -> Option<Div> {
+        let svg = svg.filter(|_| self.friends)?;
+        let size = if sub && self.panel { 12.0 } else { 13.0 };
+        let one = super::icon(svg, 1.0, if sub && self.panel && color != c("red") { c("accent-soft") } else { color }).w(cpx(size)).h(cpx(size));
+        Some(if self.panel && !sub { div().w(cpx(18.0)).flex_none().child(one) } else { div().flex_none().mr(cpx(7.0)).child(one) })
+    }
+
     /// What one row of the menu (or of its unfolded list) looks like.
     fn cell(&self, i: usize, item: &Item, sub: bool, cx: &mut Context<Self>) -> AnyElement {
-        // The page's own rows (`.pn-ctx`): a picture in a column of 18 px; in the list beside it 12 px in the soft accent, 7 px apart.
-        let pic = |svg: Option<&'static str>, color: Hsla| -> Option<Div> {
-            let svg = svg.filter(|_| self.friends)?;
-            let size = if sub && self.panel { 12.0 } else { 13.0 };
-            let one = super::icon(svg, 1.0, if sub && self.panel && color != c("red") { c("accent-soft") } else { color }).w(cpx(size)).h(cpx(size));
-            Some(if self.panel && !sub { div().w(cpx(18.0)).flex_none().child(one) } else { div().flex_none().mr(cpx(7.0)).child(one) })
-        };
-        // What can't be chosen is told as a text.
+        match item {
+            Item::Off { .. } | Item::Head(_) => self.still(i, item, sub),
+            Item::Under { label, icon, .. } => self
+                .row(i, sub, label, c("txt"), cx)
+                .aria_expanded(self.sub == Some(i))
+                .relative()
+                .flex()
+                .items_center()
+                .children(self.pic(sub, *icon, c("txt")))
+                .child(label.clone())
+                .child(div().ml_auto().pl(cpx(14.0)).flex_none().child(super::icon(icons::CHEVRON_RIGHT, 1.0, c("dim")).w(cpx(12.0)).h(cpx(12.0))))
+                .child(self.places[i].mark())
+                .into_any_element(),
+            Item::Separator if self.chat.is_some() => div().w_full().h(px(1.0)).my(em(4.0 / TEXT)).bg(ca("dim2", 0.9)).into_any_element(),
+            // `.pn-ctx hr`: 4 px above and below, the soft line.
+            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(ca("accent", 0.13)).into_any_element(),
+            Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
+            Item::Action { .. } => self.action(i, item, sub, cx),
+            Item::Choice { .. } => self.choice(i, item, sub, cx),
+        }
+    }
+
+    /// What can't be chosen, told as a text: a heading, or an entry that is off.
+    fn still(&self, i: usize, item: &Item, sub: bool) -> AnyElement {
+        let (Item::Off { label, .. } | Item::Head(label)) = item else { return div().into_any_element() };
         let still = |label: &SharedString| div().id(("still", i)).role(Role::Label).aria_label(label.clone()).child(label.clone());
         match item {
             Item::Off { label, icon, .. } if self.panel && icon.is_some() => {
                 let row = div().id(("still", i)).role(Role::Label).aria_label(label.clone()).flex().items_center().px(cpx(9.0)).py(cpx(6.0));
-                row.opacity(0.6).text_color(c("txt")).children(pic(*icon, c("txt"))).child(label.clone()).into_any_element()
+                row.opacity(0.6).text_color(c("txt")).children(self.pic(sub, *icon, c("txt"))).child(label.clone()).into_any_element()
             }
             // `.fc-mt`: whose menu it is, over a line.
             Item::Head(label) if self.chat.is_some() => {
@@ -496,7 +522,7 @@ impl Menu {
                 row.mb(em(4.0 / TEXT)).pt(em(3.0 / TEXT)).px(em(10.0 / TEXT)).pb(em(6.0 / TEXT)).border_b_1().border_color(ca("dim2", 0.7)).text_size(em(11.0 / TEXT)).line_height(em(14.0 / TEXT)).text_color(c("dim")).into_any_element()
             }
             // `.pk-ctx .t`: the folder it is of, over a line.
-            Item::Off { label, .. } | Item::Head(label) if self.over.is_some() => still(label)
+            _ if self.over.is_some() => still(label)
                 .max_w(px(260.0))
                 .mb(px(4.0))
                 .pt(px(2.0))
@@ -511,48 +537,40 @@ impl Menu {
                 .line_height(crate::line::tall(&mono(), px(9.5)))
                 .text_color(c("dim"))
                 .into_any_element(),
-            Item::Off { label, .. } | Item::Head(label) if !(sub && self.panel && matches!(item, Item::Head(_))) => still(label).px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).into_any_element(),
             // `.pn-sub small`: the hint under the list.
-            Item::Head(label) => still(label).max_w(cpx(220.0)).px(cpx(9.0)).pt(cpx(2.0)).pb(cpx(5.0)).text_size(cpx(11.0)).line_height(cpx(15.4)).text_color(c("txt3")).into_any_element(),
-            Item::Off { label, .. } => still(label).px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).into_any_element(),
-            Item::Under { label, icon, .. } => self
-                .row(i, sub, label, c("txt"), cx)
-                .aria_expanded(self.sub == Some(i))
-                .relative()
-                .flex()
-                .items_center()
-                .children(pic(*icon, c("txt")))
-                .child(label.clone())
-                .child(div().ml_auto().pl(cpx(14.0)).flex_none().child(super::icon(icons::CHEVRON_RIGHT, 1.0, c("dim")).w(cpx(12.0)).h(cpx(12.0))))
-                .child(self.places[i].mark())
-                .into_any_element(),
-            Item::Separator if self.chat.is_some() => div().w_full().h(px(1.0)).my(em(4.0 / TEXT)).bg(ca("dim2", 0.9)).into_any_element(),
-            // `.pn-ctx hr`: 4 px above and below, the soft line.
-            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(ca("accent", 0.13)).into_any_element(),
-            Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
-            Item::Action { label, danger, icon, more, .. } => {
-                // The page's own menu shows the red (`.np-ctx-del:hover`) under the pointer only.
-                let lit = self.panel && (if sub { self.sub_picked } else { self.picked }) == Some(i);
-                let color = if *danger && self.over.is_some() { c("red-soft") } else if *danger && (lit || !self.panel) { c("red") } else if lit { c("hi") } else { c("txt") };
-                // The page's own menu shows the key column as a dimmed count or key at the right end (`.np-mc`).
-                let end = (self.panel && !more.keys.is_empty()).then(|| div().ml_auto().pl(cpx(14.0)).flex_none().text_color(c("dim")).child(more.keys.clone()));
-                let row = self.row(i, sub, label, color, cx).when(end.is_some(), |d| d.aria_description(more.keys.clone()));
-                let chat = self.chat.is_some();
-                let dot = (chat && !more.presence.is_empty()).then(|| person::dot(&more.presence, 9.0, c("panel")));
-                let unread = (chat && more.unread > 0).then(|| person::unread(more.unread, 13.0));
-                let row = row.when(!more.presence.is_empty(), |d| d.aria_description(format!("{} {}", person::presence_label(&more.presence, false), more.unread)));
-                // `.mn-ctx`: a long name wraps in the narrow menu, and a picture makes its row 1 px taller.
-                if self.friends && !self.panel {
-                    return row.when(icon.is_some(), |d| d.pt(cpx(7.0))).children(pic(*icon, color)).child(div().min_w_0().child(label.clone())).into_any_element();
-                }
-                row.children(dot).children(pic(*icon, color)).child(label.clone()).children(unread).children(end).into_any_element()
-            }
+            Item::Head(label) if sub && self.panel => still(label).max_w(cpx(220.0)).px(cpx(9.0)).pt(cpx(2.0)).pb(cpx(5.0)).text_size(cpx(11.0)).line_height(cpx(15.4)).text_color(c("txt3")).into_any_element(),
+            _ => still(label).px(em(0.8)).py(em(0.35)).whitespace_nowrap().text_color(c("dim")).into_any_element(),
+        }
+    }
+
+    fn action(&self, i: usize, item: &Item, sub: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Item::Action { label, danger, icon, more, .. } = item else { return div().into_any_element() };
+        // The page's own menu shows the red (`.np-ctx-del:hover`) under the pointer only.
+        let lit = self.panel && (if sub { self.sub_picked } else { self.picked }) == Some(i);
+        let color = if *danger && self.over.is_some() { c("red-soft") } else if *danger && (lit || !self.panel) { c("red") } else if lit { c("hi") } else { c("txt") };
+        // The page's own menu shows the key column as a dimmed count or key at the right end (`.np-mc`).
+        let end = (self.panel && !more.keys.is_empty()).then(|| div().ml_auto().pl(cpx(14.0)).flex_none().text_color(c("dim")).child(more.keys.clone()));
+        let row = self.row(i, sub, label, color, cx).when(end.is_some(), |d| d.aria_description(more.keys.clone()));
+        let chat = self.chat.is_some();
+        let dot = (chat && !more.presence.is_empty()).then(|| person::dot(&more.presence, 9.0, c("panel")));
+        let unread = (chat && more.unread > 0).then(|| person::unread(more.unread, 13.0));
+        let row = row.when(!more.presence.is_empty(), |d| d.aria_description(format!("{} {}", person::presence_label(&more.presence, false), more.unread)));
+        // `.mn-ctx`: a long name wraps in the narrow menu, and a picture makes its row 1 px taller.
+        if self.friends && !self.panel {
+            return row.when(icon.is_some(), |d| d.pt(cpx(7.0))).children(self.pic(sub, *icon, color)).child(div().min_w_0().child(label.clone())).into_any_element();
+        }
+        row.children(dot).children(self.pic(sub, *icon, color)).child(label.clone()).children(unread).children(end).into_any_element()
+    }
+
+    /// One of several of which one is on.
+    fn choice(&self, i: usize, item: &Item, sub: bool, cx: &mut Context<Self>) -> AnyElement {
+        match item {
             Item::Choice { label, detail, on, icon, .. } if self.panel => self
                 .row(i, sub, label, c("txt"), cx)
                 .role(Role::MenuItemRadio)
                 .aria_toggled((*on).into())
                 .when(!detail.is_empty(), |d| d.aria_description(detail.clone()))
-                .children(pic(*icon, c("txt")))
+                .children(self.pic(sub, *icon, c("txt")))
                 .child(label.clone())
                 .when(!detail.is_empty(), |d| d.child(div().ml(cpx(6.0)).text_color(c("dim")).child(detail.clone())))
                 .when(*on, |d| d.child(div().ml_auto().pl(cpx(14.0)).flex_none().child(super::icon(icons::CHECK, 1.0, c("accent")).w(cpx(13.0)).h(cpx(13.0)))))
@@ -587,6 +605,7 @@ impl Menu {
                         .when(!detail.is_empty(), |d| d.child(div().text_size(em(0.85)).text_color(c("dim")).child(detail.clone()))),
                 )
                 .into_any_element(),
+            _ => div().into_any_element(),
         }
     }
 

@@ -3,6 +3,7 @@
 //! The menus are made again only when this changes.
 
 use crate::desk::Desk;
+use crate::head;
 use crate::hub::Hub;
 use gpui::*;
 use orbiterm_base::{t, tp};
@@ -46,7 +47,7 @@ pub fn now(cx: &mut App) -> State {
     state.tab_out = can_tab_out(Some((w.tabs.len(), w.can_leave(w.active, cx))));
     let Some(session) = w.front().map(|p| p.view.read(cx).session().clone()) else { return state };
     let brief = Hub::global(cx).read(cx).brief_in(&session.name()).cloned();
-    (state.terminal, state.reply) = (true, brief.is_some());
+    (state.terminal, state.reply) = (true, brief.as_ref().is_some_and(head::copies_reply));
     let cwd = brief.as_ref().map(|b| b.cwd.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| session.current_dir().to_string_lossy().into_owned());
     // Open in a Worktree: for the AI chat in front, in a git folder.
     state.to_worktree = brief.as_ref().is_some_and(|b| b.status != "ended" && nudge::ai_of(&b.name, b.id.starts_with("ai:")).is_some()) && trees::info(&cwd).is_some();

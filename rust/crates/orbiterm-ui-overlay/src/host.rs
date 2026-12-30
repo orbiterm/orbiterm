@@ -1,8 +1,10 @@
 //! What only the app can do for these screens. Every method has a harmless default, so a program that only draws needs none.
 
 use gpui::{App, Window};
+use orbiterm_base::program;
 use orbiterm_engine::cleanup::Cleanup;
 use std::path::Path;
+use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -57,7 +59,12 @@ pub trait Host {
         if !path.exists() {
             let _ = orbiterm_base::paths::write_private(path, b"");
         }
-        let _ = if cfg!(windows) { std::process::Command::new("explorer").arg(path).spawn() } else { std::process::Command::new("open").args(["-a", "Console"]).arg(path).spawn() };
+        let mut viewer = Command::new(if cfg!(windows) { "explorer" } else { "open" });
+        if !cfg!(windows) {
+            viewer.args(["-a", "Console"]);
+        }
+        viewer.arg(path);
+        program::start(viewer);
     }
 
     /// Something the app may show: a program ended on the orbit map, a terminal's leftovers gone.
@@ -70,7 +77,9 @@ pub trait Host {
             let root = std::env::var_os("SystemRoot").map_or_else(|| "C:\\Windows".into(), std::path::PathBuf::from);
             cx.open_with_system(&root.join("System32").join("Taskmgr.exe"));
         } else {
-            let _ = std::process::Command::new("open").args(["-a", "Activity Monitor"]).spawn();
+            let mut monitor = Command::new("open");
+            monitor.args(["-a", "Activity Monitor"]);
+            program::start(monitor);
         }
     }
 }

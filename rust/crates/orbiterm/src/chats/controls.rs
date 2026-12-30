@@ -27,6 +27,9 @@ fn key_cap(key: String, size: f32) -> Div {
         .child(key)
 }
 
+/// The list's room under its last line, in em.
+pub(super) const FOOT: f32 = 1.2;
+
 /// The two arrows of the fold bar.
 const UP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6.4 5 3.4 8 6.4"/></svg>"##;
 const DOWN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" fill="none" stroke="#000" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.6 5 6.6 8 3.6"/></svg>"##;
@@ -48,13 +51,17 @@ impl ChatsView {
             .group("fold-bar")
             .relative()
             .flex_none()
-            .children(self.ring(&Stop::Fold))
             .cursor_pointer()
             .aria_label(label)
             .tooltip(ui::tip(self.fold_hint(cx)))
             .on_hover(self.watch_over("fold-bar".into(), cx))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
-        if self.saved_shown { bar.child(self.fold_open(key)).into_any_element() } else { bar.pb(em(0.1)).child(self.dropping_in(self.fold_shut(key), self.fs)).into_any_element() }
+        if self.saved_shown {
+            return bar.child(self.fold_open(key)).into_any_element();
+        }
+        // The way back is always on screen, over the cards that go on under it.
+        let bar = bar.pb(em(0.1)).block_mouse_except_scroll().child(self.dropping_in(self.fold_shut(key), self.fs));
+        ui::pinned::at_foot(div().pt(em(0.8)).child(bar), em(FOOT)).into_any_element()
     }
 
     fn fold_open(&self, key: String) -> Div {
@@ -92,7 +99,9 @@ impl ChatsView {
                     .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")).shadow(vec![light]))
                     .child(icon(UP, 0.9 * PILL, c("accent-soft")).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.text_color(c("hi"))))
                     .child(shape::spaced(&t("chats.fold.hide"), 0.05, em(PILL)))
-                    .when(!key.is_empty(), |d| d.child(key_cap(key, PILL))),
+                    .when(!key.is_empty(), |d| d.child(key_cap(key, PILL)))
+                    .relative()
+                    .children(self.ring(&Stop::Fold, self.fs * 0.4 * PILL, 3.0)),
             )
     }
 
@@ -153,7 +162,9 @@ impl ChatsView {
                         )
                         .child(one_line(t("chats.fold.sub")).text_color(c("txt3")).text_size(em(0.9))),
                 )
-                .when(!key.is_empty(), |d| d.child(key_cap(key, 1.0))),
+                .when(!key.is_empty(), |d| d.child(key_cap(key, 1.0)))
+                .relative()
+                .children(self.ring(&Stop::Fold, self.fs * 0.5, 3.0)),
         )
     }
 

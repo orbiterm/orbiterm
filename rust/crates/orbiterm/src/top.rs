@@ -198,35 +198,39 @@ impl TopBar {
     }
 
     /// Your account is restricted, or an appeal was accepted: the chip after your name.
-    fn restricted(&self, cx: &mut App) -> Option<Stateful<Div>> {
+    fn restricted(&self, cx: &mut App) -> Option<impl IntoElement> {
         let chip = restrictions::chip(cx)?;
-        let color = c(match chip.tone {
-            Tone::Full => "red",
-            Tone::On => "amber",
-            Tone::Ok => "green",
-        });
-        Some(
-            div()
-                .id("restricted")
-                .flex_none()
-                .flex()
-                .items_center()
-                .h(cpx(22.0))
-                .px(cpx(10.0))
-                .rounded_full()
-                .border_1()
-                .border_color(color.opacity(0.7))
-                .bg(color.opacity(0.12))
-                .text_color(color)
-                .text_size(cpx(12.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .whitespace_nowrap()
-                .cursor_pointer()
-                .hover(|s| s.bg(color.opacity(0.24)))
-                .tooltip(ui::tip(chip.title))
-                .child(chip.word)
-                .on_click(|_, window, cx| restrictions::open(window, cx)),
-        )
+        let (name, line, ground) = match chip.tone {
+            Tone::Full => ("red", 0.75, 0.14),
+            Tone::On => ("amber", 0.7, 0.12),
+            Tone::Ok => ("green", 0.6, 0.1),
+        };
+        let color = c(name);
+        let lit = move |alpha: f32| ui::lit(color, 1.2).opacity(alpha);
+        let chip = div()
+            .id("restricted")
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(cpx(22.0))
+            .px(cpx(10.0))
+            .rounded_full()
+            .border_1()
+            .border_color(color.opacity(line))
+            .bg(color.opacity(ground))
+            .text_color(color)
+            .font_family(ui::shape::sans())
+            .text_size(cpx(12.0))
+            .line_height(relative(1.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .hover(move |s| s.border_color(lit(line)).bg(lit(ground)).text_color(lit(1.0)))
+            .aria_label(chip.word.clone())
+            .tooltip(ui::tip(chip.title))
+            .child(ui::shape::spaced(&chip.word, 0.02, cpx(12.0)))
+            .on_click(|_, window, cx| restrictions::open(window, cx));
+        // `id-in`
+        Some(chip.with_animation("restricted-in", Animation::new(Duration::from_millis(200)).with_easing(ui::ease::ease_out), |d, k| d.opacity(k)))
     }
 
     fn toggle_panels(&mut self, window: &Window, cx: &mut Context<Self>) {

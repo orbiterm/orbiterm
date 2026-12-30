@@ -70,6 +70,7 @@ pub struct UniformList {
 
 /// Frame state used by the [UniformList].
 pub struct UniformListFrameState {
+    layout_id: LayoutId,
     items: SmallVec<[AnyElement; 32]>,
     decorations: SmallVec<[AnyElement; 2]>,
 }
@@ -322,6 +323,7 @@ impl Element for UniformList {
         (
             layout_id,
             UniformListFrameState {
+                layout_id,
                 items: SmallVec::new(),
                 decorations: SmallVec::new(),
             },
@@ -350,6 +352,9 @@ impl Element for UniformList {
             padding.right += room.x;
             padding.bottom += room.y;
         }
+
+        // ORBITERM: the rows are laid out in the list's true width.
+        let beyond = window.layout_width_beyond(frame_state.layout_id, bounds);
 
         let padded_bounds = Bounds::from_corners(
             bounds.origin + point(border.left + padding.left, border.top + padding.top),
@@ -513,7 +518,7 @@ impl Element for UniformList {
                             let available_width = if can_scroll_horizontally {
                                 padded_bounds.size.width + scroll_offset.x.abs()
                             } else {
-                                padded_bounds.size.width
+                                padded_bounds.size.width + beyond
                             };
                             let available_space = size(
                                 AvailableSpace::Definite(available_width),

@@ -124,6 +124,61 @@ pub(super) struct Placed {
     pub(super) bar: f32,
     pub(super) mini_w: f32,
     pub(super) right: f32,
+    pub(super) square: Square,
+}
+
+/// The box before a colour that the text names; `em`: the text's size.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) struct Square {
+    pub(super) em: f32,
+    /// Its line lies round what is its size (`Tools::outside`).
+    pub(super) outside: bool,
+}
+
+impl Square {
+    const GAP: f32 = 0.2;
+
+    /// How wide its line is on this screen: whole pixels.
+    fn line(self, window: &Window) -> f32 {
+        let dpr = window.scale_factor();
+        ((self.em * 0.1 * dpr).floor() / dpr).max(1.0 / dpr)
+    }
+
+    fn side(self, line: f32) -> f32 {
+        self.em * 0.8 + if self.outside { line * 2.0 } else { 0.0 }
+    }
+
+    pub(super) fn room(self) -> f32 {
+        self.side((self.em * 0.1).floor()) + self.em * Self::GAP * 2.0
+    }
+
+    /// Those of the lines in view.
+    fn paint(self, state: &EditorState, s: &Seen, window: &mut Window) {
+        let (text, map, down) = (state.text(), state.display_map(), &s.down);
+        let first = ((down.top - s.pad) / down.line).floor().max(0.0) as usize;
+        let last = (((down.top + down.view - s.pad) / down.line).ceil().max(0.0) as usize).min(down.rows);
+        let line = |row: usize| map.display_row_to_buffer_line(row);
+        if first >= last {
+            return;
+        }
+        let border = self.line(window);
+        let (side, line_h) = (self.side(border), (down.line * s.zoom) as f32);
+        let whole = |v: f32| (v * window.scale_factor()).round() / window.scale_factor();
+        let mut boxes = vec![];
+        for row in (line(first)..=line(last - 1)).filter(|row| !map.is_buffer_line_hidden(*row)) {
+            let start = text.line_start_offset(row);
+            for (at, color) in colors(&text.slice_line(row).to_string()) {
+                let Some(letter) = state.range_to_bounds(&(start + at..start + at + 1)) else { continue };
+                let x = f32::from(letter.left()) - self.em * Self::GAP - side;
+                let y = f32::from(letter.top()) + (line_h - self.em * 0.8) / 2.0 - border;
+                let (left, top) = (whole(x), y.round());
+                boxes.push((Bounds::new(point(px(left), px(top)), size(px(whole(x + side) - left), px(whole(top + side) - top))), color));
+            }
+        }
+        for (at, color) in boxes {
+            window.paint_quad(quad(at, px(0.0), color, px(border), rgb(0xeeeeee), BorderStyle::Solid));
+        }
+    }
 }
 
 /// What is drawn from in this frame.
@@ -199,9 +254,67 @@ impl Scene {
     }
 }
 
-/// Lines lit from the text's left edge to its right one, and the guides, under it. Its place in the page is before the editor: it is drawn from the
-/// frame that `edges` has laid out by then.
-pub(super) fn lines(state: Entity<EditorState>, edge: Rc<Edge>, lit: Vec<(Range<usize>, Hsla)>, guides: Guides) -> impl IntoElement {
+/// Lines lit from the text's left edge to its right one, and how many of css's pixels beyond those ends.
+pub(super) struct Lit {
+    pub(super) lines: Range<usize>,
+    pub(super) color: Hsla,
+    pub(super) more: f64,
+}
+
+/// Places with a box around them (the brackets at the cursor), and how much larger than its place each is.
+pub(super) struct Boxes {
+    pub(super) places: Vec<Range<usize>>,
+    pub(super) more: f64,
+}
+
+impl Boxes {
+    fn paint(&self, state: &EditorState, s: &Seen, window: &mut Window) {
+        for at in self.places.iter().filter_map(|r| state.range_to_bounds(r)) {
+            let css = |v: Pixels| f64::from(f32::from(v)) / s.zoom;
+            let from = s.gutter - s.left;
+            let (x, y) = (from + (css(at.left() - s.bounds.left()) - from).round(), css(at.top() - s.bounds.top()));
+            let place = s.place(x, y, css(at.size.width).round() + self.more, s.down.line + self.more);
+            window.paint_quad(fill(place, ca("accent", 0.133)).border_widths(px(s.zoom as f32)).border_color(ca("accent", 0.533)));
+        }
+    }
+}
+
+/// What the find bar found that the text itself can't show: a place with nothing in it is lit as wide as a letter, and the one gone to
+/// (`true`) is larger by the page's padding.
+pub(super) struct Spots {
+    pub(super) places: Vec<(Range<usize>, bool)>,
+    pub(super) letter: f64,
+    pub(super) more: f64,
+}
+
+impl Spots {
+    pub(super) fn color(now: bool) -> Hsla {
+        ca("amber", if now { 0.333 } else { 0.149 })
+    }
+
+    fn paint(&self, state: &EditorState, s: &Seen, window: &mut Window) {
+        let css = |v: Pixels| f64::from(f32::from(v)) / s.zoom;
+        let from = s.gutter - s.left;
+        for (at, now) in &self.places {
+            let Some(b) = state.range_to_bounds(at) else { continue };
+            let (x, y) = ((css(b.left() - s.bounds.left()) - from).round(), css(b.top() - s.bounds.top()));
+            let (high, more) = (s.down.line, if *now { self.more } else { 0.0 });
+            let mut put = |x: f64, y: f64, w: f64, h: f64| window.paint_quad(fill(s.place(from + x, y, w, h), Self::color(*now)));
+            if at.is_empty() {
+                put((x - self.letter / 2.0).round().max(0.0), y, self.letter.round() + more, high + more);
+            } else if css(b.size.height) < high * 1.5 {
+                // What is within the text is drawn with it.
+                let wide = css(b.size.width).round();
+                put(x + wide, y, more, high + more);
+                put(x, y + high, wide, more);
+            }
+        }
+    }
+}
+
+/// The lines lit, the boxes, the guides and the squares of the colours, under the text. Its place in the page is before the editor: it is
+/// drawn from the frame that `edges` has laid out by then.
+pub(super) fn lines(state: Entity<EditorState>, edge: Rc<Edge>, lit: Vec<Lit>, boxes: Boxes, spots: Spots, guides: Guides, square: Square) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |_, _, window, cx| {
@@ -209,10 +322,10 @@ pub(super) fn lines(state: Entity<EditorState>, edge: Rc<Edge>, lit: Vec<(Range<
             let state = state.read(cx);
             let map = state.display_map();
             window.with_content_mask(Some(ContentMask { bounds: s.bounds }), |window| {
-                for (lines, color) in lit {
+                for Lit { lines, color, more } in lit {
                     let rows = |line: usize| map.buffer_line_to_display_row_range(line);
                     let (Some(from), Some(to)) = (rows(lines.start), rows(lines.end - 1)) else { continue };
-                    let at = s.place(s.gutter, s.y(from.start) - s.down.top, s.text_right() - s.gutter, (to.end - from.start) as f64 * s.down.line);
+                    let at = s.place(s.gutter, s.y(from.start) - s.down.top, s.text_right() - s.gutter + more, (to.end - from.start) as f64 * s.down.line + more);
                     window.paint_quad(fill(at, color));
                 }
                 for fold in map.folded_ranges() {
@@ -224,7 +337,10 @@ pub(super) fn lines(state: Entity<EditorState>, edge: Rc<Edge>, lit: Vec<(Range<
                         window.paint_quad(fill(at, ca("selection", 0.1)));
                     }
                 }
+                spots.paint(state, &s, window);
+                boxes.paint(state, &s, window);
                 guides.paint(state, &s, window);
+                square.paint(state, &s, window);
             });
         },
     )

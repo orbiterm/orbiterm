@@ -2,6 +2,7 @@
 use super::*;
 use crate::pop::tip_at;
 use orbiterm_ui::menu::ButtonPlace;
+use orbiterm_ui::motion::Shine;
 
 pub(super) struct Line {
     pub(super) kind: String,
@@ -91,16 +92,9 @@ fn page(n: &Tile, side: f32, em: f32, strip: (String, bool), marks: Vec<AnyEleme
 
 /// A bar where words will be, a light running through it. (`tall`: css em of the page's text.)
 fn bar(wide: f32, tall: f32, cx: &App) -> Div {
-    let ground = div().relative().overflow_hidden().w(relative(wide)).h(crate::em(tall)).rounded(px(4.0)).bg(ca("accent", 0.07));
-    if cx.reduce_motion() {
-        return ground;
-    }
-    // `np-shim`: a ground 2.5 times as wide goes from right to left behind it, its middle lit.
-    ground.child(orbiterm_ui::motion::looping(Duration::from_millis(1800), |t| {
-        let mid = -0.25 + 3.75 * t;
-        let half = |from: f32, a: f32, b: f32| div().absolute().top_0().bottom_0().left(relative(from)).w(relative(0.375)).bg(linear_gradient(90.0, linear_color_stop(ca("accent", a), 0.0), linear_color_stop(ca("accent", b), 1.0)));
-        div().absolute().inset_0().child(half(mid - 0.375, 0.0, 0.11)).child(half(mid, 0.11, 0.0)).into_any_element()
-    }))
+    // `np-shim`: a ground 2.5 times as wide goes behind it, its middle lit.
+    let light = Shine { color: ca("accent", 0.118), part: 0.75, apart: 2.5, way: (-0.25, 3.5), period: Duration::from_millis(1800), easing: Easing::Linear };
+    light.through(div().w(relative(wide)).h(crate::em(tall)).rounded(px(4.0)).bg(ca("accent", 0.07)), cx)
 }
 
 pub(super) const BULLETS: [&str; 3] = ["•", "◦", "▪"];

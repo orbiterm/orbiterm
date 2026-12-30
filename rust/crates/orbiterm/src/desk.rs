@@ -178,7 +178,7 @@ pub enum Listed {
 pub fn titles(cx: &mut App) -> Vec<(String, Listed)> {
     let desk = Desk::global(cx);
     let desk = desk.read(cx);
-    let open = desk.places.iter().enumerate().map(|(i, p)| (if i == 0 { orbiterm_base::t("menu.dashboard") } else { p.workspace.read(cx).front_title(cx) }, Listed::Window(p.window)));
+    let open = desk.places.iter().enumerate().map(|(i, p)| (if i == 0 { orbiterm_base::t("menu.dashboard") } else { p.workspace.read(cx).window_title(cx) }, Listed::Window(p.window)));
     let closed = desk.places.iter().flat_map(|p| p.workspace.read(cx).closed(cx)).map(|(name, session)| (name, Listed::Closed(session)));
     open.chain(closed).collect()
 }
@@ -380,11 +380,7 @@ fn power(handle: AnyWindowHandle, on: bool, cx: &mut App) {
     if !squeezes(cx) {
         return;
     }
-    let rgb = |token: &str| {
-        let c = c(token).to_rgb();
-        [c.r as f64, c.g as f64, c.b as f64]
-    };
-    let glow = [rgb("accent"), rgb("accent-pale"), rgb("accent-soft")];
+    let glow = ["accent", "accent-pale", "accent-soft"].map(native::part);
     // After the window has its first frame.
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, _| native::crt(window, on, glow));
@@ -549,21 +545,62 @@ pub fn close_window(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The windows Merge All Windows takes into `into`: the others on the screen that can give up all their tabs, on the Mac left to right
-/// and top to bottom.
-pub fn mergeable(into: &Entity<Workspace>, cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
-    let others: Vec<_> = Desk::global(cx).read(cx).places.iter().skip(1).filter(|p| p.workspace != *into && p.going.is_none()).map(|p| (p.window, p.workspace.clone())).collect();
-    let mut others: Vec<_> = others
-        .into_iter()
-        .filter_map(|(window, w)| {
-            let at = window.update(cx, |_, window, cx| (!native::minimized(window) && w.read(cx).can_dissolve(cx)).then(|| native::place(window).origin));
-            Some((at.ok()??, (window, w)))
-        })
-        .collect();
+/// The windows of terminals on the screen and where they are, on the Mac left to right and top to bottom.
+fn on_screen(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>, Bounds<Pixels>)> {
+    let all: Vec<_> = Desk::global(cx).read(cx).places.iter().skip(1).filter(|p| p.going.is_none()).map(|p| (p.window, p.workspace.clone())).collect();
+    let place = |(window, w): (AnyWindowHandle, Entity<Workspace>)| {
+        let at = window.update(cx, |_, window, _| (!native::minimized(window)).then(|| native::place(window)));
+        Some((window, w, at.ok()??))
+    };
+    let mut all: Vec<_> = all.into_iter().filter_map(place).collect();
     if cfg!(target_os = "macos") {
-        others.sort_by_key(|(at, _)| ((f32::from(at.x) / 24.0) as i32, f32::from(at.y) as i32));
+        all.sort_by_key(|(_, _, at)| ((f32::from(at.left()) / 24.0) as i32, f32::from(at.top()) as i32));
     }
-    others.into_iter().map(|o| o.1).collect()
+    all
+}
+
+/// The Mac: the window after the one in front, or before it, comes up; with none of them in front the first or the last.
+pub fn next_window(by: isize, cx: &mut App) {
+    // The window that asks is still being updated.
+    cx.defer(move |cx| {
+        let front = Desk::global(cx).read(cx).in_front(cx);
+        let all = on_screen(cx);
+        let n = all.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let to = match all.iter().position(|w| Some(w.0) == front) {
+            Some(i) => (i as isize + by).rem_euclid(n),
+            None if by > 0 => 0,
+            None => n - 1,
+        };
+        bring_up(&all[to as usize], cx);
+    });
+}
+
+/// The Mac: the window that way from the one in front comes up; with none of them in front the first.
+pub fn window_beside(side: Side, cx: &mut App) {
+    cx.defer(move |cx| {
+        let front = Desk::global(cx).read(cx).in_front(cx);
+        let all = on_screen(cx);
+        let Some(here) = all.iter().find(|w| Some(w.0) == front).map(|w| w.2.center()) else { return next_window(1, cx) };
+        let others = all.iter().filter(|w| Some(w.0) != front);
+        let next = others.filter_map(|w| Some((side.far(here, w.2.center(), 20.0)?, w))).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, w)) = next {
+            bring_up(w, cx);
+        }
+    });
+}
+
+fn bring_up((window, workspace, _): &(AnyWindowHandle, Entity<Workspace>, Bounds<Pixels>), cx: &mut App) {
+    let pinned = pin::is(workspace.entity_id(), cx);
+    let _ = window.update(cx, |_, window, cx| native::to_front(window, !pinned, cx));
+}
+
+/// The windows Merge All Windows takes into `into`: the others on the screen that can give up all their tabs.
+pub fn mergeable(into: &Entity<Workspace>, cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Workspace>)> {
+    let others = on_screen(cx).into_iter().filter(|(_, w, _)| w != into).map(|(window, w, _)| (window, w)).collect::<Vec<_>>();
+    others.into_iter().filter(|(_, w)| w.read(cx).can_dissolve(cx)).collect()
 }
 
 /// Every tab of the other windows joins those of `into`.
@@ -581,6 +618,8 @@ struct TabsWindow {
     workspace: Entity<Workspace>,
     /// Where it was last.
     place: Bounds<Pixels>,
+    /// The Mac's edge as it was made last, and the window's size then.
+    edge: Option<(native::Edge, Size<Pixels>)>,
     _subs: [Subscription; 4],
 }
 
@@ -602,15 +641,54 @@ impl TabsWindow {
                 crate::windrag::moved(&this.workspace, was, window, cx);
             }
         });
-        TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), workspace }
+        TabsWindow { _subs: [cx.observe(&workspace, |_, _, cx| cx.notify()), looked, lost, moved], place: native::place(window), edge: None, workspace }
     }
+}
+
+impl TabsWindow {
+    /// The ring that goes round the Mac's window in the colours of what its head tells of.
+    fn draw_edge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let size = window.viewport_size();
+        let edge = native::Edge::of(self.workspace.read(cx).head_status());
+        if self.edge.as_ref().is_none_or(|was| was.0 != edge || was.1 != size) {
+            if native::edge(window, &edge, self.edge.as_ref().is_none_or(|was| was.0 != edge)) {
+                self.edge = Some((edge, size));
+            } else {
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+        }
+    }
+}
+
+/// The Mac's window behind its terminals (ChatWindow.swift's backdrop and tint): plainly see-through, no frost, as 90% keeps the text
+/// easy to read; a breath of the accent from the upper left to the lower right and a sheen in that corner.
+fn ground(window: &Window) -> Div {
+    let area = window.viewport_size();
+    let (w, h) = (f32::from(area.width).max(1.0), f32::from(area.height).max(1.0));
+    // As a CAGradientLayer runs between two points of its box, told as a css angle: its lines of one colour are slanted with the box.
+    let angle = |x: f32, y: f32| 90.0 + (y * w).atan2(x * h).to_degrees();
+    let bg = |a| ca("code-bg", a);
+    let warm = ui::mix(c("code-bg"), c("accent"), 0.12).opacity(0.3);
+    let sheet = |from: (Hsla, f32), to: (Hsla, f32), angle: f32| {
+        div().absolute().inset_0().bg(linear_gradient(angle, linear_color_stop(from.0, from.1), linear_color_stop(to.0, to.1)))
+    };
+    div()
+        .absolute()
+        .inset_0()
+        .bg(bg(0.9))
+        // .3, .22 and .3 again: the second lies over the first's end.
+        .child(sheet((warm, 0.0), (bg(0.22), 0.5), angle(1.0, 1.0)))
+        .child(sheet((bg(0.0), 0.5), (bg(0.1026), 1.0), angle(1.0, 1.0)))
+        .child(sheet((white().opacity(0.08), 0.0), (white().opacity(0.0), 0.3767), angle(0.35, 0.4)))
 }
 
 impl Render for TabsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(ui::TEXT * look::ui_scale()));
-        let title = self.workspace.read(cx).front_title(cx);
+        let title = self.workspace.read(cx).window_title(cx);
         window.set_window_title(&title);
+        self.draw_edge(window, cx);
+        let workspace = self.workspace.clone();
         let root = div()
             .key_context("Tabs")
             .capture_key_down(|ev, window, cx| {
@@ -625,12 +703,12 @@ impl Render for TabsWindow {
             .size_full()
             .flex()
             .flex_col()
-            // Plainly, no frost: 90% keeps the text easy to read (ChatWindow.swift windowOpacity).
-            .bg(ca("code-bg", if cfg!(target_os = "macos") { 0.9 } else { 1.0 }))
+            .map(|d| if cfg!(target_os = "macos") { d.child(ground(window)) } else { d.bg(c("code-bg")) })
             .text_color(c("txt"))
             .text_size(em(1.0))
             .font_family(mono())
-            .child(div().flex_1().min_h_0().child(self.workspace.clone()))
+            // The text size setting leaves the window of a terminal as it is, on both systems.
+            .child(div().relative().flex_1().min_h_0().child(ui::scope::at(1.0, move |_, _| workspace)))
             // Windows: the window's own buttons lie over the header's right end, and hide it from the system, or a press on them drags.
             .children(ui::caption::buttons(window, cx).map(|b| div().absolute().top_0().right_0().occlude().child(b)))
             .children(ui::layer::layers(window, cx))

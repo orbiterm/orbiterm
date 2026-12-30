@@ -8,12 +8,12 @@ fn caps(label: &str) -> Div {
 }
 
 impl Console {
-    pub(super) fn skeleton(&self) -> AnyElement {
-        let numbers = self.strip((0..3usize).map(|i| div().child(skel(("sk-l", i), rem(3.5), 0.625)).child(div().mt(rem(0.5)).child(skel(("sk-n", i), rem(5.5), 1.125)))).collect());
-        let now = div().child(heading(text("admin.now"))).child(skel("sk-now", relative(0.62), 0.875));
-        let log = div().child(skel("sk-log", relative(0.88), 0.875)).child(div().mt(rem(0.5)).child(skel("sk-log2", relative(0.7), 0.875)));
-        let tile = |i: usize| skel(("sk-tile", i), rem(14.5), 3.25).into_any_element();
-        let act = self.groups(vec![tile(0)], vec![tile(1), tile(2)]);
+    pub(super) fn skeleton(&self, cx: &App) -> AnyElement {
+        let numbers = self.strip((0..3).map(|_| div().child(skel(rem(3.5), 0.625, cx)).child(div().mt(rem(0.5)).child(skel(rem(5.5), 1.125, cx)))).collect());
+        let now = div().child(heading(text("admin.now"))).child(skel(relative(0.62), 0.875, cx));
+        let log = div().child(skel(relative(0.88), 0.875, cx)).child(div().mt(rem(0.5)).child(skel(relative(0.7), 0.875, cx)));
+        let tile = || skel(rem(14.5), 3.25, cx).into_any_element();
+        let act = self.groups(vec![tile()], vec![tile(), tile()]);
         div().flex().flex_col().child(self.top(numbers, now, log)).child(self.doing().child(act)).into_any_element()
     }
 

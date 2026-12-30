@@ -325,6 +325,29 @@ impl SidebarModel {
         }
     }
 
+    /// The star over a terminal, for the chat of its AI (`conv`: the conversation it goes on with). The Mac takes one the list doesn't
+    /// have yet, Windows only one it has: false if there is none.
+    pub fn toggle_star(&mut self, id: &str, conv: Option<&str>) -> bool {
+        let ids: Vec<&str> = conv.into_iter().chain([id]).collect();
+        let listed = |id: &str| self.items.iter().find(|i| i.id == id).cloned();
+        let starred = ids.iter().copied().find(|id| self.favorites.contains(*id));
+        if cfg!(windows) {
+            let item = starred.map_or_else(|| ids.iter().find_map(|id| listed(id)), listed);
+            item.inspect(|item| self.toggle_favorite(item)).is_some()
+        } else {
+            if starred.is_some() {
+                self.favorites.retain(|f| !ids.contains(&f.as_str()));
+            } else if let Some(item) = ids.iter().find_map(|id| listed(id)).filter(|item| self.is_archived(item)) {
+                self.toggle_archived(&item);
+                self.favorites.insert(ids[0].to_owned());
+            } else {
+                self.favorites.insert(ids[0].to_owned());
+            }
+            self.keep_favorites();
+            true
+        }
+    }
+
     /// One chat in or out of the archive; out of an archived folder, it alone comes back.
     pub fn toggle_archived(&mut self, item: &ChatItem) {
         if self.is_archived(item) {

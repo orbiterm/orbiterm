@@ -9,6 +9,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_git::editor::{CloseAnswer, Editor, Event, Next, Place};
 use orbiterm_git::files as disk;
 use orbiterm_ui::ask::{self, Kind, Look};
+use orbiterm_ui::code::Kept;
 use orbiterm_ui::layer;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -23,6 +24,9 @@ pub struct Shown {
 pub struct Files {
     pub editor: Editor,
     views: HashMap<u64, Entity<FileView>>,
+    /// The file in front, and the find bar as one that was closed left it: the next one goes on with it.
+    front: Option<u64>,
+    bar: Option<Kept>,
     /// The files whose app was asked for.
     named: HashSet<u64>,
     /// Which wake-up is the current one.
@@ -45,7 +49,7 @@ pub fn files(cx: &mut App) -> Entity<Files> {
     if let Some(g) = cx.try_global::<GlobalFiles>() {
         return g.0.clone();
     }
-    let e = cx.new(|_| Files { editor: Editor::new(), views: HashMap::new(), named: HashSet::new(), turn: 0, jobs: 0, idle: vec![], quitting: false, later: vec![] });
+    let e = cx.new(|_| Files { editor: Editor::new(), views: HashMap::new(), front: None, bar: None, named: HashSet::new(), turn: 0, jobs: 0, idle: vec![], quitting: false, later: vec![] });
     cx.set_global(GlobalFiles(e.clone()));
     e
 }
@@ -234,9 +238,15 @@ impl Files {
             }
         };
         self.find_app(id, cx);
+        let before = self.front.replace(id).filter(|f| *f != id).and_then(|f| self.view(f));
+        let bar = self.bar.take();
         // It reads this again.
         window.defer(cx, move |window, cx| {
+            let bar = before.map(|b| b.update(cx, |b, cx| b.give_bar(cx))).or(bar);
             view.update(cx, |v, cx| {
+                if let Some(bar) = bar {
+                    v.take_bar(bar, window, cx);
+                }
                 if let Some(place) = place {
                     v.go_to(place, window, cx);
                 }
@@ -328,7 +338,11 @@ impl Files {
                 });
             }
             Event::Closed(id) => {
-                self.views.remove(&id);
+                let view = self.views.remove(&id);
+                if self.front == Some(id) {
+                    self.front = None;
+                    self.bar = view.map(|v| v.update(cx, |v, cx| v.give_bar(cx)));
+                }
                 self.named.remove(&id);
                 if let Some(page) = crate::scm::open_page(cx) {
                     window.defer(cx, move |window, cx| page.update(cx, |p, cx| p.after_close(window, cx)));

@@ -240,11 +240,45 @@ impl RenderOnce for Sweep {
 
 /// A light of `color`, `part` as wide as its box, that crosses it from left to right again and again (`shimmer`).
 pub fn crossing(color: Hsla, part: f32, period: Duration) -> impl IntoElement {
+    band(color, part, (-part / 2.0, 1.0 + part / 2.0), period, Easing::Linear)
+}
+
+/// The light that runs through the grey shape of something on its way: css's gradient, moved. Its sizes are widths of the shape.
+#[derive(Clone, Copy)]
+pub struct Shine {
+    pub color: Hsla,
+    /// How wide it is, and how far from the next one.
+    pub part: f32,
+    pub apart: f32,
+    /// Where the middle of one is at the start and at the end of each `period`.
+    pub way: (f32, f32),
+    pub period: Duration,
+    pub easing: Easing,
+}
+
+impl Shine {
+    /// `shape` with the light in it; it stands still under reduced motion.
+    pub fn through(self, shape: Div, cx: &App) -> Div {
+        let way = if cx.reduce_motion() { (self.apart / 2.0, self.apart / 2.0) } else { self.way };
+        let lights = (-2..=2).map(|n| (way.0 + n as f32 * self.apart, way.1 + n as f32 * self.apart));
+        let seen = lights.filter(|(from, to)| *to > -self.part / 2.0 && *from < 1.0 + self.part / 2.0);
+        shape.relative().overflow_hidden().children(seen.map(|way| band(self.color, self.part, way, self.period, self.easing)))
+    }
+}
+
+/// A grey shape of something on its way, as most pages have it (`.bd-skel`).
+pub fn bone(cx: &App) -> Div {
+    let light = Shine { color: ca("accent", 0.106), part: 1.0, apart: 2.0, way: (-1.0, 3.0), period: Duration::from_millis(1400), easing: Easing::EaseInOut };
+    light.through(div().bg(ca("accent", 0.06)), cx)
+}
+
+/// One light, its middle going the `way`.
+fn band(color: Hsla, part: f32, way: (f32, f32), period: Duration, easing: Easing) -> impl IntoElement {
     const BAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 10"><defs><linearGradient id="l"><stop offset="0" stop-opacity="0"/><stop offset=".5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="10" fill="url(#l)"/></svg>"##;
     light(BAR, size(100.0, 10.0), color, move |b, light| {
         let (w, h) = (f32::from(b.width), f32::from(b.height));
         let pose = |middle: f32| Transformation::scale(size(w * part / 100.0, h / 10.0)).with_translation(point(px(middle * w - 50.0), px(h / 2.0 - 5.0)));
-        light.with_timed_transformation(TimedTransformation::new(period).from(pose(-part / 2.0)).to(pose(1.0 + part / 2.0)).with_max_fps(60.0).always())
+        light.with_timed_transformation(TimedTransformation::new(period).from(pose(way.0)).to(pose(way.1)).with_easing(easing).with_max_fps(60.0).always())
     })
 }
 

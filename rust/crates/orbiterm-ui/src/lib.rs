@@ -312,7 +312,8 @@ pub fn runs(parts: Vec<(String, Hsla)>) -> Div {
         if !text.is_empty() {
             text.push(' ');
         }
-        runs.push((text.len()..text.len() + part.len(), HighlightStyle { color: Some(color), ..Default::default() }));
+        // GPUI lays a see-through colour over the text's own one; here it is as see-through as it says.
+        runs.push((text.len()..text.len() + part.len(), HighlightStyle { color: Some(color.alpha(1.0)), fade_out: Some(1.0 - color.a), ..Default::default() }));
         text.push_str(&part);
     }
     div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(StyledText::new(text).with_highlights(runs))

@@ -248,8 +248,8 @@ impl Home {
 
     /// The column or the row with its panels; while one moves, its place among them.
     pub(super) fn area(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let shown: Vec<&'static str> = self.layout.read(cx).shown(area).into_iter().filter(|id| !self.moves(id)).collect();
-        if shown.is_empty() && self.drop.is_none() {
+        let shown = self.layout.read(cx).shown(area);
+        if self.drop.is_none() && shown.iter().all(|id| self.moves(id)) {
             return None;
         }
         let mut out = div().relative().flex().min_w_0().min_h_0().size_full().when(area == Area::Right || self.column, |d| d.flex_col());
@@ -270,7 +270,10 @@ impl Home {
             if drop == Some((area, Some(*id))) {
                 out = out.child(hole());
             }
-            out = out.child(if *id == "p-notes" { self.note(area, window, cx) } else { self.panel(id, area, cx) });
+            // The one on its way leaves the gap beside its place behind.
+            if !self.moves(id) {
+                out = out.child(if *id == "p-notes" { self.note(area, window, cx) } else { self.panel(id, area, cx) });
+            }
             if under == Some(*id) {
                 out = out.children(story.take());
             }

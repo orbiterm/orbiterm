@@ -26,6 +26,7 @@
   "find.case": "Büyük/küçük harf eşleştir",
   "find.word": "Tam sözcüğü eşleştir",
   "find.regex": "Düzenli ifade kullan",
+  "find.badPattern": "Geçersiz düzenli ifade",
   "find.selection": "Seçimde bul",
   "find.none": "Sonuç yok",
   "find.count": "{n} / {total}",

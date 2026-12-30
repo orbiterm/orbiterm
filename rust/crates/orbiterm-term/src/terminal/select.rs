@@ -27,7 +27,6 @@ impl TerminalView {
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         self.grid.borrow_mut().vt.select_all();
         self.selection_changed(cx);
-        self.copy_primary(cx);
         cx.notify();
     }
 
@@ -86,7 +85,7 @@ impl TerminalView {
         let col = ((f32::from(pos.x - g.origin.x) / f32::from(g.cell.width)) as i32).clamp(0, cols as i32 - 1);
         let (x, y) = ((col as f32 + 0.5) * cw, if d < 0.0 { 0.5 * ch } else { (rows as f32 - 0.5) * ch });
         let notches = (1 + (d.abs() / 30.0) as i32).min(4);
-        let mut bytes = scroll_mouse_bytes(&mut g.vt, point(0, if d < 0.0 { notches } else { -notches }), Modifiers::default(), x, y, size);
+        let mut bytes = wheel_reports(&mut g.vt, if d < 0.0 { notches } else { -notches }, Modifiers::default(), x, y, size);
         bytes.extend(g.vt.encode_mouse(GHOSTTY_MOUSE_ACTION_MOTION, Some(GHOSTTY_MOUSE_BUTTON_LEFT), 0, x, y, size, true));
         self.send_pointer_input(&g, &bytes, true);
         true
@@ -154,12 +153,9 @@ impl TerminalView {
         // A right-to-left row shows its cells reordered: the pointer is over a visual
         // column, the selection wants the logical cell shown there. The row is read
         // from the screen now, as the autoscroll tick has just moved it.
-        let x = if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1)))
-        {
-            bidi_shift_x(&cells, x, cw, true)
-        } else {
-            x
+        let x = match g.vt.viewport_row(row.min(g.vt.rows.saturating_sub(1))) {
+            Some(cells) => bidi_shift_x(&cells, x, cw, true),
+            None => x,
         };
         let col = (x / cw) as u16;
         if self.extending {
@@ -169,13 +165,9 @@ impl TerminalView {
         }
         drop(g);
         self.selection_changed(cx);
-        if matches!(step, Select::Release) {
-            if crate::settings::get().copy_on_select {
-                // Copy on select, as in Herdr.
-                self.copy(cx);
-            } else {
-                self.copy_primary(cx);
-            }
+        // Windows copies what the mouse selects as the button comes up.
+        if cfg!(windows) && matches!(step, Select::Release) {
+            self.copy(cx);
         }
         cx.notify();
     }

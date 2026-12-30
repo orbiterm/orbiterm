@@ -1365,7 +1365,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             )
         };
 
-        let cursor_height = 0.85 * line_height;
+        let cursor_height = if state.beyond.is_some() { line_height } else { 0.85 * line_height };
 
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
@@ -1444,14 +1444,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
             // Apply the final horizontal offset to every caret after cursor-follow and
             // deferred scrolling have been resolved, regardless of selection order.
-            let cursor_x = bounds.left() + cursor_pos.x + last_layout.text_origin_x;
+            // ORBITERM: see `Beyond::caret`.
+            let (x, wide) = state.beyond.map_or((cursor_pos.x, CURSOR_WIDTH), |b| b.cursor(cursor_pos.x));
+            let cursor_x = bounds.left() + x + last_layout.text_origin_x;
             cursor_infos.push(CursorRenderInfo {
                 bounds: Bounds::new(
                     point(
                         cursor_x,
                         bounds.top() + cursor_pos.y + ((line_height - cursor_height) / 2.),
                     ),
-                    size(CURSOR_WIDTH, cursor_height),
+                    size(wide, cursor_height),
                 ),
                 is_active,
             });
@@ -1492,8 +1494,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         range: Range<usize>,
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
+        beyond: Option<super::Beyond>,
     ) -> Option<Path> {
-        let points = Self::layout_range_outline(&range, last_layout, bounds)?;
+        let points = Self::layout_range_outline(&range, last_layout, bounds, beyond)?;
         let mut builder = gpui::PathBuilder::fill();
         builder.move_to(*points.first()?);
         for point in points.iter().skip(1) {
@@ -1503,8 +1506,12 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         builder.build().ok()
     }
 
-    fn layout_range_outline(range: &Range<usize>, last_layout: &LastLayout, bounds: &Bounds<Pixels>) -> Option<Vec<Point<Pixels>>> {
-        let corners = Self::layout_range_corners(range, last_layout)?;
+    fn layout_range_outline(range: &Range<usize>, last_layout: &LastLayout, bounds: &Bounds<Pixels>, beyond: Option<super::Beyond>) -> Option<Vec<Point<Pixels>>> {
+        let mut corners = Self::layout_range_corners(range, last_layout)?;
+        // ORBITERM: see `Beyond::css`.
+        if let Some(beyond) = beyond {
+            beyond.snap(&mut corners);
+        }
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
         Some(frame_outline_points(&corners).into_iter().map(|at| origin + at).collect())
     }
@@ -1598,7 +1605,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .color()
                         .unwrap_or(state.editor_style.foreground.opacity(0.12));
                     if let Some(path) =
-                        Self::layout_match_range(decoration.range().clone(), last_layout, bounds)
+                        Self::layout_match_range(decoration.range().clone(), last_layout, bounds, state.beyond)
                     {
                         fills.push((path, color));
                     }
@@ -1660,7 +1667,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .skip(first)
             .take_while(|(_, range)| range.start < visible_range.end)
         {
-            if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
+            if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds, None) {
                 paths.push((path, current_match_ix == index));
             }
         }
@@ -1679,7 +1686,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return None;
         };
 
-        Self::layout_match_range(symbol_range, last_layout, bounds)
+        Self::layout_match_range(symbol_range, last_layout, bounds, None)
     }
 
     fn layout_document_colors(
@@ -1691,7 +1698,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     ) -> Vec<(Path, Hsla)> {
         let mut paths = vec![];
         for (range, color) in document_colors.iter() {
-            if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
+            if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds, None) {
                 paths.push((path, *color));
             }
         }
@@ -1709,8 +1716,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let beyond = self.state.read(cx).beyond;
         let ranges = self.selected_parts(last_layout, window, cx).into_iter();
         ranges.filter_map(|range| match beyond {
-            Some(beyond) => Self::layout_range_outline(&range, last_layout, bounds).and_then(|p| super::beyond::rounded(p, beyond.round)),
-            None => Self::layout_match_range(range, last_layout, bounds),
+            Some(beyond) => Self::layout_range_outline(&range, last_layout, bounds, Some(beyond)).and_then(|p| super::beyond::rounded(p, beyond.round)),
+            None => Self::layout_match_range(range, last_layout, bounds, None),
         }).collect()
     }
 
@@ -1877,6 +1884,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let (number_width, gap) =
             self.line_number_renderer
                 .measure_line_numbers(line_number_len, style, window);
+        // ORBITERM: see `Beyond::css`.
+        let number_width = state.beyond.map_or(number_width, |b| b.whole(number_width));
 
         let mut line_number_width = if state.mode.line_number() {
             number_width + gap
@@ -3190,6 +3199,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .expect("line should exists in wrapper");
 
             debug_assert_eq!(line_item.len(), line_text.len());
+            // ORBITERM: room for what the page draws before a letter.
+            let rooms = state.rooms.as_ref().map_or(vec![], |of| of(&line_text));
+            let room = state.beyond.map_or(px(0.), |b| b.room);
 
             let mut wrapped_lines: SmallVec<[InputLine; 1]> = SmallVec::with_capacity(1);
             let mut line_has_background = false;
@@ -3227,6 +3239,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .text_system()
                     .shape_line(sub_line, font_size, &line_runs, None);
                 expand_tabs(&mut shaped_line, tab_stop);
+                let here: Vec<usize> = rooms.iter().filter(|at| range.contains(at)).map(|at| at - range.start).collect();
+                super::beyond::leave_rooms(&mut shaped_line, &here, room);
 
                 line_has_background |= has_background(&line_runs);
                 wrapped_lines.push(InputLine::from(shaped_line));
@@ -3239,7 +3253,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     .nth(line_item.indent as usize)
                     .map(|(ix, _)| ix)
                     .unwrap_or(line_text.len());
-                wrapped_lines[0].x_for_index(indent_byte_len)
+                let room = if rooms.first() == Some(&indent_byte_len) { room } else { px(0.) };
+                wrapped_lines[0].x_for_index(indent_byte_len) - room
             } else {
                 px(0.)
             };
@@ -3517,6 +3532,13 @@ fn print_points_as_svg_path(
     }
 }
 
+/// ORBITERM: called below the selection or over it.
+fn paint_range_decorations(prepaint: &PrepaintState, window: &mut Window) {
+    for (path, color) in prepaint.range_decoration_fills.iter().chain(&prepaint.range_decoration_frames) {
+        window.paint_path(path.clone(), *color);
+    }
+}
+
 fn frame_outline_points(corners: &[Corners<Point<Pixels>>]) -> Vec<Point<Pixels>> {
     let rects = corners
         .iter()
@@ -3695,6 +3717,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             state.display_map.set_font(font, text_size, cx);
             let tab_size = state.tab_columns();
             state.display_map.set_tab_size(tab_size, cx);
+            state.display_map.set_rooms(state.rooms.as_ref(), cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
             if cx.reduce_motion() {
                 state.overscroll.reset();
@@ -4638,11 +4661,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             }
 
             // Application decorations sit below the user's selection.
-            for (path, color) in &prepaint.range_decoration_fills {
-                window.paint_path(path.clone(), *color);
-            }
-            for (path, color) in &prepaint.range_decoration_frames {
-                window.paint_path(path.clone(), *color);
+            // ORBITERM: over it with `set_beyond`, as Monaco has them.
+            let over = state_beyond.is_some();
+            if !over {
+                paint_range_decorations(prepaint, window);
             }
 
             // ORBITERM: a field's selection stays in a window that isn't in front.
@@ -4675,6 +4697,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 if let Some(path) = prepaint.hover_highlight_path.take() {
                     window.paint_path(path, secondary_selection);
                 }
+            }
+            if over {
+                paint_range_decorations(prepaint, window);
             }
 
             // Paint document colors

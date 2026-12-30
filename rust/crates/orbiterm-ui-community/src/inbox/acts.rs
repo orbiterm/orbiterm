@@ -3,7 +3,7 @@
 use super::hooks;
 use super::page::InboxPage;
 use gpui::*;
-use orbiterm_cloud::{badges, social};
+use orbiterm_cloud::social;
 use orbiterm_ui::online::{self, Online};
 use std::time::Duration;
 
@@ -78,24 +78,10 @@ impl InboxPage {
                 }
             }
             Act::Feature(id) => {
-                let task = online::ask(cx, {
-                    let id = id.clone();
-                    move |c| badges::feature(c, Some(&id))
-                });
-                cx.spawn(async move |this, cx| {
-                    let r = task.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.busy.remove(&k);
-                        if r.is_ok() {
-                            this.model.update(cx, |m, cx| {
-                                m.set_featured(&id);
-                                cx.notify();
-                            });
-                        }
-                        this.rebuild(cx);
-                    });
-                })
-                .detach();
+                if let Some(f) = h.feature.clone() {
+                    let done = f(&id, cx);
+                    self.release(k, done, cx);
+                }
             }
             Act::Replay(id, tier) => {
                 if let Some(f) = h.replay_badge.clone() {

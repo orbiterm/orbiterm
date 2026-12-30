@@ -12,11 +12,11 @@ mod search;
 mod select;
 mod text;
 
-pub use color::{Rgb, Theme, theme};
-pub use frame::{Cell, Cursor, CursorShape, Frame, Underline};
+pub use color::{Rgb, Theme, mix, theme};
+pub use frame::{Cell, Cursor, CursorShape, Frame, Underline, show_link};
 pub use kitty::Placement;
 pub use links::{LinkHit, LinkScan};
-pub use search::{SearchProgress, SearchSpan};
+pub use search::{Look, MOST, Needle, SearchSpan};
 pub use select::{CellPosition, Select, SelectionPositions};
 pub use text::{TextCell, TextRow, TextRows};
 use color::*;
@@ -38,13 +38,12 @@ struct Shared {
     captured_alt: bool,
     size: GhosttySizeReportSize,
     held_since: Option<Instant>,
-    title_changed: bool,
     bell: bool,
     /// Replies the terminal writes back to the program (e.g. kitty graphics acks).
     replies: Vec<u8>,
     core_size_reports: bool,
-    clipboard_write: bool,
-    clipboard: [Option<String>; 2],
+    /// What the program copied (OSC 52) and nobody took yet.
+    clipboard: Option<String>,
 }
 
 impl Shared {
@@ -70,14 +69,12 @@ const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
 unsafe extern "C" fn on_clipboard_write(_t: GhosttyTerminal, userdata: *mut c_void, request: *const GhosttyClipboardWrite) {
     let shared = unsafe { &mut *(userdata as *mut Shared) };
     let request = unsafe { &*request };
-    if !shared.clipboard_write || request.size < std::mem::size_of::<GhosttyClipboardWrite>() {
+    if request.size < std::mem::size_of::<GhosttyClipboardWrite>() {
         return;
     }
-    let slot = match request.location {
-        GHOSTTY_CLIPBOARD_LOCATION_STANDARD => 0,
-        GHOSTTY_CLIPBOARD_LOCATION_PRIMARY if cfg!(target_os = "linux") => 1,
-        _ => return,
-    };
+    if request.location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD {
+        return;
+    }
     let text = if request.contents_len == 0 {
         ""
     } else {
@@ -102,8 +99,7 @@ unsafe extern "C" fn on_clipboard_write(_t: GhosttyTerminal, userdata: *mut c_vo
         let Ok(text) = std::str::from_utf8(bytes) else { return };
         text
     };
-    // Keep only the last write per destination, bounding a whole output batch.
-    shared.clipboard[slot] = Some(text.to_owned());
+    shared.clipboard = Some(text.to_owned());
     if let Some(reply) = request.reply {
         let result = GhosttyClipboardWriteReply {
             size: std::mem::size_of::<GhosttyClipboardWriteReply>(),
@@ -116,11 +112,10 @@ unsafe extern "C" fn on_clipboard_write(_t: GhosttyTerminal, userdata: *mut c_vo
 
 pub struct Vt {
     term: GhosttyTerminal,
-    /// Created lazily when a find bar opens; each terminal owns its own search.
-    search: Option<GhosttySearch>,
-    search_active: bool,
-    search_progress: SearchProgress,
-    search_spans: Vec<SearchSpan>,
+    /// All it keeps as lines of text, for a search: read again once something was printed.
+    lines: Option<Vec<search::Line>>,
+    /// What lights up on the screen while the find bar is open.
+    lit: Option<Needle>,
     shared: Box<Shared>,
     rows_it: GhosttyRenderStateRowIterator,
     cells: GhosttyRenderStateRowCells,
@@ -193,11 +188,6 @@ unsafe extern "C" fn on_size(_t: GhosttyTerminal, userdata: *mut c_void, out: *m
     true
 }
 
-unsafe extern "C" fn on_title(_t: GhosttyTerminal, userdata: *mut c_void) {
-    let shared = unsafe { &mut *(userdata as *mut Shared) };
-    shared.title_changed = true;
-}
-
 unsafe extern "C" fn on_bell(_t: GhosttyTerminal, userdata: *mut c_void) {
     let shared = unsafe { &mut *(userdata as *mut Shared) };
     shared.bell = true;
@@ -208,12 +198,40 @@ const SYNC_OUTPUT: GhosttyMode = 2026;
 const GRAPHEME_CLUSTER: GhosttyMode = 2027;
 const BRACKETED_PASTE: GhosttyMode = 2004;
 const FOCUS_EVENTS: GhosttyMode = 1004;
+const ALTERNATE_SCROLL: GhosttyMode = 1007;
+const APPLICATION_CURSOR: GhosttyMode = 1;
 const MAX_HOLD: Duration = Duration::from_millis(1000);
 const SCROLLBACK_MAX_LINES: usize = 10_000;
-// Bound memory per terminal; wide or heavily styled rows may hit this first.
-const SCROLLBACK_MAX_BYTES: usize = 10_000_000;
+// The lines are the limit, as in today's apps, up to about 400 columns; memory is only taken for what is there.
+const SCROLLBACK_MAX_BYTES: usize = 40_000_000;
 /// Units per pixel for selection gestures (see `select`).
 const SUBPIXEL: f32 = 64.0;
+
+/// What the terminal asks of the app and may do by itself: `shared` is where the answers are.
+unsafe fn answer(term: GhosttyTerminal, shared: *const c_void) {
+    unsafe {
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, shared);
+        let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, std::mem::transmute(hold));
+        let bell: GhosttyTerminalBellFn = Some(on_bell);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_BELL, std::mem::transmute(bell));
+        let size: GhosttyTerminalSizeFn = Some(on_size);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SIZE, std::mem::transmute(size));
+        let write: GhosttyTerminalWritePtyFn = Some(on_write_pty);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, std::mem::transmute(write));
+        let clipboard: GhosttyTerminalClipboardWriteFn = Some(on_clipboard_write);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, std::mem::transmute::<GhosttyTerminalClipboardWriteFn, *const c_void>(clipboard));
+        let max_clipboard: usize = MAX_CLIPBOARD_BYTES;
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &max_clipboard as *const _ as *const c_void);
+        // A window grown taller gets empty rows at the bottom on Windows, as ConPTY's own screen does: with lines brought back from
+        // the history the two would lie rows apart, and what an AI draws in place would stay behind twice.
+        let pull = !cfg!(windows);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pull as *const _ as *const c_void);
+        // No read callback: programs can never read the local clipboard.
+        let images: u64 = 128 << 20;
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images as *const _ as *const c_void);
+    }
+}
 
 impl Vt {
     pub fn new(cols: u16, rows: u16) -> Vt {
@@ -238,27 +256,9 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, title_changed: false, bell: false, replies: Vec::new(), core_size_reports: false, clipboard_write: true, clipboard: [None, None] });
+            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, bell: false, replies: Vec::new(), core_size_reports: false, clipboard: None });
             let ud = &mut *shared as *mut Shared as *const c_void;
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_USERDATA, ud);
-            let hold: GhosttyTerminalRenderHoldFn = Some(on_render_hold);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, std::mem::transmute(hold));
-            let title: GhosttyTerminalTitleChangedFn = Some(on_title);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, std::mem::transmute(title));
-            let bell: GhosttyTerminalBellFn = Some(on_bell);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_BELL, std::mem::transmute(bell));
-            let size: GhosttyTerminalSizeFn = Some(on_size);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SIZE, std::mem::transmute(size));
-            let write: GhosttyTerminalWritePtyFn = Some(on_write_pty);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, std::mem::transmute(write));
-            let clipboard: GhosttyTerminalClipboardWriteFn = Some(on_clipboard_write);
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, std::mem::transmute::<GhosttyTerminalClipboardWriteFn, *const c_void>(clipboard));
-            let max_clipboard: usize = MAX_CLIPBOARD_BYTES;
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES, &max_clipboard as *const _ as *const c_void);
-            // No read callback: programs can never read the local clipboard.
-            let images: u64 = 128 << 20;
-            ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images as *const _ as *const c_void);
-
+            answer(term, ud);
             shared.capture(term);
             let mut colors = GhosttyRenderStateColors { size: std::mem::size_of::<GhosttyRenderStateColors>(), ..Default::default() };
             ghostty_render_state_get(state, GHOSTTY_RENDER_STATE_DATA_COLORS, &mut colors as *mut _ as *mut c_void);
@@ -280,10 +280,8 @@ impl Vt {
             );
             let mut vt = Vt {
                 term,
-                search: None,
-                search_active: false,
-                search_progress: SearchProgress::default(),
-                search_spans: Vec::new(),
+                lines: None,
+                lit: None,
                 shared,
                 rows_it,
                 cells,
@@ -375,16 +373,12 @@ impl Vt {
     pub fn write(&mut self, bytes: &[u8]) {
         self.placements_cache.get_mut().take();
         self.win32.watch(bytes);
+        self.lines = None;
         unsafe { ghostty_terminal_vt_write(self.term, bytes.as_ptr(), bytes.len()) };
-        self.feed_search();
     }
 
-    pub fn allow_clipboard_write(&mut self, allow: bool) {
-        self.shared.clipboard_write = allow;
-    }
-
-    pub fn take_clipboard(&mut self) -> [Option<String>; 2] {
-        std::mem::take(&mut self.shared.clipboard)
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.shared.clipboard.take()
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {
@@ -395,8 +389,8 @@ impl Vt {
         self.cols = cols;
         self.rows = rows;
         self.shared.size = GhosttySizeReportSize { rows, columns: cols, cell_width: cell_w.max(1), cell_height: cell_h.max(1) };
+        self.lines = None;
         unsafe { ghostty_terminal_resize(self.term, cols, rows, cell_w.max(1), cell_h.max(1)) };
-        self.feed_search();
     }
 
     /// Whether the program rang the bell since this was last asked.
@@ -404,23 +398,15 @@ impl Vt {
         std::mem::take(&mut self.shared.bell)
     }
 
-    pub fn take_title(&mut self) -> Option<String> {
-        if !std::mem::take(&mut self.shared.title_changed) {
-            return None;
-        }
-        let mut s = GhosttyString::default();
-        unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_TITLE, &mut s as *mut _ as *mut c_void) };
-        if s.ptr.is_null() {
-            return Some(String::new());
-        }
-        let bytes = unsafe { std::slice::from_raw_parts(s.ptr, s.len) };
-        Some(String::from_utf8_lossy(bytes).into_owned())
-    }
-
     pub fn kitty_keyboard_flags(&self) -> u8 {
         let mut flags = 0u8;
         unsafe { ghostty_terminal_get(self.term, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &mut flags as *mut _ as *mut c_void) };
         flags
+    }
+
+    /// Whether the program wants to hear of keys held and let go.
+    pub fn reports_releases(&self) -> bool {
+        self.kitty_keyboard_flags() & 2 != 0
     }
 
     fn get_bool(&self, data: GhosttyTerminalData) -> bool {
@@ -437,6 +423,16 @@ impl Vt {
 
     pub fn mouse_tracking(&self) -> bool {
         self.get_bool(GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
+    }
+
+    /// A full-screen program that doesn't track the mouse gets the wheel as arrow keys, unless it turned that off.
+    pub fn alternate_scroll(&self) -> bool {
+        self.mode(ALTERNATE_SCROLL)
+    }
+
+    /// The arrows are an application's own (DECCKM): it takes the page keys too.
+    pub fn application_cursor(&self) -> bool {
+        self.mode(APPLICATION_CURSOR)
     }
 
     pub fn alt_screen(&self) -> bool {
@@ -477,7 +473,6 @@ impl Vt {
         let before = self.scrollbar().offset;
         unsafe { ghostty_terminal_scroll_viewport(self.term, to) };
         self.moved |= self.scrollbar().offset != before;
-        self.feed_search();
     }
 
     /// Whether the person has moved the view (not the program's output) since this was asked last.
@@ -489,9 +484,6 @@ impl Vt {
 impl Drop for Vt {
     fn drop(&mut self) {
         unsafe {
-            if let Some(search) = self.search {
-                ghostty_search_free(search);
-            }
             ghostty_selection_gesture_event_free(self.press);
             ghostty_selection_gesture_event_free(self.drag);
             ghostty_selection_gesture_event_free(self.release);

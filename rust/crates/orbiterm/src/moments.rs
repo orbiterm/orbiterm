@@ -48,7 +48,19 @@ pub fn init(cx: &mut App) {
     badge_art::hook();
     cx.set_global(Stage::default());
     let moments = orbiterm_ui_moments::init(cx);
-    cx.subscribe(&moments, |moments, event: &MomentEvent, cx| match event.clone() {
+    hear_moments(&moments, cx);
+    take_keys(&moments, cx);
+    let messages = Messages::init(cx);
+    hear_friends(&messages, &moments, cx);
+    hear_orb(&moments, cx);
+    hear_engine(cx);
+    profile::on_attack(|id, _, cx| attack::press(id, cx), cx);
+    lend_to_messages(&messages, cx);
+}
+
+/// What they ask for: a window, the keys, the place a card is about.
+fn hear_moments(moments: &Entity<Moments>, cx: &mut App) {
+    cx.subscribe(moments, |moments, event: &MomentEvent, cx| match event.clone() {
         // The corner's window looks at the cards itself.
         MomentEvent::Show { .. } | MomentEvent::Hide => {}
         MomentEvent::Takeover { on } => show(Kind::Takeover, on.then_some((0.0, 0.0)), &moments, cx),
@@ -70,6 +82,10 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// The keys while one of them is locked or holds the screen: any key ends a level-up.
+fn take_keys(moments: &Entity<Moments>, cx: &mut App) {
     let skips = moments.downgrade();
     cx.intercept_keystrokes(move |_, _, cx| {
         let stage = cx.global_mut::<Stage>();
@@ -82,8 +98,10 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
+}
 
-    let messages = Messages::init(cx);
+/// The friends as the messages know them.
+fn hear_friends(messages: &Entity<Messages>, moments: &Entity<Moments>, cx: &mut App) {
     let tell = moments.clone();
     let friends = move |messages: &Entity<Messages>, cx: &mut App| {
         let (snap, showing) = messages.read_with(cx, |m, _| (m.raw().clone(), m.showing()));
@@ -92,15 +110,18 @@ pub fn init(cx: &mut App) {
             m.set_showing(showing, cx);
         });
     };
-    friends(&messages, cx);
-    cx.subscribe(&messages, move |messages, event: &MessagesEvent, cx| {
+    friends(messages, cx);
+    cx.subscribe(messages, move |messages, event: &MessagesEvent, cx| {
         if matches!(event, MessagesEvent::Friends | MessagesEvent::Open(_)) {
             friends(&messages, cx);
         }
     })
     .detach();
-    // Your ORB's prices and limits (the attack's price on a friend's Fire button): once now, as the line's hello asks for them, and
-    // with every heartbeat.
+}
+
+/// Your ORB's prices and limits (the attack's price on a friend's Fire button): once now, as the line's hello asks for them, and
+/// with every heartbeat.
+fn hear_orb(moments: &Entity<Moments>, cx: &mut App) {
     let asked = crate::ui::online::ask(cx, orbiterm_cloud::orbs::orb_me);
     let tell = moments.clone();
     cx.spawn(async move |cx| {
@@ -129,6 +150,10 @@ pub fn init(cx: &mut App) {
         })
         .detach();
     }
+}
+
+/// The programs that burn a core, and the files two chats write.
+fn hear_engine(cx: &mut App) {
     cleanup::on_runaways(
         |found, cx| {
             let list = found.iter().map(|r| Runaway { pid: r.pid.into(), started: r.started, cpu: r.cpu }).collect();
@@ -147,7 +172,10 @@ pub fn init(cx: &mut App) {
         }
     })
     .detach();
-    profile::on_attack(|id, _, cx| attack::press(id, cx), cx);
+}
+
+/// What the friends' cards show of the badges, the flames and the attack.
+fn lend_to_messages(messages: &Entity<Messages>, cx: &mut App) {
     let own = badges::store(cx);
     own.update(cx, |s, cx| s.want_mine(cx));
     let told = messages.downgrade();

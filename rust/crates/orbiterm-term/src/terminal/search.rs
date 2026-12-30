@@ -1,231 +1,366 @@
-//! The find field and the search it runs.
+//! The find bar: at the terminal's top right, on the Mac SwiftTerm's and on Windows the terminal page's.
 use super::*;
+use orbiterm_base::t;
 
-/// The find field's editor colors, following the theme at open time.
-pub(super) fn find_input_style() -> InputEditorStyle {
-    InputEditorStyle {
-        foreground: crate::settings::color("foreground"),
-        muted_foreground: crate::settings::color("muted"),
-        background: crate::settings::color("input"),
-        border: crate::settings::color("border"),
-        selection: crate::settings::color("selection"),
-        caret: crate::settings::color("foreground"),
-        ..InputEditorStyle::default()
-    }
+#[derive(Default)]
+pub(super) struct Finder {
+    open: bool,
+    input: Option<Entity<InputState>>,
+    look: vt::Look,
+    /// What it finds, once something was looked for.
+    needle: Option<vt::Needle>,
+    /// Windows says which one is in front, and of how many.
+    count: (Option<usize>, usize),
+    /// Counts them again a moment after the program printed something.
+    again: Option<Task<()>>,
+}
+
+/// The lines of the bar's signs, in a square of 16.
+const UP: &[&[(f32, f32)]] = &[&[(3.5, 10.0), (8.0, 5.5), (12.5, 10.0)]];
+const DOWN: &[&[(f32, f32)]] = &[&[(3.5, 6.0), (8.0, 10.5), (12.5, 6.0)]];
+const TICK: &[&[(f32, f32)]] = &[&[(3.5, 8.5), (6.5, 11.5), (12.5, 4.5)]];
+const GLASS: &[&[(f32, f32)]] = &[
+    &[(12.3, 6.2), (11.5, 9.2), (9.2, 11.5), (6.2, 12.3), (3.2, 11.5), (0.9, 9.2), (0.1, 6.2), (0.9, 3.2), (3.2, 0.9), (6.2, 0.1), (9.2, 0.9), (11.5, 3.2), (12.3, 6.2)],
+    &[(10.6, 10.6), (15.4, 15.4)],
+];
+const CROSS: &[&[(f32, f32)]] = &[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]];
+
+/// One of them, in the colour of the text round it.
+fn sign(lines: &'static [&'static [(f32, f32)]], side: f32, thick: f32) -> impl IntoElement {
+    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let color = window.text_style().color;
+        for line in lines {
+            let mut path = PathBuilder::stroke(px(thick));
+            for (i, (x, y)) in line.iter().enumerate() {
+                let at = bounds.origin + point(px(x * side / 16.0), px(y * side / 16.0));
+                if i == 0 { path.move_to(at) } else { path.line_to(at) }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        }
+    };
+    canvas(|_, _, _| (), paint).size(px(side))
 }
 
 impl TerminalView {
     pub(super) fn find_field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.search_open
-            && self.search_input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
+        self.finder.open && self.finder.input.as_ref().is_some_and(|input| input.read(cx).focus_handle(cx).is_focused(window))
     }
 
-    /// Opens the find bar inside this terminal view. Keeping the input entity
-    /// here means its query and selection survive tab switches independently.
+    fn find_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some(input) = &self.finder.input {
+            return input.clone();
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("chat.find.placeholder")));
+        cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => this.find_anew(cx),
+            InputEvent::PressEnter { shift, .. } => this.find(*shift, false, cx),
+            _ => {}
+        })
+        .detach();
+        self.finder.input = Some(input.clone());
+        input
+    }
+
+    /// Opens the bar and gives it the keys. On the Mac it begins with what is selected, or was looked for last, in any app.
     pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let reopening = !self.search_open;
-        let input = if let Some(input) = self.search_input.clone() {
-            input
-        } else {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| orbiterm_base::t("chat.find.placeholder")));
-            cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
-                InputEvent::Change => {
-                    this.search_query = input.read(cx).value().to_string();
-                    this.pending_search_nav = None;
-                    this.grid.borrow_mut().vt.set_search_needle(&this.search_query);
-                    this.ensure_search_task(cx);
-                    cx.notify();
-                }
-                InputEvent::PressEnter { shift, .. } => this.queue_search_navigation(*shift, cx),
-                InputEvent::Focus => this.search_keys = true,
-                _ => {}
-            })
-            .detach();
-            self.search_input = Some(input.clone());
-            input
-        };
-        // Re-applied on every open, so a theme change while the bar was closed
-        // doesn't leave the field with the old colors.
-        input.update(cx, |state, _| state.set_editor_style(find_input_style()));
-
-        self.search_open = true;
-        self.search_keys = true;
-        self.search_query = input.read(cx).value().to_string();
-        self.grid.borrow_mut().vt.start_search(&self.search_query);
-        self.focus_search_input(window, cx);
-        if reopening && !self.search_query.is_empty() {
-            if let Some(input) = &self.search_input {
-                input.update(cx, |state, cx| state.select_all(window, cx));
+        let input = self.find_input(window, cx);
+        let text = if cfg!(windows) { None } else { self.selected_line().or_else(|| last_find(cx)) };
+        input.update(cx, |input, cx| {
+            if let Some(text) = text {
+                input.set_value(text, window, cx);
             }
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        self.finder.open = true;
+        if !input.read(cx).value().is_empty() {
+            self.find_anew(cx);
         }
-        self.ensure_search_task(cx);
         cx.notify();
-    }
-
-    pub(super) fn focus_search_input(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(input) = &self.search_input {
-            input.update(cx, |state, cx| state.focus(window, cx));
-        }
-    }
-
-    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search_open = false;
-        self.pending_search_nav = None;
-        self.search_task.take();
-        self.grid.borrow_mut().vt.clear_search();
-        self.focus.focus(window, cx);
-        cx.notify();
-    }
-
-    pub(super) fn queue_search_navigation(&mut self, previous: bool, cx: &mut Context<Self>) {
-        if !self.search_open || self.search_query.is_empty() {
-            return;
-        }
-        if self.grid.borrow().vt.search_progress().complete {
-            self.pending_search_nav = None;
-            if self.grid.borrow_mut().vt.search_navigate(previous) {
-                cx.notify();
-            }
-        } else {
-            self.pending_search_nav = Some(previous);
-            self.ensure_search_task(cx);
-        }
-    }
-
-    pub(super) fn ensure_search_task(&mut self, cx: &mut Context<Self>) {
-        if !self.search_open || self.search_query.is_empty() || self.search_task.is_some() {
-            return;
-        }
-        self.search_task = Some(cx.spawn(async move |this, cx| loop {
-            let delay = this.update(cx, |this, cx| {
-                if !this.search_open {
-                    return None;
-                }
-                if !this.shown.get() {
-                    return Some(Duration::from_millis(250));
-                }
-                if this.search_query.is_empty() {
-                    return Some(Duration::from_millis(200));
-                }
-
-                let mut grid = this.grid.borrow_mut();
-                let mut changed = grid.vt.progress_search();
-                if grid.vt.search_progress().complete
-                    && let Some(previous) = this.pending_search_nav.take()
-                {
-                    changed |= grid.vt.search_navigate(previous);
-                }
-                let busy = !grid.vt.search_progress().complete || this.pending_search_nav.is_some();
-                drop(grid);
-                if changed {
-                    cx.notify();
-                }
-                Some(if busy { Duration::from_millis(33) } else { Duration::from_millis(200) })
-            }).unwrap_or(None);
-            let Some(delay) = delay else { break };
-            cx.background_executor().timer(delay).await;
-        }));
     }
 
     /// Finds what is selected: the first line of it, in the find bar.
     pub(super) fn search_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(line) = self.selected_text().and_then(|t| t.lines().next().map(|l| l.trim().to_owned())).filter(|l| !l.is_empty()) else { return };
+        if cfg!(windows) {
+            let Some(line) = self.selected_line() else { return };
+            self.find_input(window, cx).update(cx, |input, cx| input.set_value(line, window, cx));
+        }
         self.open_search(window, cx);
-        if let Some(input) = self.search_input.clone() {
-            input.update(cx, |i, cx| i.set_value(line.clone(), window, cx));
-            self.search_query = line;
-            self.grid.borrow_mut().vt.set_search_needle(&self.search_query);
-            self.ensure_search_task(cx);
-            cx.notify();
-        }
     }
 
-    /// What the find field says of the matches: "3 / 12", "12+" while it still looks.
-    pub(super) fn find_label(&self) -> String {
-        let search_progress = self.grid.borrow().vt.search_progress();
-        if self.search_query.is_empty() {
-            String::new()
-        } else if !search_progress.complete {
-            if search_progress.total == 0 { "…".to_owned() } else { format!("{}+", search_progress.total) }
-        } else if search_progress.total == 0 {
-            orbiterm_base::t("chat.find.noMatch")
-        } else if let Some(selected) = search_progress.selected {
-            format!("{} / {}", selected + 1, search_progress.total)
+    fn selected_line(&self) -> Option<String> {
+        self.selected_text()?.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_owned)
+    }
+
+    /// The bar goes, and the terminal has the keys again. What was found stays selected.
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finder.open = false;
+        self.finder.again = None;
+        self.grid.borrow_mut().vt.light(None);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The next one or the one before, also from the terminal: Windows then shows the bar, the Mac goes on without it.
+    pub(super) fn find_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.find_input(window, cx);
+        if cfg!(windows) {
+            if input.read(cx).value().is_empty() {
+                return self.open_search(window, cx);
+            }
+            self.finder.open = true;
+        } else if !self.finder.open && let Some(text) = last_find(cx) {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        self.find(back, false, cx);
+    }
+
+    /// The bar says something else than before: what is in front may still be it.
+    fn find_anew(&mut self, cx: &mut Context<Self>) {
+        self.find(false, true, cx);
+    }
+
+    fn find(&mut self, back: bool, anew: bool, cx: &mut Context<Self>) {
+        let Some(text) = self.finder.input.as_ref().map(|input| input.read(cx).value()) else { return };
+        let mut grid = self.grid.borrow_mut();
+        if text.is_empty() {
+            self.finder.needle = None;
+            grid.vt.light(None);
+            if cfg!(target_os = "macos") && anew {
+                grid.vt.clear_selection();
+            }
         } else {
-            search_progress.total.to_string()
+            #[cfg(target_os = "macos")]
+            cx.write_to_find_pasteboard(ClipboardItem::new_string(text.to_string()));
+            let needle = vt::Needle::new(&text, self.finder.look);
+            grid.vt.find(&needle, back, anew);
+            if cfg!(windows) {
+                self.finder.count = grid.vt.count(&needle);
+                grid.vt.light(Some(needle.clone()));
+            }
+            self.finder.needle = Some(needle);
         }
+        drop(grid);
+        self.selection_changed(cx);
+        cx.notify();
     }
 
-    /// The find field over the terminal's top right corner.
-    pub(super) fn find_bar(&self, input: Entity<InputState>, label: String, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = &self.name;
-        let button = |kind: &str, glyph: &'static str| {
+    /// The program printed something: Windows counts once it has been still for a moment.
+    pub(super) fn count_soon(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(windows) || !self.finder.open || self.finder.needle.is_none() {
+            return;
+        }
+        self.finder.again = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(needle) = &this.finder.needle {
+                    this.finder.count = this.grid.borrow_mut().vt.count(needle);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn finding(&self) -> bool {
+        self.finder.open
+    }
+
+    pub(super) fn find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let input = self.finder.input.clone().filter(|_| self.finder.open)?;
+        Some(if cfg!(windows) { self.windows_bar(input, window, cx).into_any_element() } else { self.mac_bar(input, window, cx).into_any_element() })
+    }
+
+    fn bar(&self) -> Stateful<Div> {
+        div().id("find").absolute().flex().items_center().occlude().cursor_default().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    fn windows_bar(&self, input: Entity<InputState>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let color = crate::settings::color;
+        let (accent, hi, dim) = (color("accent"), color("hi"), color("dim"));
+        input.update(cx, |input, _| {
+            input.set_editor_style(InputEditorStyle { foreground: hi, muted_foreground: dim, background: gpui::transparent_black(), selection: accent.opacity(0.45), caret: hi, ..Default::default() });
+        });
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
+        let empty = self.finder.needle.is_none();
+        let (front, total) = self.finder.count;
+        let count = match front {
+            _ if empty => String::new(),
+            _ if total == 0 => t("chat.find.noMatch"),
+            Some(front) => format!("{}/{total}", front + 1),
+            None => format!("{total}{}", if total >= vt::MOST { "+" } else { "" }),
+        };
+        let button = |id: &'static str, lines, hint: &'static str| {
             div()
-                .id(SharedString::from(format!("find-{kind}-{name}")))
-                .flex_none()
-                .ml_1()
-                .w(px(26.0))
-                .h(px(26.0))
+                .id(id)
                 .flex()
+                .flex_none()
                 .items_center()
                 .justify_center()
-                .rounded_sm()
-                .hover(|d| d.bg(crate::settings::color("hover")))
-                .cursor_pointer()
-                .child(glyph)
+                .w(px(22.0))
+                .h(px(20.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .text_color(color("accent-soft"))
+                .hover(move |d| d.border_color(accent).text_color(hi))
+                .tooltip(move |_, cx| cx.new(|_| Hint(t(hint).into())).into())
+                .child(sign(lines, 12.0, 1.125))
         };
+        self.bar()
+            .top(px(7.0))
+            .right(px(22.0))
+            .h(px(28.0))
+            .pl(px(6.0))
+            .pr(px(4.0))
+            .gap(px(4.0))
+            .rounded(px(4.0))
+            .border_1()
+            .border_color(accent.opacity(0.55))
+            .bg(hsla(vt::mix(vt::theme().bg, Rgb(0, 0, 0), 0.12)))
+            .shadow(vec![
+                BoxShadow { color: gpui::black().opacity(0.5), offset: point(px(0.0), px(4.0)), blur_radius: px(14.0), spread_radius: px(0.0), inset: false },
+                BoxShadow { color: accent.opacity(0.25), offset: Point::default(), blur_radius: px(8.0), spread_radius: px(0.0), inset: false },
+            ])
+            .font_family(crate::settings::installed(&["Cascadia Mono", "Consolas"]))
+            .text_size(px(11.5))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w(px(if window.viewport_size().width < px(420.0) { 110.0 } else { 190.0 }))
+                    .h(px(20.0))
+                    .px(px(6.0))
+                    .rounded(px(3.0))
+                    .border_1()
+                    .border_color(if focused { accent } else { accent.opacity(0.3) })
+                    .bg(gpui::black().opacity(0.35))
+                    .child(Input::new(&input)),
+            )
+            .child(div().flex_none().min_w(px(54.0)).text_right().whitespace_nowrap().text_size(px(10.5)).text_color(if !empty && total == 0 { color("red") } else { dim }).child(count))
+            .child(button("find-prev", UP, "chat.find.prev").on_click(cx.listener(|this, _, _, cx| this.find(true, false, cx))))
+            .child(button("find-next", DOWN, "chat.find.next").on_click(cx.listener(|this, _, _, cx| this.find(false, false, cx))))
+            .child(button("find-close", CROSS, "chat.find.close").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+    }
+
+    /// A tick with its name: it changes how the finder looks, and looks again.
+    fn tick(&self, id: &'static str, name: String, hint: &'static str, on: bool, flip: fn(&mut vt::Look), cx: &mut Context<Self>) -> Stateful<Div> {
+        let square = div().flex().items_center().justify_center().size(px(14.0)).rounded(px(4.0)).text_color(gpui::white());
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(4.0))
+            .text_size(px(11.0))
+            .child(if on { square.bg(gpui::rgb(BLUE)).child(sign(TICK, 11.0, 1.6)) } else { square.bg(white(0.1)) })
+            .child(name)
+            .tooltip(move |_, cx| cx.new(|_| Hint(t(hint).into())).into())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                flip(&mut this.finder.look);
+                if this.finder.needle.is_some() {
+                    this.find_anew(cx);
+                }
+                cx.notify();
+            }))
+    }
+
+    /// The Mac's search field: a glass, the text and, once there is some, a cross that empties it.
+    fn mac_field(&self, input: Entity<InputState>, window: &Window, cx: &mut Context<Self>) -> Div {
+        input.update(cx, |input, _| {
+            input.set_editor_style(InputEditorStyle { foreground: white(0.85), muted_foreground: white(0.5), background: gpui::transparent_black(), selection: gpui::rgb(0x3f638b).into(), caret: white(0.85), ..Default::default() });
+        });
+        let ring = BoxShadow { color: Hsla::from(gpui::rgb(BLUE)).opacity(0.5), offset: Point::default(), blur_radius: px(0.0), spread_radius: px(3.0), inset: false };
         div()
             .flex()
-            .id(SharedString::from(format!("find-bar-{name}")))
-            .absolute()
-            .top_2()
-            .left_0()
-            .right_0()
-            .ml_auto()
-            .mr_2()
-            .max_w(px(460.0))
-            .min_h(px(38.0))
+            .flex_1()
             .items_center()
-            .justify_end()
-            .overflow_hidden()
-            .px_1()
-            .rounded_md()
-            .border_1()
-            .border_color(crate::settings::color("border"))
-            .bg(crate::settings::color("popover"))
-            .shadow_md()
-            .cursor_default()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(div().flex_1().min_w(px(48.0)).self_stretch().child(Input::new(&input)))
-            .when(!label.is_empty(), |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_initial()
-                        .min_w_0()
-                        .overflow_hidden()
-                        // Keep the preferred slot and its gap shrinkable together.
-                        .child(div().ml_1().w(px(58.0)).h_0())
-                        .child(
-                            div()
-                                .pl_1()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .text_xs()
-                                .text_color(crate::settings::color("muted"))
-                                .child(label),
-                        ),
-                )
+            .min_w(px(200.0))
+            .h(px(24.0))
+            .pl(px(7.0))
+            .pr(px(6.0))
+            .gap(px(4.5))
+            .rounded(px(12.0))
+            .bg(gpui::rgb(0x1e1e1e))
+            .border(px(0.5))
+            .border_color(white(0.1))
+            .when(input.read(cx).focus_handle(cx).is_focused(window), |d| d.shadow(vec![ring]))
+            .text_size(px(13.0))
+            .child(div().text_color(white(0.55)).child(sign(GLASS, 12.5, 1.1)))
+            .child(div().flex_1().child(Input::new(&input)))
+            .when(!input.read(cx).value().is_empty(), |d| {
+                let cross = div().flex().items_center().justify_center().size(px(13.0)).rounded_full().bg(white(0.55)).text_color(gpui::rgb(0x1e1e1e)).child(sign(CROSS, 11.0, 1.2));
+                d.child(cross.id("find-clear").on_click(cx.listener(move |this, _, window, cx| {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                    this.find_anew(cx);
+                })))
             })
-            .child(button("next", "↑").on_click(cx.listener(|this, _, window, cx| {
-                this.queue_search_navigation(false, cx);
-                this.focus_search_input(window, cx);
-            })))
-            .child(button("prev", "↓").on_click(cx.listener(|this, _, window, cx| {
-                this.queue_search_navigation(true, cx);
-                this.focus_search_input(window, cx);
-            })))
-            .child(button("close", "×").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))))
+    }
+
+    /// AppKit's own controls, as they look in the dark: a search field, three buttons and three ticks on a popover's glass.
+    fn mac_bar(&self, input: Entity<InputState>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let button = |id: &'static str, lines, side, hint: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .w(px(20.0))
+                .h(px(16.0))
+                .pb(px(1.5))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(white(0.05))
+                .text_color(gpui::rgb(BLUE))
+                .active(move |d| d.bg(white(0.12)))
+                .tooltip(move |_, cx| cx.new(|_| Hint(t(hint).into())).into())
+                .child(sign(lines, side, 1.1))
+        };
+        let (look, field) = (self.finder.look, self.mac_field(input, window, cx));
+        let blur = |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            window.paint_backdrop(bounds, Corners::all(px(8.0)), px(20.0), 1.2);
+            window.paint_quad(fill(bounds, gpui::rgba(0x262626cc)).corner_radii(px(8.0)));
+        };
+        let glass = self
+            .bar()
+            .relative()
+            .flex_1()
+            .max_w(px(520.0))
+            .p(px(8.0))
+            .py(px(6.0))
+            .gap(px(6.0))
+            .rounded(px(8.0))
+            .text_color(white(0.85))
+            .font_family(".SystemUIFont")
+            .child(canvas(|_, _, _| (), blur).absolute().inset_0())
+            .child(field)
+            .child(button("find-prev", UP, 17.0, "chat.find.prev.aria").on_click(cx.listener(|this, _, _, cx| this.find(true, false, cx))))
+            .child(button("find-next", DOWN, 17.0, "chat.find.next.aria").on_click(cx.listener(|this, _, _, cx| this.find(false, false, cx))))
+            .child(self.tick("find-case", "Aa".into(), "chat.find.case", look.case, |l| l.case = !l.case, cx))
+            .child(self.tick("find-regex", ".*".into(), "chat.find.regex", look.regex, |l| l.regex = !l.regex, cx))
+            .child(self.tick("find-word", t("chat.find.word"), "chat.find.word.help", look.word, |l| l.word = !l.word, cx))
+            .child(button("find-close", CROSS, 16.0, "common.close").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))));
+        div().absolute().top(px(8.0)).left(px(8.0)).right(px(8.0)).flex().justify_end().child(glass)
+    }
+}
+
+/// The Mac's accent colour in the dark.
+const BLUE: u32 = 0x0a84ff;
+
+fn white(alpha: f32) -> Hsla {
+    gpui::white().opacity(alpha)
+}
+
+/// What was looked for last on this Mac, in any app.
+fn last_find(cx: &App) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    return cx.read_from_find_pasteboard().and_then(|item| item.text()).filter(|text| !text.is_empty());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = cx;
+        None
     }
 }

@@ -14,13 +14,15 @@ mod ruler;
 mod slide;
 
 use super::brackets::{BracketsOf, Pair};
+use super::colors::colors;
 use super::lights::{Same, Words, word_of};
 use super::minimap::{Cells, Grid};
 use super::search::{How, MOST, Search};
 use super::*;
 use crate::{pt, shape, tip};
-use edge::{Edge, Marks, Placed, Scene, edges};
-use find::{Find, Kept};
+use edge::{Edge, Marks, Placed, Scene, Spots, Square, edges};
+use find::Find;
+pub use find::Kept;
 use goto::Goto;
 use gpui_base::input::{Beyond, DiagnosticColors, HighlightStyleResolver, InputEditorStyle, Position, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -91,6 +93,9 @@ pub struct Tools {
     pub wraps: bool,
     /// The brackets of a line.
     pub brackets: Option<BracketsOf>,
+    /// The page gives a box its border and padding besides its size (Source Control's css): the boxes at the brackets, the cursor and the
+    /// line it is on are that much larger.
+    pub outside: bool,
     /// What the marks were made for: the text's revision, the selections, whether the text has the keys and whether anything of the
     /// editor has.
     rev: u64,
@@ -116,6 +121,8 @@ pub struct Tools {
     cells: Option<(u64, Cells)>,
     find: Option<Find>,
     kept: Kept,
+    /// The room for the find bar isn't there yet (`pay_room`).
+    owed: bool,
     goto: Option<Goto>,
     to: Option<To>,
     _subs: [Subscription; 3],
@@ -128,6 +135,7 @@ impl Tools {
             s.set_scroll_bounce(false, cx);
             s.set_show_whitespaces(true, window, cx);
             s.set_indent_guides(false, window, cx);
+            s.set_rooms(Rc::new(|line| colors(line).into_iter().map(|(at, _)| at).collect()));
             s.set_scrollbar_renderer(Some(Rc::new(|_, _, _| Empty.into_any_element())));
             [(); 3].map(|()| s.create_range_decorations_collection(vec![], cx))
         });
@@ -150,6 +158,7 @@ impl Tools {
             tab: 4,
             wraps: true,
             brackets: None,
+            outside: false,
             rev,
             sel: vec![],
             keys: (false, false),
@@ -169,6 +178,7 @@ impl Tools {
             cells: None,
             find: None,
             kept: Kept::default(),
+            owed: false,
             goto: None,
             to: None,
             _subs: subs,
@@ -220,6 +230,9 @@ impl Tools {
         let id = window.text_system().resolve_font(&gpui::font(frame.font));
         let char_w = f32::from(window.text_system().layout_width(id, px(frame.size), '0'));
         let zoom = frame.scale;
+        if self.state.read(cx).scroll_y_f64() != 0.0 {
+            self.pay_room(cx);
+        }
         let mini_w = {
             let s = self.state.read(cx);
             let wide = f32::from(s.input_bounds().size.width) + self.placed.right;
@@ -228,7 +241,7 @@ impl Tools {
         };
         // Monaco's rows end 2 before the scroll bar's 14, and a cursor stays 15 before that; the editor keeps 10 of its own.
         let right = mini_w + if self.wraps { 16.0 } else { 29.0 } * zoom - 10.0;
-        let placed = Placed { scale: zoom, line_h: frame.line_h, letter: char_w, top: frame.top, bar: self.room * zoom, mini_w, right };
+        let placed = Placed { scale: zoom, line_h: frame.line_h, letter: char_w, top: frame.top, bar: self.room * zoom, mini_w, right, square: Square { em: frame.size, outside: self.outside } };
         if placed != self.placed {
             self.placed = placed;
             let gap = px(frame.size * 0.2);
@@ -236,7 +249,7 @@ impl Tools {
                 s.set_fold_placeholder_renderer(Some(Rc::new(move |_| div().mx(gap).text_color(rgb(0x808080)).child("\u{22ef}").into_any_element())), cx);
                 s.set_editor_paddings(Edges { top: px(self.above()), right: px(right), ..Default::default() });
                 let css = |v: f32| px(v * zoom);
-                s.set_beyond(Some(Beyond { right: px(mini_w), after: px(4.0 * char_w) + css(14.0), before: css(30.0), rows: ROWS, gutter: css(26.0), round: css(3.0) }));
+                s.set_beyond(Some(Beyond { right: px(mini_w), after: px(4.0 * char_w) + css(14.0), before: css(30.0), rows: ROWS, gutter: css(26.0), round: css(3.0), css: css(1.0), caret: css(if self.outside { 3.0 } else { 2.0 }), room: px(placed.square.room()) }));
             });
             cx.notify();
         }

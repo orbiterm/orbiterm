@@ -4,7 +4,7 @@ use super::{HOME, Pane, Tab, Workspace, WorkspaceEvent};
 use super::chips::{Chip, GAP, NARROWEST};
 use super::ghost;
 use super::moving::{Landing, TabDrag};
-use crate::{accounts, head};
+use crate::{accounts, desk, head, native};
 use crate::ui::scope::{self, cpx};
 use crate::ui::{self, c, ca, fmt, menu};
 use gpui_base::input::{Input, InputEvent, InputState};
@@ -39,6 +39,14 @@ pub(super) fn chat_name(b: &SessionBrief) -> String {
     if b.title.is_empty() { b.name.clone() } else { b.title.clone() }
 }
 
+/// A terminal's name, or a made-up one in streamer mode.
+fn shown(pane: &Pane, title: String) -> String {
+    if !streamer::on() {
+        return title;
+    }
+    streamer::fake(if pane.brief.is_some() || (cfg!(windows) && pane.named.is_some()) { "title" } else { "project" }, &title)
+}
+
 /// Whether these terminals' AIs use more than one Claude account: else nothing says which.
 pub(super) fn several_accounts<'a>(mut panes: impl Iterator<Item = &'a Pane>, cx: &App) -> bool {
     let mut first = None;
@@ -48,11 +56,16 @@ pub(super) fn several_accounts<'a>(mut panes: impl Iterator<Item = &'a Pane>, cx
     })
 }
 
+/// The Mac's room between the window's head and the row of tabs.
+pub(super) const ABOVE: f32 = 4.0;
+
 impl Workspace {
     /// Types a name for a terminal, on its tab or on its bar. Empty goes back to the automatic one.
     pub fn start_rename(&mut self, id: EntityId, on_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pane) = self.pane(id) else { return };
-        let title = self.title(pane, cx);
+        // As it is shown there: in streamer mode the made-up one.
+        let tab = self.tabs.iter().find(|t| on_tab && t.panes().contains(&id));
+        let title = tab.and_then(|t| self.tab_title(t, cx)).map_or_else(|| shown(pane, self.title(pane, cx)), String::from);
         let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |f, cx| {
             // Set as typing sets it: a default value isn't in the field before it is drawn.
@@ -66,7 +79,10 @@ impl Workspace {
             if matches!(event, InputEvent::Change) {
                 *last.borrow_mut() = field.read(cx).value().to_string();
             } else if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) && this.rename.take().is_some() {
-                let typed = last.borrow().trim().to_owned();
+                let mut typed = last.borrow().trim().to_owned();
+                if cfg!(windows) {
+                    typed = typed.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+                }
                 // A click elsewhere keeps it on the Mac and drops it on Windows.
                 let keep = !cfg!(windows) || matches!(event, InputEvent::PressEnter { .. });
                 if keep
@@ -118,14 +134,49 @@ impl Workspace {
         cx.notify();
     }
 
-    /// What the window in front is called.
-    pub fn front_title(&self, cx: &App) -> String {
-        self.front().map_or_else(|| "Orbiterm".into(), |p| self.window_name(p, cx))
+    /// The terminal the window's head tells of: on Windows the one with the keys; on the Mac the one the window was opened for, whatever
+    /// is in front, or one with an AI while that one has none.
+    pub(super) fn headed(&self) -> Option<&Pane> {
+        if cfg!(windows) {
+            return self.front();
+        }
+        let own = self.own.and_then(|own| self.pane(own)).or_else(|| self.front())?;
+        let other = || self.tabs.iter().flat_map(Tab::panes).filter_map(|id| self.pane(id)).find(|p| p.brief.is_some());
+        if own.brief.is_some() || own.said_end { Some(own) } else { other().or(Some(own)) }
+    }
+
+    /// What that one does.
+    pub fn head_status(&self) -> &'static str {
+        let Some(p) = self.headed() else { return "ended" };
+        if p.said_end || p.deleted.is_some() {
+            return "ended";
+        }
+        match p.brief.as_ref().map(|b| b.status.as_str()) {
+            Some("busy" | "waiting") => "busy",
+            Some("idle") => "idle",
+            Some(_) => "ended",
+            None => "terminal",
+        }
+    }
+
+    /// What the window is called: as its head says. A name typed for a tab is not the Mac's window's.
+    pub fn window_title(&self, cx: &App) -> String {
+        let Some(pane) = self.headed() else { return "Orbiterm".into() };
+        let title = match &pane.brief {
+            _ if cfg!(windows) => self.title(pane, cx),
+            Some(b) => chat_name(b),
+            None => self.given_title(pane, cx),
+        };
+        self.named_window(pane, title, cx)
     }
 
     /// The Mac names a window by its conversation, Windows puts the project before it.
     pub(super) fn window_name(&self, pane: &Pane, cx: &App) -> String {
-        let (on, title) = (streamer::on(), self.title(pane, cx));
+        self.named_window(pane, self.title(pane, cx), cx)
+    }
+
+    fn named_window(&self, pane: &Pane, title: String, cx: &App) -> String {
+        let on = streamer::on();
         let title = if on { streamer::fake("title", &title) } else { title };
         if !cfg!(windows) {
             return title;
@@ -135,10 +186,22 @@ impl Workspace {
         if project.is_empty() || project == title { title } else { format!("{project} · {title}") }
     }
 
+    /// The next tab, or the one before. The Mac goes on to the next window from a window with one tab and from the dashboard.
     pub(super) fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tabs.is_empty() {
+        if cfg!(target_os = "macos") && (self.dashboard || self.tabs.len() < 2) {
+            desk::next_window(by, cx);
+        } else if !self.tabs.is_empty() {
             let n = self.tabs.len() as isize;
             self.select((self.active as isize + by).rem_euclid(n) as usize, window, cx);
+        }
+    }
+
+    /// The keys that move the tab in front one place. At the end of the row Windows beeps.
+    pub(super) fn move_front_tab(&mut self, by: isize, cx: &mut Context<Self>) {
+        match self.active.checked_add_signed(by).filter(|to| *to < self.tabs.len()) {
+            Some(to) => self.move_tab(self.active, to, cx),
+            None if cfg!(windows) => native::beep(),
+            None => {}
         }
     }
 
@@ -172,7 +235,7 @@ impl Workspace {
         let mut items = Vec::new();
         if self.tabs.get(i).is_some_and(|t| t.page.is_none()) {
             items.push(with("chat.tab.rename", |w, i, window, cx| {
-                if let Some(id) = w.tabs.get(i).and_then(|t| t.panes().first().copied()) {
+                if let Some(id) = w.tabs.get(i).and_then(Tab::named_by) {
                     w.start_rename(id, true, window, cx);
                 }
             }));
@@ -196,18 +259,23 @@ impl Workspace {
 
     /// A terminal's name on its tab: the one typed by hand, the chat's, else its folder.
     pub(super) fn title(&self, pane: &Pane, cx: &App) -> String {
-        let view = pane.view.read(cx);
-        if let Some(named) = &pane.named {
-            return named.clone();
-        }
-        if let Some(b) = &pane.brief {
-            return chat_name(b);
+        pane.named.clone().unwrap_or_else(|| self.given_title(pane, cx))
+    }
+
+    /// The same without the one typed by hand.
+    fn given_title(&self, pane: &Pane, cx: &App) -> String {
+        // A chat without a title has its own name in the terminal the Mac's window was opened for, and Claude's on Windows; else the
+        // folder names it.
+        let own = cfg!(target_os = "macos") && self.own == Some(pane.view.entity_id());
+        let chat = pane.brief.as_ref().map(|b| if own || (cfg!(windows) && !b.id.starts_with("ai:")) { chat_name(b) } else { b.title.clone() });
+        if let Some(name) = chat.filter(|n| !n.is_empty()) {
+            return name;
         }
         if let Some(called) = &pane.called {
             return called.clone();
         }
         // The folder it was opened in; on the Mac, a terminal beside the window's own is named by the one it is in now.
-        let session = view.session();
+        let session = pane.view.read(cx).session();
         let dir = if cfg!(target_os = "macos") && self.own != Some(pane.view.entity_id()) { session.current_dir() } else { session.cwd() };
         dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
@@ -236,15 +304,19 @@ impl Workspace {
         if let Some(page) = &tab.page {
             return Some(page.title(cx));
         }
-        // A name typed for the tab stays with its first terminal, whichever is in front.
-        if let Some(named) = tab.panes().first().and_then(|id| self.pane(*id)?.named.clone()) {
-            return Some(named.into());
+        let by = self.pane(tab.named_by()?)?;
+        if cfg!(windows) {
+            return Some(shown(by, self.title(by, cx)).into());
         }
-        // On the Mac the window's own terminal names its tab, then its chat, then the first one's folder.
-        let own = self.own.filter(|own| cfg!(target_os = "macos") && tab.panes().contains(own)).and_then(|own| self.pane(own));
-        let pane = own.or_else(|| self.told(tab).filter(|p| cfg!(windows) || p.brief.is_some())).or_else(|| self.pane(*tab.panes().first()?))?;
-        let title = self.title(pane, cx);
-        Some(if !streamer::on() { title.into() } else { streamer::fake(if pane.brief.is_some() { "title" } else { "project" }, &title).into() })
+        if let Some(named) = &by.named {
+            return Some(named.clone().into());
+        }
+        // The Mac's window's own terminal names its tab as the window is named, then the tab's chat does, then the first one's folder.
+        if self.own.is_some_and(|own| tab.panes().contains(&own)) {
+            return Some(self.window_title(cx).into());
+        }
+        let pane = self.told(tab).filter(|p| p.brief.is_some()).unwrap_or(by);
+        Some(shown(pane, self.given_title(pane, cx)).into())
     }
 
     /// The terminal a tab tells of: the one in front in it; on the Mac one with an AI while that one has none.
@@ -267,6 +339,11 @@ impl Workspace {
         Some((middle + self.strip.offset().x).min(to).max(from) - cpx(1.5) - bar.left())
     }
 
+    /// How high the row of tabs is on the Mac: higher once a tab has an AI's figures to show.
+    pub(super) fn strip_high(&self) -> f32 {
+        if self.tabs.iter().filter_map(|t| self.told(t)).any(|p| p.brief.is_some()) { 36.0 } else { 24.0 }
+    }
+
     /// The row of tabs, as wide as the window lets it be. They share it evenly until each is as narrow as it gets; then it scrolls, and a
     /// » at its end lists them all.
     pub(super) fn tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -274,9 +351,8 @@ impl Workspace {
         let (n, wide) = (self.tabs.len() as f32, f32::from(window.viewport_size().width) / scope::zoom() - if windows { 12.0 } else { 24.0 });
         let crowded = n * NARROWEST + (n - 1.0) * GAP > wide;
         let each = if crowded { NARROWEST } else { (wide - GAP * (n - 1.0)) / n };
-        let told: Vec<&Pane> = self.tabs.iter().filter_map(|t| self.told(t)).collect();
-        let high = if !windows && told.iter().any(|p| p.brief.is_some()) { 36.0 } else { 24.0 };
-        let several = several_accounts(told.into_iter(), cx);
+        let high = if windows { 24.0 } else { self.strip_high() };
+        let several = several_accounts(self.tabs.iter().filter_map(|t| self.told(t)), cx);
         let tabs: Vec<_> = self.tabs.iter().enumerate().filter_map(|(i, tab)| self.tab(i, tab, (each, high), several, cx)).collect();
         let (strip, strip_at, front) = (self.strip.clone(), self.strip_at.clone(), self.active);
         // Before the tabs, whose place it may still change: when the window gets another width the one in front stays in sight.
@@ -296,7 +372,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .font_family(ui::sysmono())
-            .map(|d| if windows { d.h(cpx(30.0)).px(cpx(6.0)).py(cpx(3.0)).bg(ui::down(ca("accent", 0.08), ca("accent", 0.0))) } else { d.h(cpx(high)).mt(cpx(4.0)).ml(cpx(14.0)).mr(cpx(10.0)) })
+            .map(|d| if windows { d.h(cpx(30.0)).px(cpx(6.0)).py(cpx(3.0)).bg(ui::down(ca("accent", 0.08), ca("accent", 0.0))) } else { d.h(cpx(high)).mt(cpx(ABOVE)).ml(cpx(14.0)).mr(cpx(10.0)) })
             .child(
                 div()
                     .relative()
@@ -342,7 +418,7 @@ impl Workspace {
         let ended = self.pane(tab.active).is_some_and(|p| p.said_end || p.deleted.is_some());
         let label = account.as_ref().map(|a| tp("tabs.claudeAccount", &[("label", &a.label)]));
         let (tip, spoken) = said_of(&title, brief.map_or("", |b| &b.status), brief, tab.panes().len(), starred, label.as_deref());
-        let (inside, named_by) = (tab.active, tab.panes().first().copied());
+        let (inside, named_by) = (tab.active, tab.named_by());
         let told = pane.map(|p| p.view.entity_id());
         let field = named_by.and_then(|id| self.rename_field(id, true, cx));
         let star = cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -375,6 +451,7 @@ impl Workspace {
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.tab_menu(i, ev.position, window, cx)))
                 .on_drag(TabDrag(inside, title), |_, _, _, cx| ghost::dragged(cx))
+                .drag_slop(ghost::SLOP)
                 .child(chip),
         )
     }

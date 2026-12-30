@@ -397,7 +397,7 @@ impl InboxPage {
                 step(t == 1, t == tier, items::metal(&id, t, cx), name, threshold(&b, t as usize - 1))
             })
             .collect();
-        let shown = self.model.read(cx).featured().as_deref() == Some(id.as_str()) || self.busy.contains(&format!("feature:{id}"));
+        let shown = hooks::get(cx).featured.clone().and_then(|f| f(cx)).as_deref() == Some(id.as_str());
         let feature = if shown {
             pill_off("nf-feature", t("inbox.badge.shown"), Pill::Main)
         } else {

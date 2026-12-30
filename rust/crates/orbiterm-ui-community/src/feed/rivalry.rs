@@ -165,17 +165,17 @@ impl Render for Rivalry {
                             .items_center()
                             .gap(px(2.0))
                             .child(
+                                // Words wider than the numbers push these apart.
                                 div()
                                     .flex()
+                                    .w_full()
                                     .gap(em(0.8))
                                     .font_family(ui::sysmono())
                                     .text_size(em(2.24))
                                     .line_height(em(2.24))
                                     .font_weight(FontWeight::EXTRA_BOLD)
                                     .text_color(c("txt3"))
-                                    .child(number(you, you > them))
-                                    .child(":")
-                                    .child(number(them, them > you)),
+                                    .children([number(you, you > them), div().child(":"), number(them, them > you)].map(|d| d.flex().flex_grow(1.0).justify_center())),
                             )
                             .child(ui::shape::spaced(&upper(&t("community.h2h.weeksWon")), 0.1, em(0.8)).text_color(c("txt3")).text_size(em(0.8)).line_height(em(0.96)).font_weight(FontWeight::SEMIBOLD)),
                     )

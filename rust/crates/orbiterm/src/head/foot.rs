@@ -9,8 +9,8 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::NativeEvent;
 use orbiterm_model::streamer;
 
-/// `calls`: its last calls and lines, the newest last.
-pub fn foot<'a>(f: &Facts, calls: impl Iterator<Item = &'a (f64, NativeEvent)>) -> Div {
+/// `calls`: the last calls and lines, the newest last. `above`: the colour of the line over it, the window's head's.
+pub fn foot<'a>(f: &Facts, above: Hsla, calls: impl Iterator<Item = &'a (f64, NativeEvent)>) -> Div {
     let (status, now) = (f.status(), now_ms());
     let color = status_color(status);
     let text = match status {
@@ -35,7 +35,7 @@ pub fn foot<'a>(f: &Facts, calls: impl Iterator<Item = &'a (f64, NativeEvent)>) 
         .bg(black().opacity(0.2))
         .font_family(ui::sysmono())
         .text_size(cpx(10.5))
-        .child(div().absolute().top_0().left_0().right_0().h(cpx(1.0)).bg(color.opacity(0.3)))
+        .child(div().absolute().top_0().left_0().right_0().h(cpx(1.0)).bg(above.opacity(0.3)))
         .child(div().flex_none().text_color(color.opacity(k)).font_weight(FontWeight::SEMIBOLD).child(glow::glow(text, 12.0, color.opacity(0.6 * k))))
         // The newest at the right end.
         .child(div().flex().flex_1().min_w_0().justify_end().gap(cpx(6.0)).children(calls.map(|(at, e)| chip(e, now - at < 1400.0))))

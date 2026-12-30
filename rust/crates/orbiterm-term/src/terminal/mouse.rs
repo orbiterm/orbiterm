@@ -46,9 +46,9 @@ impl Render for Hint {
             .py(px(5.0))
             .rounded(px(5.0))
             .border_1()
-            .border_color(crate::settings::color("border"))
-            .bg(crate::settings::color("popover"))
-            .text_color(crate::settings::color("foreground"))
+            .border_color(crate::settings::color("accent").opacity(0.22))
+            .bg(crate::settings::color("panel"))
+            .text_color(crate::settings::color("txt"))
             .text_size(px(12.0))
             .child(self.0.clone())
     }
@@ -114,9 +114,7 @@ impl TerminalView {
         });
         let ((mut x, y), size) = mouse_at(&g, pos);
         // The program reports cells as it laid them out, not as they show reordered.
-        if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row((y / size.3) as u16)
-        {
+        if let Some(cells) = g.vt.viewport_row((y / size.3) as u16) {
             x = bidi_shift_x(&cells, x, size.2, false);
         }
         let any = !g.buttons_down.is_empty();
@@ -126,14 +124,13 @@ impl TerminalView {
         true
     }
 
-    /// The link at a window position, where it shows, and the text it was found as.
-    pub(super) fn link_at(&self, pos: Point<Pixels>) -> Option<(links::Target, vt::Spans, String)> {
+    /// The link at a window position: what it opens, and how it was found.
+    pub(super) fn link_at(&self, pos: Point<Pixels>) -> Option<(links::Target, vt::LinkHit)> {
         let g = self.grid.borrow();
         let (x, y) = local(&g, pos);
         let (mut col, row) = ((x / f32::from(g.cell.width)) as u16, (y / f32::from(g.cell.height)) as u16);
         // The link is in logical columns, the pointer in visual ones.
-        if crate::settings::get().terminal_rtl
-            && let Some(cells) = g.vt.viewport_row(row)
+        if let Some(cells) = g.vt.viewport_row(row)
             && let Some(visual) = bidi_row(&cells)
             && let Some(&logical) = visual.map.get(col as usize)
         {
@@ -143,7 +140,6 @@ impl TerminalView {
         let cwd = if cfg!(windows) { g.session.current_dir() } else { g.session.cwd() };
         let cwd = Some(cwd.as_path());
         let mut target = None;
-        let mut found = String::new();
         use vt::LinkScan;
         let hit = g.vt.link_at(col, row, |text, at, scan| {
             let range = links::find(text, at)?;
@@ -154,21 +150,17 @@ impl TerminalView {
                 LinkScan::Unresolved => false,
             };
             eligible.then(|| target = Some(link))?;
-            found = text[range.clone()].to_owned();
             Some(range)
         })?;
         // OSC 8 bypasses text detection: the URI is already the full destination.
         let target = target.or_else(|| links::resolve(&hit.target, cwd))?;
-        if found.is_empty() {
-            found = hit.target;
-        }
-        Some((target, hit.spans, found))
+        Some((target, hit))
     }
 
     pub(super) fn click_link(&mut self, pos: Point<Pixels>, cx: &mut Context<Self>) -> bool {
         match self.link_at(pos) {
-            Some((links::Target::File(path), _, text)) if path.is_file() => {
-                let (line, column) = links::position(&text, &path);
+            Some((links::Target::File(path), hit)) if path.is_file() => {
+                let (line, column) = links::position(&hit.target, &path);
                 cx.emit(TerminalEvent::OpenFile { path, line, column });
             }
             // Which of these may open, and whether to ask first, is for the app (it has a window to ask in).

@@ -147,7 +147,12 @@ impl EnvEditor {
         self.model.clone()
     }
 
-    pub(crate) fn folder(&self) -> &str {
+    /// It is in front again after a while behind the terminals: the list is looked at again.
+    pub fn again(&self) {
+        self.model.scan(true);
+    }
+
+    pub fn folder(&self) -> &str {
         &self.folder
     }
 

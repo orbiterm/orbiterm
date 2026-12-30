@@ -98,6 +98,7 @@ pub fn count_badge(n: usize) -> Div {
         .bg(c("accent"))
         .text_color(c("ink"))
         .text_size(u(10.0))
+        .line_height(u(11.0))
         .font_weight(FontWeight::SEMIBOLD)
         .child(n.to_string())
 }

@@ -110,6 +110,58 @@ impl Element for Fs {
     }
 }
 
+/// A part of a window drawn as at a text-size setting of `zoom`, whatever the setting is: the terminal windows keep their size, what
+/// lies over a terminal may not. `child` is made while it is drawn, so that its `cpx` are at that size too.
+pub fn at<E: IntoElement>(zoom: f32, child: impl FnOnce(&mut Window, &mut App) -> E + 'static) -> At {
+    At { zoom, make: Some(Box::new(move |window, cx| child(window, cx).into_any_element())) }
+}
+
+type Make = Box<dyn FnOnce(&mut Window, &mut App) -> AnyElement>;
+
+pub struct At {
+    zoom: f32,
+    make: Option<Make>,
+}
+
+impl At {
+    fn with<R>(&self, window: &mut Window, f: impl FnOnce(&mut Window) -> R) -> R {
+        let (setting, rem) = (zoom(), px(crate::TEXT * self.zoom));
+        set_zoom(self.zoom);
+        let done = window.with_rem_size(Some(rem), |window| window.with_text_style(Some(style(rem)), f));
+        set_zoom(setting);
+        done
+    }
+}
+
+impl Element for At {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, AnyElement) {
+        let make = self.make.take();
+        self.with(window, |window| {
+            let mut child = make.map_or_else(|| gpui::Empty.into_any_element(), |make| make(window, cx));
+            (child.request_layout(window, cx), child)
+        })
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, child: &mut AnyElement, window: &mut Window, cx: &mut App) {
+        self.with(window, |window| child.prepaint(window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, child: &mut AnyElement, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.with(window, |window| child.paint(window, cx));
+    }
+}
+
 /// `child` drawn with a CSS rem (16 px, as the browser's default) times the text-size setting: for pages whose CSS is in
 /// rem (the inbox), which the window's own `TEXT * z` would draw 22% too small.
 pub fn rem(child: impl IntoElement) -> Rem {

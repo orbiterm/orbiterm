@@ -8,6 +8,8 @@ use gpui::*;
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// How far a tab or a terminal's bar is pulled before it comes along: less is a click.
+pub const SLOP: f64 = 5.0;
 const CHIP: Size<Pixels> = Size { width: px(260.0), height: px(26.0) };
 
 struct Ghost {

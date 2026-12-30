@@ -26,6 +26,7 @@
   "find.case": "Match Case",
   "find.word": "Match Whole Word",
   "find.regex": "Use Regular Expression",
+  "find.badPattern": "Invalid regular expression",
   "find.selection": "Find in Selection",
   "find.none": "No results",
   "find.count": "{n} of {total}",

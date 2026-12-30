@@ -8,12 +8,13 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::now_ms;
 
-/// The head of a terminal window. With two or more tabs each tab's chip tells its own figures (`tabs`), and with split panes each pane's
-/// bar does and has its own buttons (`split`): the window's head then keeps what is the window's (the ChatWindow's HUDRow).
-pub fn head(f: &Facts, starred: bool, titled: bool, tabs: bool, split: bool, window: &Window, cx: &mut Context<Workspace>) -> Div {
+/// The head of a terminal window, which tells of `f`; `front` is the terminal with the keys, whose files and account it has. With two
+/// or more tabs each tab's chip tells its own figures (`tabs`; Windows leaves them here too), and with split panes each pane's bar does
+/// and has its own buttons (`split`): the window's head then keeps what is the window's (the ChatWindow's HUDRow).
+pub fn head(f: &Facts, front: &Facts, titled: bool, tabs: bool, split: bool, window: &Window, cx: &mut Context<Workspace>) -> Div {
     let color = status_color(f.status());
-    let first = title(f, color, cx).when(titled, |d| d.pl(crate::window::title_left(window)).pr(crate::window::title_right())).when(titled, |d| moves_window(d, cx));
-    div().flex_none().w_full().font_family(ui::sysmono()).child(first).child(figures::row(f, starred, tabs || split, split, color, cx))
+    let first = title(f, front, color, cx).when(titled, |d| d.pl(crate::window::title_left(window)).pr(crate::window::title_right())).when(titled, |d| moves_window(d, cx));
+    div().flex_none().w_full().font_family(ui::sysmono()).child(first).child(figures::row(f, front, split || (tabs && !cfg!(windows)), split, color, cx))
 }
 
 /// Dragged, it moves the window, as its title bar.
@@ -32,10 +33,10 @@ fn moves_window(row: Div, cx: &mut Context<Workspace>) -> Div {
     }))
 }
 
-fn title(f: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> Div {
+fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> Div {
     let (name, title) = names(f);
     let narrow = f.width * ui::TEXT < 640.0;
-    let (worktree, account, ship) = (worktrees::chip(f, narrow, cx), accounts::chip(f, narrow, cx), worktrees::button(f, cx));
+    let (worktree, account, ship) = (worktrees::chip(f, narrow, cx), accounts::chip(front, narrow, cx), worktrees::button(f, cx));
     let name = (!(narrow && worktree.is_some())).then(|| fmt::clip(&name, 40));
     let row = div().relative().flex().items_center().gap(cpx(8.0)).h(cpx(32.0)).px(cpx(12.0)).text_size(cpx(12.0));
     // MUR47: its mark in place of the hexagon, the name in stencil on the walnut.

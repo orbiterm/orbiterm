@@ -63,11 +63,18 @@ impl PartialEq for Lang {
 }
 
 impl Lang {
-    /// Whether its brackets are brackets, not text.
-    pub fn brackets(&self) -> bool {
-        !matches!(self.family, Family::Markup | Family::Markdown | Family::Diff)
+    /// Its brackets, as Monaco's configuration of the language names them.
+    pub fn brackets(&self) -> &'static [u8] {
+        match self.id {
+            "xml" => b"<>",
+            _ if self.family == Family::Markup => b"<>{}()",
+            _ => BRACKETS,
+        }
     }
 }
+
+/// Those of most languages, and of a text of none.
+pub const BRACKETS: &[u8] = b"{}[]()";
 
 const OPS: &str = "=+-*/%<>!&|?^~:";
 /// A language like C in its comments, strings and operators.
@@ -99,7 +106,7 @@ const JS: Lang = Lang {
     label: "JavaScript",
     red: &["break", "case", "catch", "class", "const", "constructor", "continue", "debugger", "default", "delete", "do", "else", "export", "extends", "finally", "for", "function", "if", "implements", "import", "in", "instanceof", "let", "new", "return", "switch", "throw", "try", "typeof", "var", "void", "while", "with", "yield"],
     soft: &["async", "await", "abstract", "accessor", "as", "asserts", "declare", "enum", "from", "get", "infer", "interface", "is", "keyof", "module", "namespace", "of", "override", "private", "protected", "public", "readonly", "satisfies", "set", "static", "type"],
-    blue: &["true", "false", "null", "undefined", "NaN", "Infinity", "this", "super", "string", "number", "boolean", "any", "unknown", "never", "bigint", "symbol", "Math", "JSON", "String", "Number", "Boolean", "Object", "Array", "Promise", "Map", "Set", "Date", "RegExp", "Error", "Symbol", "WeakMap", "WeakSet", "Function", "Proxy", "Reflect", "console", "module", "exports", "require"],
+    blue: &["true", "false", "null", "undefined", "NaN", "Infinity", "this", "super", "string", "number", "boolean", "any", "unknown", "never", "bigint", "symbol", "Math", "JSON", "String", "Number", "Boolean", "Object", "Array", "Promise", "Map", "Set", "Date", "RegExp", "Error", "Symbol", "WeakMap", "WeakSet", "Function", "Proxy", "Reflect", "ArrayBuffer", "BigInt", "DataView", "Float32Array", "Float64Array", "Int8Array", "Int16Array", "Int32Array", "Intl", "Uint8Array", "Uint16Array", "Uint32Array", "Uint8ClampedArray", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "module", "exports", "require"],
     quotes: "\"'`",
     params: Params::First,
     ..LIKE_C
@@ -129,6 +136,7 @@ static LANGS: &[Lang] = &[
         red: &["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"],
         soft: &["match", "case"],
         blue: &["True", "False", "None", "self", "cls", "int", "str", "float", "bool", "list", "dict", "set", "tuple", "bytes", "object", "type", "len", "print", "range", "sum", "min", "max", "abs", "round", "sorted", "reversed", "enumerate", "zip", "map", "filter", "any", "all", "open", "input", "isinstance", "issubclass", "hasattr", "getattr", "setattr", "super", "repr", "hash", "id", "iter", "next", "format", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "RuntimeError", "OSError", "StopIteration", "AttributeError", "ImportError", "NotImplementedError", "__name__", "__init__", "__file__", "property", "staticmethod", "classmethod"],
+        amber: &["file"],
         ops: "=+-*/%<>!&|^~",
         call: None,
         ..HASH
@@ -146,8 +154,9 @@ static LANGS: &[Lang] = &[
         id: "swift",
         label: "Swift",
         red: &["associatedtype", "class", "deinit", "enum", "extension", "fileprivate", "func", "import", "init", "inout", "internal", "let", "open", "operator", "private", "protocol", "public", "static", "struct", "subscript", "typealias", "var", "break", "case", "continue", "default", "defer", "do", "else", "fallthrough", "for", "guard", "if", "in", "repeat", "return", "switch", "where", "while", "as", "catch", "is", "rethrows", "throw", "throws", "try", "async", "await", "actor", "some", "any", "final", "override", "lazy", "weak", "unowned", "mutating", "nonisolated", "indirect", "convenience", "required"],
-        blue: &["true", "false", "nil", "self", "Self", "super", "Int", "Int32", "Int64", "UInt", "UInt8", "UInt32", "UInt64", "Double", "Float", "CGFloat", "Bool", "String", "Character", "Substring", "Any", "AnyObject", "Void", "Array", "Dictionary", "Set", "Optional", "Data", "Date", "URL", "Error"],
+        blue: &["true", "false", "nil", "self", "Self", "super", "Int", "Int32", "Int64", "UInt", "UInt8", "UInt32", "UInt64", "Double", "Float", "Bool", "String", "Character", "Substring", "Any", "AnyObject", "Void", "Array", "Dictionary", "Set", "Optional", "Error", "MemoryLayout", "CommandLine"],
         quotes: "\"",
+        ops: "=+-*/%<>!&|?^~:.",
         arrow: true,
         call: Some(Kind::Constant),
         ..LIKE_C
@@ -210,8 +219,8 @@ static LANGS: &[Lang] = &[
     Lang {
         id: "sql",
         label: "MS SQL",
-        red: &["add", "all", "alter", "and", "as", "asc", "begin", "between", "bigint", "bit", "boolean", "by", "cascade", "case", "check", "column", "commit", "constraint", "create", "cross", "database", "date", "datetime", "decimal", "default", "delete", "desc", "distinct", "double", "drop", "else", "end", "exists", "float", "foreign", "from", "full", "function", "go", "grant", "group", "having", "if", "in", "index", "inner", "insert", "int", "integer", "into", "is", "join", "key", "left", "like", "limit", "not", "null", "numeric", "offset", "on", "or", "order", "outer", "primary", "procedure", "real", "references", "returning", "right", "rollback", "schema", "select", "serial", "set", "table", "text", "then", "timestamp", "timestamptz", "to", "top", "transaction", "trigger", "truncate", "union", "unique", "update", "use", "using", "uuid", "values", "varchar", "view", "when", "where", "with", "jsonb", "json"],
-        blue: &["true", "false"],
+        red: &["action", "add", "address", "admin", "after", "all", "alter", "always", "and", "array", "as", "asc", "at", "before", "begin", "between", "bigint", "bigserial", "bit", "boolean", "by", "bytea", "cascade", "case", "char", "check", "commit", "constraint", "continue", "create", "cross", "data", "database", "date", "datetime", "day", "decimal", "declare", "default", "delete", "desc", "description", "disable", "distinct", "double", "drop", "else", "enable", "enabled", "end", "endpoint", "event", "execute", "exists", "filter", "first", "float", "following", "for", "force", "foreign", "from", "full", "function", "generated", "get", "go", "grant", "group", "hash", "having", "hidden", "hour", "identity", "if", "image", "in", "index", "inet", "inner", "insert", "int", "integer", "interval", "into", "is", "join", "json", "keep", "key", "language", "last", "left", "length", "level", "like", "limit", "local", "lock_timeout", "login", "loop", "message", "money", "name", "namespace", "no", "not", "now", "null", "nulls", "numeric", "offset", "on", "or", "order", "outer", "output", "over", "owner", "page", "partition", "password", "path", "policy", "primary", "procedure", "profile", "provider", "range", "raw", "real", "references", "replace", "required", "resource", "return", "returns", "right", "role", "rollback", "route", "row", "rows", "schema", "seconds", "secret", "security", "select", "sent", "serial", "set", "size", "skip", "smallint", "snapshot", "sql", "start_date", "state", "status", "stopped", "subject", "table", "target", "text", "then", "time", "timestamp", "timestamptz", "tinyint", "to", "top", "transaction", "trigger", "truncate", "type", "uid", "union", "unique", "update", "url", "use", "using", "value", "values", "varchar", "vector", "version", "view", "week", "when", "where", "while", "windows", "with", "zone"],
+        blue: &[],
         line: &["--"],
         ops: "=<>*+",
         call: Some(Kind::Constant),
@@ -335,8 +344,11 @@ static LANGS: &[Lang] = &[
     Lang { id: "latex", label: "LaTeX", line: &["%"], quotes: "", ..BARE },
 ];
 
-const C: &[&str] = &["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool", "id", "BOOL"];
-const C_BLUE: &[&str] = &["true", "false", "NULL", "nil", "YES", "NO", "self", "super", "size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+const C: &[&str] = &["auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool", "id", "BOOL", "size_t", "int8_t", "int16_t", "int32_t", "int64_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t"];
+/// The functions SQL's grammar knows; any other name before a bracket is a name.
+pub(crate) const SQL_CALLS: &[&str] = &["avg", "count", "group", "max", "min", "sum", "lag", "lead", "first_value", "last_value", "cast", "convert", "parse", "day", "month", "year", "coalesce", "nullif", "json", "json_object", "json_array", "greatest", "least", "abs", "exp", "floor", "log", "pi", "power", "rand", "round", "sign", "sqrt", "rank", "dense_rank", "ntile", "row_number", "generate_series", "ascii", "char", "concat", "format", "left", "lower", "ltrim", "replace", "reverse", "right", "rtrim", "space", "string_agg", "substring", "translate", "trim", "upper", "user_name", "session_user", "current_user"];
+
+const C_BLUE: &[&str] = &["true", "false", "NULL", "nil", "YES", "NO", "self", "super"];
 
 /// What the original knows of files: the grammar of an ending and of a name, and the grammars' names for the user.
 struct Known {

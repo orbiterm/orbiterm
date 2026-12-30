@@ -4,6 +4,9 @@ use super::*;
 impl ProfilePage {
     /// What the page's frame says at its right: whose page it is to you.
     pub(super) fn meta(&self, person: &Person) -> String {
+        if self.unavailable() {
+            return String::new();
+        }
         let pos = self.data.as_ref().and_then(|p| p.pointer("/board/week")).map(|w| int(w, "pos")).filter(|p| *p > 0);
         if person.me {
             t("profile.meta.you")
@@ -120,15 +123,19 @@ impl ProfilePage {
             let own = Online::global(cx).filter(|_| me).and_then(|o| o.read(cx).state.xp.clone()).and_then(|x| serde_json::to_value(x).ok());
             let strip = own.as_ref().or_else(|| self.data.as_ref().and_then(|p| p.get("strip")).filter(|x| x.is_object()));
             let (who, dim) = if me { (privacy::who(Part::Hours, cx), Part::Hours.off(cx)) } else { (None, false) };
-            stats::Hours { x: strip, data: self.data.as_ref(), failed: self.failed && self.data.is_none(), is_self: me, rc: person.rc, width: &self.hours_width, who, dim }.draw()
+            stats::Hours { x: strip, data: self.data.as_ref(), failed: self.failed && self.data.is_none(), is_self: me, rc: person.rc, width: &self.hours_width, who, dim }.draw(cx)
         } else {
             self.lock(person)
         });
-        if person.relation == "friend"
-            && let Some(rivalry) = &self.rivalry
-        {
-            rivalry.update(cx, |r, _| r.narrow = room == Room::Small);
-            main = main.child(rivalry.clone());
+        if person.relation == "friend" {
+            // Its place stands with the room round it before there is anything in it.
+            main = main.child(match &self.rivalry {
+                Some(rivalry) => {
+                    rivalry.update(cx, |r, _| r.narrow = room == Room::Small);
+                    rivalry.clone().into_any_element()
+                }
+                None => div().into_any_element(),
+            });
         }
         if let Some(calendar) = self.calendar.clone().filter(|g| g.read(cx).shown()) {
             calendar.update(cx, |g, _| g.rc = person.rc);
@@ -139,7 +146,7 @@ impl ProfilePage {
         main = main.child(stats::boxed(person.rc).px(u(20.0)).pt(u(12.0)).pb(u(16.0)).child(self.inventory.clone()));
         let tokens = (!person.hidden).then(|| {
             let (who, dim) = if me { (privacy::who(Part::Tokens, cx), Part::Tokens.off(cx)) } else { (None, false) };
-            stats::tokens_box(self.data.as_ref().and_then(|p| p.get("tokens")), loading, person.rc, room == Room::Small, who, dim)
+            stats::tokens_box(self.data.as_ref().and_then(|p| p.get("tokens")), loading, person.rc, room == Room::Small, who, dim, cx)
         });
         // Without them their place stays, as high as nothing, with the room round it.
         main = main.child(div().children(tokens.flatten()));

@@ -11,6 +11,7 @@ impl ChatsView {
         let folded = self.collapsed.contains(&s.id);
         let stripe = stripe(&s.status);
         let waiting = s.status == "waiting";
+        let ending = self.ending.contains(&s.id);
         // Its terminal is open in a tab, not only running behind.
         let shown = s.tab.as_deref().and_then(|name| hub.shell(name)).is_some_and(|t| t.shown);
         let open = s.id.clone();
@@ -42,6 +43,7 @@ impl ChatsView {
                 d.shadow(vec![ring, BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.25)).blur_radius(cpx(16.0))])
             })
             .when(s.status == "ended", |d| d.opacity(0.55))
+            .when(ending, |d| d.opacity(0.35))
             .cursor_pointer()
             .text_selectable(true)
             .on_hover(self.watch_over(id.clone(), cx))
@@ -66,11 +68,12 @@ impl ChatsView {
             .child(self.card_head(s, shown, row_fav, cx))
             .when(!folded, |d| d.children(self.card_body(s, hub, self.changes_chip(s, cx))).children(self.flags(s, clash, cx)))
             .children(rename)
-            .children(self.ring(&Stop::Card(s.id.clone())));
+            .children(self.ring(&Stop::Card(s.id.clone()), px(0.0), 2.0))
+            .when(ending, |d| d.child(div().absolute().inset_0().cursor_default().block_mouse_except_scroll()));
         // `.card:hover`: the border lights and the card moves 2 px to the right.
         let line = if waiting { c("warn") } else { ui::shape::frame() };
         let over = self.over(&id);
-        let card = card.border_color(if over && !waiting { c("accent-soft") } else { line }).transition(ui::motion::ms(300).only(&[Fading::Border]));
+        let card = card.border_color(if over && !waiting { c("accent-soft") } else { line }).transition(if ending { ui::motion::ms(200).only(&[Fading::Opacity]) } else { ui::motion::ms(300).only(&[Fading::Border]) });
         let new = if waiting { 1.0 } else { self.arrived(&s.id) };
         ui::motion::toward((ElementId::from(id), "over"), if over { 1.0 } else { 0.0 }, Duration::from_millis(200), move |k| moves::card_in(card.left(cpx(2.0 * k)), new))
         .into_any_element()

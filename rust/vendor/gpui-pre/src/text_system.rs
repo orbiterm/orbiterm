@@ -48,7 +48,25 @@ pub struct FontId(pub usize);
 pub struct FontFamilyId(pub usize);
 
 /// Number of subpixel glyph variants along the X axis.
-pub const SUBPIXEL_VARIANTS_X: u8 = 4;
+// ORBITERM: on the Mac the unit of `glyph_place`'s steps, of which a size has at most five.
+pub const SUBPIXEL_VARIANTS_X: u8 = if cfg!(target_os = "macos") { 60 } else { 4 };
+
+/// ORBITERM: where across the screen a glyph is drawn that belongs at `x`, all in device pixels: the whole pixel and the variant. On the Mac
+/// CoreGraphics' own steps, so that every letter looks as it does in WebKit: always to the left, to a half for the sizes of most text, to a whole
+/// pixel for large ones.
+pub(crate) fn glyph_place(x: f32, font_size: f32) -> (f32, u8) {
+    if cfg!(target_os = "macos") {
+        let steps = (100. / 3. / font_size.max(1.)).ceil().clamp(1., 5.);
+        // A sum of floats may miss the step it stands on.
+        let step = (x * steps + 0.004).floor();
+        let whole = (step / steps).floor();
+        (whole, ((step - whole * steps) * SUBPIXEL_VARIANTS_X as f32 / steps).round() as u8)
+    } else {
+        let steps = SUBPIXEL_VARIANTS_X as f32;
+        let place = crate::util::round_half_toward_zero(x * steps) / steps;
+        (place.trunc(), (place.fract() * steps) as u8)
+    }
+}
 
 /// Number of subpixel glyph variants along the Y axis.
 pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
