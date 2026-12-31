@@ -118,9 +118,67 @@ async function build(dir, source) {
   return exe;
 }
 
+/** The key the host proves itself with, in its own folder (the user's profile: no other account reads it). */
+function hostKey(dir) {
+  const file = path.join(dir, 'host.key');
+  const read = () => {
+    try {
+      const k = fs.readFileSync(file, 'utf8').trim();
+      return /^[0-9a-f]{64}$/.test(k) ? k : null;
+    } catch {
+      return null;
+    }
+  };
+  if (!read()) {
+    fs.mkdirSync(dir, { recursive: true });
+    // Whole or not at all, and the first of two copies of the app starting together wins.
+    const mine = `${file}-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+    fs.writeFileSync(mine, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+    try {
+      if (fs.existsSync(file) && !read()) fs.rmSync(file, { force: true });
+      fs.linkSync(mine, file);
+    } catch {
+      if (!read()) fs.copyFileSync(mine, file);
+    } finally {
+      fs.rmSync(mine, { force: true });
+    }
+  }
+  return read();
+}
+
+const HELLO_MS = 10_000;
+
+/**
+ * The host's hello, once it's known to be this user's own: a pipe's name is anyone's to take, and what goes to the host
+ * is the terminals' environment and all that's typed. It signs a nonce with hostKey; one from before that (still
+ * running chats across an update) is looked at by its process instead (host.cs Identity.Owner).
+ */
+async function greet(link, { name, dir, source }) {
+  const key = hostKey(dir);
+  const nonce = crypto.randomBytes(16).toString('hex');
+  let timer;
+  const late = new Promise((r) => (timer = setTimeout(() => r({ t: 'error', message: "the session host didn't answer" }), HELLO_MS)));
+  const hello = await Promise.race([link.request({ t: 'hello', nonce }), late]);
+  clearTimeout(timer);
+  if (hello.t !== 'hello') throw new Error(hello.message || "the session host didn't answer");
+  if (typeof hello.mac === 'string') {
+    const want = crypto.createHmac('sha256', String(key)).update(`${name}\n${nonce}`).digest();
+    const got = Buffer.from(hello.mac, 'hex');
+    if (key && got.length === want.length && crypto.timingSafeEqual(got, want)) return hello;
+  } else {
+    const exe = await build(dir, source);
+    const code = await new Promise((resolve) => {
+      cp.execFile(exe, [name, '--owner'], { cwd: dir, windowsHide: true, timeout: HELLO_MS }, (err) => resolve(err ? 1 : 0));
+    });
+    if (code === 0) return hello;
+  }
+  throw new Error("the program on the session host's pipe isn't this user's session host");
+}
+
 /** The host on pipe `name`, started from `dir` (built from `source`) when it isn't running yet. */
 async function openHost({ name, dir, source }) {
   const pipe = `\\\\.\\pipe\\${name}`;
+  hostKey(dir); // there before the host is started
   let link = await connect(pipe).catch(() => null);
   if (!link) {
     const exe = await build(dir, source);
@@ -134,7 +192,13 @@ async function openHost({ name, dir, source }) {
     }
     if (!link) throw new Error("the session host didn't start");
   }
-  const hello = await link.request({ t: 'hello' });
+  let hello;
+  try {
+    hello = await greet(link, { name, dir, source });
+  } catch (e) {
+    link.close();
+    throw e;
+  }
   if (hello.v !== PROTOCOL) {
     link.close();
     throw new Error(`the session host speaks version ${hello.v}, not ${PROTOCOL}`);
@@ -144,4 +208,4 @@ async function openHost({ name, dir, source }) {
   return link;
 }
 
-module.exports = { openHost };
+module.exports = { openHost, hostKey };

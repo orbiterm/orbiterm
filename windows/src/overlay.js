@@ -46,11 +46,12 @@ async function findFolder(parent, ino, dev) {
 
 // Windows hides its own folders with an attribute (AppData, ProgramData, the old profile's links like "Documents and
 // Settings") where a Mac starts their names with a dot; Node can't read it, `dir /a:h` can. Lower-case names, for a
-// case-blind file system. Run in the folder itself, so no path goes through cmd's parsing.
+// case-blind file system. Run in the folder itself, so no path goes through cmd's parsing; by its full path, or Windows
+// would start a cmd.exe lying in that folder.
 function hiddenNames(dir) {
   if (process.platform !== 'win32') return Promise.resolve(new Set());
   return new Promise((resolve) => {
-    execFile('cmd.exe', ['/d', '/u', '/c', 'dir /a:h /b'], { cwd: dir, encoding: 'utf16le', windowsHide: true, timeout: 3000 }, (err, out) =>
+    execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe'), ['/d', '/u', '/c', 'dir /a:h /b'], { cwd: dir, encoding: 'utf16le', windowsHide: true, timeout: 3000 }, (err, out) =>
       resolve(new Set(String(out || '').split(/\r?\n/).map((s) => s.trim().toLowerCase()).filter(Boolean))),
     );
   });
@@ -381,4 +382,4 @@ function createOverlay({ dataDir, claudeDir, live, accounts }) {
   };
 }
 
-module.exports = { createOverlay };
+module.exports = { hiddenNames, createOverlay };

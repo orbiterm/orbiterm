@@ -555,6 +555,45 @@ window.FileEditor = (() => {
     }
     return out.join(SEP) || '/';
   }
+  // The file's HTML as GitHub shows it: no style sheet of its own (it would restyle the whole app), and nothing that
+  // loads by itself except pictures from the web or in the file. A path is never loaded from here: on Windows one such
+  // as //host/share signs this PC in to that host. Pictures beside the file come from the app (renderPreview).
+  // Nor what reaches out of the preview: a popover is drawn over the whole window, a label works the control it names, and
+  // the app's own clicks go by data attributes.
+  const PREVIEW = {
+    USE_PROFILES: { html: true }, FORBID_TAGS: ['style', 'link', 'base', 'form'], ALLOW_DATA_ATTR: false, RETURN_DOM_FRAGMENT: true,
+    FORBID_ATTR: ['popover', 'popovertarget', 'popovertargetaction', 'command', 'commandfor', 'for', 'form', 'accesskey', 'autofocus'],
+  };
+  const LOADS = ['src', 'srcset', 'poster', 'background', 'data', 'xlink:href', 'lowsrc', 'dynsrc'];
+  const fromWeb = (u) => /^(https?:\/\/|data:image\/)/i.test(u.trim());
+  const PLAIN_STYLE = /^(width|height|(min|max)-(width|height)|text-align|vertical-align|float|clear|color|background-color|display|white-space|font-(size|style|weight)|line-height|text-decoration(-line)?|(margin|padding)(-(top|right|bottom|left))?|border(-[a-z-]+)?)$/;
+  function safeBody(html) {
+    const body = window.MonacoExtras.purify.sanitize(html, PREVIEW);
+    for (const el of body.querySelectorAll('*')) {
+      // The app's own rules (a cover over the window, say) aren't the file's to use: of its classes only a code block's
+      // language stays, and its ids are marked as the file's (the anchors' click looks there too).
+      const lang = el.localName === 'code' && /(^|\s)(language-[\w#+.-]+)/.exec(el.className);
+      if (lang) el.className = lang[2];
+      else el.removeAttribute('class');
+      if (el.id) el.id = `md-${el.id}`;
+      for (const a of LOADS) {
+        const v = el.getAttribute(a);
+        if (v == null) continue;
+        if (a === 'src' && el.localName === 'img') {
+          if (!elsewhere(v)) {
+            el.dataset.beside = v;
+            el.removeAttribute(a);
+          }
+        } else if (a === 'srcset' ? !v.split(',').every((p) => /^https?:\/\//i.test(p.trim())) : !fromWeb(v)) el.removeAttribute(a);
+      }
+      if (!el.hasAttribute('style')) continue;
+      const keep = [...el.style].filter((k) => PLAIN_STYLE.test(k) && !/[(\\]/.test(el.style.getPropertyValue(k).replace(/\brgba?\([\d\s.,%/]*\)/g, '')));
+      const css = keep.map((k) => `${k}: ${el.style.getPropertyValue(k)}`).join('; ');
+      el.removeAttribute('style');
+      if (css) el.style.cssText = css;
+    }
+    return body;
+  }
   const elsewhere = (href) => /^[a-z][a-z0-9+.-]*:/i.test(href) && !/^file:/i.test(href);
 
   // Code as HTML in the diff's colours (git.js's .tc<n>), for the preview's code blocks.
@@ -595,21 +634,20 @@ window.FileEditor = (() => {
     marked ||= new window.MonacoExtras.Marked({ gfm: true });
     const scroll = keepScroll ? previewEl.scrollTop : t.scroll || 0;
     const text = t.model.getValue();
-    const body = text.trim() ? window.MonacoExtras.purify.sanitize(marked.parse(text)) : `<p class="fe-empty">${esc(tr('editor.empty'))}</p>`;
-    previewEl.innerHTML = `<div class="fe-md">${body}</div>`;
-    // GitHub's anchors on the headings, for the links to them.
+    previewEl.innerHTML = `<div class="fe-md">${text.trim() ? '' : `<p class="fe-empty">${esc(tr('editor.empty'))}</p>`}</div>`;
+    if (text.trim()) previewEl.firstChild.append(safeBody(marked.parse(text)));
+    // GitHub's anchors on the headings, for the links to them (marked as the file's, as safeBody does).
     const seen = {};
     for (const h of previewEl.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
       const s = slug(h.textContent);
-      h.id = seen[s] ? `${s}-${seen[s]}` : s;
+      h.id = `md-${seen[s] ? `${s}-${seen[s]}` : s}`;
       seen[s] = (seen[s] || 0) + 1;
     }
     previewEl.scrollTop = scroll;
     // Pictures beside the file, from the app (the page reads no file outside its own).
-    for (const img of previewEl.querySelectorAll('img[src]')) {
-      const src = img.getAttribute('src');
-      if (elsewhere(src) || src.startsWith('data:')) continue;
-      img.removeAttribute('src');
+    for (const img of previewEl.querySelectorAll('img[data-beside]')) {
+      const src = img.dataset.beside;
+      delete img.dataset.beside;
       const rel = decodeURI(src.replace(/^file:\/\//i, ''));
       const path = WIN ? (absolute(rel) ? fromLink(rel) : resolve(folder(t.path), rel)) : src.startsWith('/') ? decodeURI(src) : resolve(folder(t.path), rel);
       files('image', { path }).then((r) => r.url && (img.src = r.url));
@@ -621,13 +659,19 @@ window.FileEditor = (() => {
     }
   }
 
+  // Where `#frag` leads: a heading, or an anchor the file sets itself (safeBody marks its ids).
+  function anchor(frag) {
+    const id = decodeURIComponent(frag);
+    return previewEl.querySelector(`:is(h1, h2, h3, h4, h5, h6)[id="${CSS.escape(`md-${id}`)}"]`) || previewEl.querySelector(`[id="${CSS.escape(`md-${id}`)}"], a[name="${CSS.escape(id)}"]`);
+  }
+
   // A link in the preview: a heading of the file, a page in the browser, or a file beside it (here when it's text).
   previewEl.addEventListener('click', (e) => {
     const a = e.target.closest('a[href]');
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute('href'), t = cur();
-    if (href.startsWith('#')) return previewEl.querySelector(`[id="${CSS.escape(decodeURIComponent(href.slice(1)))}"]`)?.scrollIntoView({ block: 'start' });
+    if (href.startsWith('#')) return anchor(href.slice(1))?.scrollIntoView({ block: 'start' });
     if (/^(https?|mailto):/i.test(href)) return files('openURL', { url: href });
     if (elsewhere(href) || !t || !t.path) return;
     const [rel, frag] = href.replace(/^file:\/\//i, '').split('#');
