@@ -4,7 +4,7 @@
 use crate::marked::{Marked, Row};
 use crate::u;
 use gpui::*;
-use orbiterm_ui::{c, ca, mono};
+use orbiterm_ui::{c, ca, hand, mono};
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
@@ -93,6 +93,8 @@ struct Look {
     plain: TextStyle,
     chip: TextStyle,
     pad: Pixels,
+    /// What stands in the clear ends of a chip, in the two themes.
+    tick: Option<ShapedLine>,
     rem: Pixels,
     scale: f32,
 }
@@ -101,8 +103,18 @@ impl Look {
     fn now(window: &Window) -> Look {
         let plain = window.text_style();
         let rem = window.rem_size();
-        let chip = TextStyle { font_family: mono(), font_size: (plain.font_size.to_pixels(rem) * 0.88).into(), line_height: relative(1.4), color: c("accent-soft"), ..plain.clone() };
-        Look { plain, chip, pad: u(4.0).to_pixels(rem), rem, scale: window.scale_factor() }
+        let mut look = Look { chip: plain.clone(), plain, pad: u(4.0).to_pixels(rem), tick: None, rem, scale: window.scale_factor() };
+        if hand::own() {
+            // `code`, with the ticks it was written with.
+            look.chip.color = c("green");
+            let tick = TextStyle { color: c("txt3"), ..look.plain.clone() };
+            let tick = window.text_system().shape_line("`".into(), tick.font_size.to_pixels(rem), &[tick.to_run(1)], None);
+            look.pad = tick.width;
+            look.tick = Some(tick);
+        } else {
+            look.chip = TextStyle { font_family: mono(), font_size: (look.plain.font_size.to_pixels(rem) * 0.88).into(), line_height: relative(1.4), color: c("accent-soft"), ..look.chip };
+        }
+        look
     }
 
     fn shape(&self, text: &str, chip: bool, window: &Window) -> ShapedLine {
@@ -278,7 +290,7 @@ impl Element for Flow {
             let origin = bounds.origin + point(px(0.0), line.top);
             for p in &line.pieces {
                 let foot = origin + point(p.x, line.base);
-                if let Some(Ends { first, last }) = p.chip {
+                if let Some(Ends { first, last }) = p.chip.filter(|_| look.tick.is_none()) {
                     let (left, right) = (if first { look.pad } else { px(0.0) }, if last { look.pad } else { px(0.0) });
                     let (l, r) = (if first { round } else { px(0.0) }, if last { round } else { px(0.0) });
                     let ground = Bounds::new(foot - point(left, up), size(left + p.line.width + right, up + down));
@@ -295,6 +307,11 @@ impl Element for Flow {
                 let colored = self.colored(p, &look, window);
                 if let Err(e) = colored.as_ref().unwrap_or(&p.line).paint(top, height, TextAlign::Left, None, window, cx) {
                     tracing::warn!("a message's words: {e}");
+                }
+                if let (Some(tick), Some(ends)) = (&look.tick, p.chip) {
+                    for x in [ends.first.then(|| p.x - look.pad), ends.last.then_some(p.x + p.line.width)].into_iter().flatten() {
+                        let _ = tick.paint(point(origin.x + x, top.y), height, TextAlign::Left, None, window, cx);
+                    }
                 }
             }
         }

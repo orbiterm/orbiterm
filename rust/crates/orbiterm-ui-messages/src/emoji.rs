@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::t;
+use orbiterm_ui::hand::{self, Looks, either};
 use orbiterm_ui::{self as ui, c, ca, shape::{spaced, upper}};
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -137,7 +138,7 @@ impl Picker {
     fn worded(words: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let holder = t(&format!("{words}.find"));
         let find = cx.new(|cx| InputState::new(window, cx).placeholder(holder.clone()));
-        find.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: ui::plain_hint(), ..InputEditorStyle::default() }));
+        find.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: ui::plain_hint(), ..InputEditorStyle::default() })));
         let sub = cx.subscribe_in(&find, window, |this, input, ev: &InputEvent, _, cx| match ev {
             InputEvent::Change => {
                 let q = input.read(cx).value().trim().to_owned();
@@ -192,7 +193,7 @@ impl Picker {
     }
 
     fn heading(name: &str) -> Div {
-        div().w_full().flex_none().h(u(HEAD)).pt(u(6.0)).px(u(2.0)).bg(c("bg")).text_size(u(10.0)).line_height(u(18.0)).text_color(c("dim")).child(spaced(&upper(name), 0.08))
+        div().w_full().flex_none().h(u(HEAD)).pt(u(6.0)).px(u(2.0)).bg(c("bg")).text_size(u(either(10.0, 11.0))).line_height(u(18.0)).text_color(hand::heading(c(either("dim", "hi")))).when(hand::own(), |d| d.font_weight(FontWeight::BOLD)).child(spaced(&upper(name), if hand::blocks() { 0.14 } else { either(0.08, 0.04) }))
     }
 
     /// The name of the group in view stays at the top (`position: sticky`) until the next one pushes over it.
@@ -227,7 +228,7 @@ impl Picker {
                         .h(u(32.0))
                         .rounded(u(4.0))
                         .map(|d| d.cursor(ui::shape::pointer()))
-                        .hover(|s| s.bg(ca("accent", 0.18)))
+                        .hover(|s| s.bg(if hand::own() { hand::pick(0.0) } else { ca("accent", 0.18) }))
                         .aria_label(e.name.clone())
                         .tooltip(ui::tip(e.name.clone()))
                         .font_family(sans())
@@ -236,7 +237,7 @@ impl Picker {
                         .on_click(cx.listener(move |_, _, _, cx| Self::pick(id, cx)))
                 }))
                 .into_any_element(),
-            _ => line.px(u(10.0)).pt(u(32.0)).pb(u(30.0)).text_center().text_color(c("dim")).child(t(&format!("{}.none", self.words))).into_any_element(),
+            _ => line.px(u(10.0)).pt(u(32.0)).pb(u(30.0)).text_center().text_color(c(either("dim", "txt3"))).child(t(&format!("{}.none", self.words))).into_any_element(),
         }
     }
 }
@@ -273,7 +274,7 @@ impl Render for Picker {
                 .h(u(26.0))
                 .rounded(u(3.0))
                 .map(|d| d.cursor(ui::shape::pointer()))
-                .hover(|s| s.bg(ca("accent", 0.16)))
+                .hover(|s| s.bg(if hand::own() { hand::pick(0.0) } else { ca("accent", 0.16) }))
                 .aria_label(name.clone())
                 .tooltip(ui::tip(name.clone()))
                 .font_family(sans())
@@ -296,10 +297,11 @@ impl Render for Picker {
             .size_full()
             .rounded(u(4.0))
             .border_1()
-            .border_color(ca("accent", 0.4))
+            .border_color(orbiterm_ui::hand::rim(0.4))
             .bg(c("bg"))
             .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(px(32.0))])
             .overflow_hidden()
+            .when(hand::own(), |d| d.as_float())
             .text_size(u(12.0))
             .line_height(u(18.0))
             .child(
@@ -324,11 +326,13 @@ impl Render for Picker {
                             .border_color(if focused { c("accent") } else { ca("accent", 0.35) })
                             .bg(ca("deep", 0.6))
                             .text_color(c("hi"))
+                            .when(hand::own(), |d| d.border_color(if focused { hand::on() } else { ui::line() }).as_field())
+                            .children(hand::prompt(true))
                             .child(div().flex_1().min_w_0().child(Input::new(&self.search))),
                     )
                     .child(parts::cross("emoji-close", t("messages.emoji.closeTitle")).on_click(cx.listener(|_, _, _, cx| cx.emit(Closed)))),
             )
-            .child(div().flex().flex_none().gap(u(2.0)).px(u(6.0)).pb(u(4.0)).border_b_1().border_color(ca("accent", 0.16)).children(tabs))
+            .child(div().flex().flex_none().gap(u(2.0)).px(u(6.0)).pb(u(4.0)).map(|d| if hand::own() { d.relative().child(hand::dashes().absolute().left_0().bottom_0()) } else { d.border_b_1().border_color(ca("accent", 0.16)) }).children(tabs))
             .child(div().relative().flex_1().min_h_0().child(list(self.list.clone(), cx.processor(|this, i, _, cx| this.row(i, cx))).scroll_bar(orbiterm_ui::scroll::thin()).size_full().px(u(6.0)).pb(u(8.0))).children(self.stuck(window)))
     }
 }

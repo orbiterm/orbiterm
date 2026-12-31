@@ -9,6 +9,7 @@ use gpui::*;
 use orbiterm_cloud::social;
 use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::ease;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::{c, ca, icon, layer, online, shape, tip};
@@ -52,6 +53,10 @@ pub fn mode_switch(mode: &Entity<Mode>, cx: &App) -> Div {
                 .tooltip(tip(tip_text))
                 .transition(ms(200).curve(ease::rest).calm())
                 .map(|d| {
+                    if hand::own() {
+                        let key = d.px(rem(0.75)).font_weight(FontWeight::BOLD).text_color(if on { hand::on() } else { c("txt2") }).as_key();
+                        return key.when(on, |d| d.bg(hand::pick(0.0))).hover(|s| s.as_key_over());
+                    }
                     if on {
                         d.bg(bg()).text_color(cream(1.0)).shadow(lit(0.75, 0.14)).hover(move |s| s.shadow(lit(1.0, 0.2)))
                     } else {
@@ -69,6 +74,9 @@ pub fn mode_switch(mode: &Entity<Mode>, cx: &App) -> Div {
 
 /// The little switch of the console's colours.
 fn toggle(on: bool) -> Div {
+    if let Some(own) = hand::switch(on) {
+        return own;
+    }
     div()
         .relative()
         .flex_none()
@@ -141,7 +149,12 @@ impl Render for OwnShield {
             .pl(rem(0.5))
             .rounded(rem(0.5))
             .bg(bg())
-            .shadow(vec![ring(if on { orange().opacity(0.6) } else { line() })])
+            .shadow(vec![ring(match on {
+                true if hand::own() => hand::on(),
+                true => orange().opacity(0.6),
+                false if hand::own() => hair(),
+                false => line(),
+            })])
             .text_color(cream(1.0))
             .font_family(read_font())
             .text_size(fs(13.0))
@@ -154,8 +167,7 @@ impl Render for OwnShield {
                     .justify_center()
                     .size(rem(2.0))
                     .rounded(rem(0.375))
-                    .bg(if on { orange().opacity(0.14) } else { cream(0.14) })
-                    .shadow(vec![ring(if on { orange().opacity(0.32) } else { cream(0.32) })])
+                    .when(!hand::own(), |d| d.bg(if on { orange().opacity(0.14) } else { cream(0.14) }).shadow(vec![ring(if on { orange().opacity(0.32) } else { cream(0.32) })]))
                     .child(icon(SHIELD, 1.28, if on { orange() } else { cream(1.0) })),
             )
             .child(

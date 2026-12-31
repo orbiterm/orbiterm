@@ -74,6 +74,8 @@ pub struct StateIn {
     pub tools: i64,
     pub ok_rate: f32,
     pub cache_hit: f32,
+    /// The calls of each minute of the last half hour.
+    pub minutes: Vec<f32>,
     pub by_cat: HashMap<String, i64>,
     pub pending_by_cat: HashMap<String, i64>,
     pub last_by_cat: HashMap<String, LastCall>,
@@ -87,6 +89,7 @@ impl From<&StateView> for StateIn {
             tools: s.totals.tools,
             ok_rate: s.totals.ok_rate as f32,
             cache_hit: s.totals.cache_hit as f32,
+            minutes: s.tool_spark[s.tool_spark.len().saturating_sub(30)..].iter().map(|n| *n as f32).collect(),
             by_cat: s.by_cat.clone(),
             pending_by_cat: s.pending_by_cat.clone(),
             last_by_cat: s.last_by_cat.clone(),

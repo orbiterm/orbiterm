@@ -10,6 +10,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::feed::{self, ReleaseNotes};
 use orbiterm_cloud::roadmap;
+use orbiterm_ui::hand;
 use orbiterm_ui::online::{self, Online};
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, layer};
@@ -107,9 +108,9 @@ fn item(text: impl IntoElement) -> Div {
         .relative()
         .mb(cpx(7.0))
         .pl(cpx(16.0))
-        .text_color(c("hi"))
+        .text_color(c(hand::either("hi", "txt")))
         .line_height(relative(1.45))
-        .child(div().text_selectable(false).absolute().top_0().left(cpx(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("›"))
+        .child(div().text_selectable(false).absolute().top_0().left(cpx(hand::either(2.0, 0.0))).text_color(c("green")).font_weight(FontWeight::BOLD).child(hand::either("›", "+")))
         .child(text)
 }
 
@@ -150,8 +151,8 @@ impl Render for WhatsNewDialog {
                                 .id("wn-all")
                                 .ml(cpx(16.0))
                                 .cursor(ui::shape::pointer())
-                                .text_color(c("green"))
-                                .hover(|s| s.text_color(c("hi")))
+                                .text_color(c(hand::either("green", "sky")))
+                                .hover(|s| s.text_color(if hand::own() { hand::on() } else { c("hi") }))
                                 .aria_label(tp("cloud.whatsnew.all", &[("count", &count.to_string())]))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.all = true;

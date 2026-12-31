@@ -7,6 +7,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::gradient::{self, Far};
+use orbiterm_ui::hand::{self, Looks, Pieces, either};
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::pictures::{logo_glowing, picture};
 use orbiterm_ui::shape::{spaced, tabular};
@@ -56,13 +57,19 @@ pub fn dark() -> Hsla {
     rgb(0x1a0d00).into()
 }
 
-/// A dot in the accent with its light.
+/// A dot in the accent with its light; a small square in the two themes that have a hand of their own.
 pub fn dot(side: f32, light: f32) -> Div {
+    if hand::own() {
+        return div().flex_none().size(em(side)).bg(c("warn"));
+    }
     div().flex_none().size(em(side)).rounded_full().bg(c("accent")).shadow(vec![shade(ca("accent", light), 0.0, side * 16.0)])
 }
 
 /// The developer's avatar: the app's logo in a dark round tile (`.nf-ic-dev`), the logo `wide` em wide.
 pub fn dev_avatar(side: f32, wide: f32) -> Div {
+    if hand::own() {
+        return framed(side, orbiterm_ui::line()).children(logo_glowing(wide * 16.0 * 320.0 / 404.0, 4.0, 0.5, u));
+    }
     div()
         .relative()
         .flex()
@@ -73,18 +80,29 @@ pub fn dev_avatar(side: f32, wide: f32) -> Div {
         .rounded_full()
         .shadow(vec![shade(rgba(0xff880038).into(), 0.0, 12.0)])
         .child(gradient::radial((0.5, 0.35), Far::Corner, vec![(0.0, rgb(0x3a1d08).into()), (1.0, rgb(0x140a03).into())], corner(side * 8.0)))
-        .child(div().absolute().inset_0().rounded_full().shadow(vec![edge(ca("accent", 0.45))]))
+        .child(div().absolute().inset_0().rounded_full().shadow(vec![edge(orbiterm_ui::hand::rim(0.45))]))
         .children(logo_glowing(wide * 16.0 * 320.0 / 404.0, 4.0, 0.5, u).map(|l| l.relative()))
 }
 
 /// A tile of one colour that ends dark, lit from above: a level, the weekly goal.
 pub fn metal_tile(k: Hsla) -> Div {
+    if hand::own() {
+        return framed(2.5, k);
+    }
     let half = c("panel").blend(k.opacity(0.55));
     glossy(&[(k, 0.0), (half, 0.7), (rgb(0x3c1905).into(), 1.0)], vec![line_in(white().opacity(0.4), 1.0)], k.opacity(0.3))
 }
 
+/// The two themes' tile: a thin square frame in a colour, what stands in it is in the same.
+fn framed(side: f32, k: Hsla) -> Div {
+    div().relative().flex().flex_none().items_center().justify_center().size(em(side)).border_1().border_color(k).text_color(k).font_weight(FontWeight::BOLD)
+}
+
 /// The version's: molten metal.
 pub fn version_tile(version: &str) -> Div {
+    if hand::own() {
+        return framed(2.5, c("accent")).text_size(u(13.0)).child(version.to_owned());
+    }
     let stops = [(0xffe08a, 0.0), (0xffb057, 0.28), (0xf88008, 0.62), (0xb83c00, 1.0)].map(|(k, at)| (Hsla::from(rgb(k)), at));
     glossy(&stops, vec![line_in(black().opacity(0.25), -1.0), line_in(white().opacity(0.45), 1.0)], rgba(0xf880084d).into())
         .text_size(u(13.0))
@@ -116,6 +134,14 @@ pub fn week_tile(place: i64) -> Div {
         3 => rgb(0xc98a55).into(),
         _ => c("amber"),
     };
+    if hand::own() {
+        let k = match place {
+            2 => rgb(0xc9c4d8).into(),
+            3 => c("warn"),
+            _ => c("amber"),
+        };
+        return framed(2.5, k).font_family(orbiterm_ui::sysmono()).text_size(u(13.0)).child(format!("#{place}"));
+    }
     div()
         .flex()
         .flex_none()
@@ -136,6 +162,13 @@ pub fn week_tile(place: i64) -> Div {
 /// and its letter's size in css pixels.
 pub fn av_tile(w: &Who, side: f32, round: f32, text: f32, cx: &mut App) -> Div {
     let photo = w.avatar.as_deref().and_then(|a| picture(a, (side * 2.0) as u32, cx));
+    if hand::own() {
+        let tile = framed(side / 16.0, w.rc).text_size(u(text));
+        return match photo {
+            Some(p) => tile.child(img(p).size_full().object_fit(ObjectFit::Cover)),
+            None => tile.child(letter(&w.name)),
+        };
+    }
     div()
         .relative()
         .flex()
@@ -156,6 +189,9 @@ pub fn av_tile(w: &Who, side: f32, round: f32, text: f32, cx: &mut App) -> Div {
 
 /// A small round sticker on a picture's corner, cut out of it.
 pub fn sub(inner: impl IntoElement) -> Div {
+    if hand::own() {
+        return div().absolute().right(u(-5.0)).bottom(u(-5.0)).flex().items_center().justify_center().size(u(20.0)).text_color(c("amber")).child(inner);
+    }
     div()
         .absolute()
         .right(u(-7.0))
@@ -209,6 +245,31 @@ pub fn pill_off(id: impl Into<ElementId>, label: impl Into<SharedString>, look: 
 
 fn pill(id: ElementId, label: SharedString, look: Pill, k: f32) -> Stateful<Div> {
     let (warm, ink) = (Hsla::from(rgb(0xffecd6)), c(if look == Pill::Main { "ink" } else { "txt" }));
+    if hand::own() {
+        let main = look == Pill::Main;
+        let button = div()
+            .id(id)
+            .relative()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(u(5.0))
+            .h(em(if look == Pill::Say { 2.0 } else { 2.25 }))
+            .px(u(if look == Pill::Say { 10.0 } else { 18.0 }))
+            .whitespace_nowrap()
+            .aria_label(label.clone())
+            .text_color(c("txt2"))
+            .font_weight(FontWeight::BOLD)
+            .child(orbiterm_ui::scope::fs(div().relative().text_size(em(0.9)).child(label)));
+        return if k < 1.0 {
+            hand::resting(button)
+        } else if main {
+            button.as_main_key().hover(|s| s.as_main_key_over())
+        } else {
+            button.as_key().hover(|s| s.as_key_over())
+        };
+    }
     // Inside the border, as css draws an inset light.
     let inner = div().absolute().inset_0().rounded(u(5.0)).shadow(match look {
         Pill::Main => vec![line_in(Hsla::from(rgb(0xfff0d2)).opacity(0.5 * k), 1.0)],
@@ -228,13 +289,13 @@ fn pill(id: ElementId, label: SharedString, look: Pill, k: f32) -> Stateful<Div>
         .px(u(10.0))
         .rounded(u(6.0))
         .border_1()
-        .border_color(ca("accent", 0.32 * k))
+        .border_color(orbiterm_ui::hand::rim(0.32 * k))
         .whitespace_nowrap()
         .aria_label(label.clone())
         .text_color(orbiterm_ui::mix(c("panel"), ink, k))
         .transition(ms(120).only(&[Fading::Background]).gradients().calm())
         .when(k == 1.0, |d| {
-            d.hover(move |s| s.border_color(ca("accent", 0.6)).text_color(c("hi")).bg(match look {
+            d.hover(move |s| s.border_color(orbiterm_ui::hand::rim(0.6)).text_color(c("hi")).bg(match look {
                 Pill::Main => molten(1.08, 1.0),
                 Pill::Glass => ca("glass-top", 0.8).into(),
                 Pill::Say => ca("accent", 0.2).into(),
@@ -273,14 +334,18 @@ pub fn fresh_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> S
         .text_size(em(0.75))
         .font_weight(FontWeight::BOLD)
         .aria_label(label.clone())
-        .bg(molten(1.0, 1.0))
-        .shadow(vec![shade(ca("accent", 0.35), 6.0, 16.0), line_in(Hsla::from(rgb(0xfff0d2)).opacity(0.5), 1.0)])
-        .text_color(c("ink"))
+        .map(|d| match hand::own() {
+            true => d.as_sheet(orbiterm_ui::line()).text_color(c("accent")).hover(|s| s.text_color(hand::on())),
+            false => d.bg(molten(1.0, 1.0)).shadow(vec![shade(ca("accent", 0.35), 6.0, 16.0), line_in(Hsla::from(rgb(0xfff0d2)).opacity(0.5), 1.0)]).text_color(c("ink")),
+        })
         .child(label)
 }
 
 /// The small caps line over a sheet: its kind at the left, its time at the right.
 pub fn eyebrow(label: &str, at: f64, k: Hsla) -> Div {
+    if let Some(name) = hand::section(&upper(label)) {
+        return div().flex().items_center().text_size(u(12.0)).child(name).when(at > 0.0, |d| d.child(time(at)));
+    }
     div()
         .flex()
         .items_center()
@@ -297,13 +362,16 @@ pub fn time(at: f64) -> Div {
 
 /// A small heading inside a sheet.
 pub fn h_small(text: &str) -> Div {
+    if let Some(name) = hand::section(&upper(text)) {
+        return div().mt(em(2.0)).mb(em(0.75)).text_size(u(12.0)).child(name);
+    }
     div().mt(em(2.0)).mb(em(0.75)).text_color(c("txt3")).text_size(u(11.0)).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.12))
 }
 
 /// A heading of a sheet, its letters `by` em closer: words that wrap, each piece in its colour.
 pub fn heading(pieces: &[(&str, Hsla)], by: f32) -> Div {
-    let words = pieces.iter().flat_map(|(text, k)| text.split_inclusive(' ').map(|word| spaced(word, by).text_color(*k)));
-    div().flex().flex_wrap().font_weight(FontWeight(750.0)).children(words)
+    let words = pieces.iter().flat_map(|(text, k)| text.split_inclusive(' ').map(|word| spaced(word, either(by, 0.0)).text_color(*k)));
+    div().flex().flex_wrap().font_weight(FontWeight(either(750.0, 700.0))).children(words)
 }
 
 /// A pale pill with a note: "Rare", "Installed", its sign first.
@@ -321,11 +389,15 @@ pub fn note_pill(sign: Option<&'static str>, text: impl Into<SharedString>, colo
         .text_color(color)
         .text_size(em(0.75))
         .font_weight(FontWeight::BOLD)
-        .children(sign.map(|s| icon(s, 0.75, color)))
+        .when(hand::own(), |d| d.shadow(Vec::new()).as_word(color))
+        .children(sign.map(|s| icon(s, either(0.75, 8.0 / orbiterm_ui::TEXT), color)))
         .child(text.into())
 }
 
 /// A card as the sheets use, in a thin edge of this colour: raised a little, lit from above.
 pub fn raised(round: f32, line: Hsla) -> Div {
+    if hand::own() {
+        return div().border_1().border_color(orbiterm_ui::hair());
+    }
     div().rounded(em(round)).bg(warm_white(0.035)).shadow(vec![edge(line), line_in(warm_white(0.07), 1.0)])
 }

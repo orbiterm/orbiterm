@@ -13,6 +13,7 @@ use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::leaderboard::{self, BoardQuery};
 use orbiterm_cloud::xp;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{self as ui, c, ca, icon, layer, online, pictures, tip};
 use serde_json::Value;
@@ -447,7 +448,10 @@ impl ShareCard {
         if self.inbox {
             lights.push(ui::notice::light(ca("amber", 0.1), 48.0));
         }
-        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(c("bg")).shadow(lights);
+        if hand::own() {
+            lights = vec![BoxShadow { spread_radius: px(1.0), ..ui::notice::light(ui::line(), 0.0) }];
+        }
+        let frame = div().id("card").relative().flex_none().w(r(width)).h(r(width * 1.25)).overflow_hidden().rounded(r(1.0)).bg(if hand::own() { transparent_black() } else { c("bg") }).shadow(lights);
         match &self.made {
             Load::Ready(m) => {
                 let light = svg().data(LIGHT.as_bytes()).absolute().top_0().w_full().h_full().text_color(rgb(0xfff4e6));
@@ -457,8 +461,10 @@ impl ShareCard {
                     .aria_label(t("profile.share.title"))
                     .child(img(m.shown.clone()).size_full().rounded(r(1.0)))
                     // One warm light crosses the picture when it lands.
-                    .when(!cx.reduce_motion(), |d| d.child(light.with_animation(("light", self.seq), sweep, |d, k| d.left(relative(-1.1 + 2.2 * k)))))
+                    .when(!cx.reduce_motion() && !hand::own(), |d| d.child(light.with_animation(("light", self.seq), sweep, |d, k| d.left(relative(-1.1 + 2.2 * k)))))
             }
+            // The ground it will stand on, typed in dots.
+            Load::Loading if hand::own() => frame.child(hand::paper().size_full()),
             Load::Loading => frame.child(crate::board_rank::skeleton(cx).size_full().rounded(r(1.0)).opacity(0.5)),
             Load::Failed(_) => frame,
         }
@@ -472,7 +478,7 @@ impl ShareCard {
             .flex()
             .flex_col()
             .gap(r(0.5))
-            .child(button("copy", copy, if copied { CHECK } else { COPY }, true).when(copied, |d| d.bg(c("amber"))).on_click(cx.listener(|me, _, _, cx| me.copy(false, cx))))
+            .child(button("copy", copy, if !copied { COPY } else if hand::own() { "" } else { CHECK }, true).when(copied && !hand::own(), |d| d.bg(c("amber"))).on_click(cx.listener(|me, _, _, cx| me.copy(false, cx))))
             .child(button("post", t("profile.share.postX"), X_LOGO, false).on_click(cx.listener(|me, _, _, cx| me.copy(true, cx))))
             .child(button("save", t("profile.share.saveImage"), SAVE, false).on_click(cx.listener(|me, _, _, cx| me.save(cx))))
     }
@@ -480,7 +486,7 @@ impl ShareCard {
     /// The line under the buttons: what was done, what went wrong.
     fn hint_line(&self, cx: &mut Context<Self>) -> Div {
         let line = div().flex().flex_wrap().items_center().text_size(u(13.0)).line_height(relative(1.45)).text_color(c("amber"));
-        let link = |id: &'static str, label: String| div().id(id).cursor(pointer()).role(Role::Button).aria_label(label.clone()).tab_index(0).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).underline().focus_visible(|s| s.text_color(c("hi"))).child(label);
+        let link = |id: &'static str, label: String| div().id(id).cursor(pointer()).role(Role::Button).aria_label(label.clone()).tab_index(0).font_weight(FontWeight::SEMIBOLD).focus_visible(|s| s.text_color(c("hi"))).map(|d| if hand::own() { d.text_color(c("sky")).hover(|s| s.text_color(hand::on())) } else { d.text_color(c("accent-soft")).underline() }).child(label);
         if matches!(self.made, Load::Failed(_)) {
             let again = link("retry", t("common.retry")).on_click(cx.listener(|me, _, _, cx| me.paint(me.start.clone(), cx)));
             return line.gap(u(4.0)).text_color(c("red-soft")).child(t("profile.share.hint.makeFail")).child(again);
@@ -513,7 +519,7 @@ impl ShareCard {
     fn sheet(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = window.viewport_size().width < r(46.0).to_pixels(window.rem_size());
         let seg = self.weeks.clone().map(|weeks| {
-            glass(div().flex().mt(r(0.875)).p(r(0.1875))).id("which").role(Role::RadioGroup).aria_label(t("profile.share.whichWeek")).children(weeks.into_iter().zip(["profile.share.lastWeekBtn", "profile.share.thisWeekBtn"]).enumerate().map(|(i, (week, label))| {
+            glass(div().flex().mt(r(0.875)).p(r(0.1875))).when(hand::own(), |d| d.gap(px(1.0))).id("which").role(Role::RadioGroup).aria_label(t("profile.share.whichWeek")).children(weeks.into_iter().zip(["profile.share.lastWeekBtn", "profile.share.thisWeekBtn"]).enumerate().map(|(i, (week, label))| {
                 let on = week == self.start;
                 part(("week", i), on)
                     .flex_1()
@@ -529,14 +535,14 @@ impl ShareCard {
             .flex_col()
             .w(r(17.0))
             .when(narrow, |d| d.w_full())
-            .child(div().mt(r(0.25)).mr(r(2.5)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(22.0)).line_height(relative(1.2)).child(t("profile.share.title")))
+            .child(div().mt(r(0.25)).mr(r(2.5)).text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(hand::either(22.0, 16.0))).line_height(relative(hand::either(1.2, 1.375))).child(t("profile.share.title")))
             .children(seg)
-            .child(div().mt(r(0.5)).text_color(c("txt2")).text_size(u(14.0)).line_height(relative(1.45)).child(t("profile.share.sub")))
+            .child(div().mt(r(0.5)).text_color(c("txt2")).text_size(u(hand::either(14.0, 13.0))).line_height(relative(1.45)).child(t("profile.share.sub")))
             .child(self.acts(cx).mt(r(1.375)))
             .child(self.hint_line(cx).min_h(r(2.5)).mt(r(0.75)))
-            .child(div().mt_auto().pt(r(1.0)).border_t_1().border_color(ca("accent", 0.14)).text_color(c("txt3")).text_size(u(12.0)).line_height(relative(1.5)).child(common::rich_in(&self.note(), FontWeight::SEMIBOLD, c("txt2"))));
+            .child(div().mt_auto().pt(r(1.0)).map(|d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hand::rim(0.14)) }).text_color(c("txt3")).text_size(u(12.0)).line_height(relative(1.5)).child(common::rich_in(&self.note(), FontWeight::SEMIBOLD, c("txt2"))));
         let edge = |ring: f32| vec![common::inner(1.0, 0.0, ca("accent", ring)), common::inner(0.0, 1.0, Hsla::from(rgb(0xffecd6)).opacity(0.13))];
-        let close = div()
+        let close = if hand::own() { hand::window_close("close").absolute().top(r(0.875)).right(r(0.875)) } else { div()
             .id("close")
             .group("close")
             .absolute()
@@ -549,13 +555,14 @@ impl ShareCard {
             .rounded_full()
             .shadow(edge(0.16))
             .bg(ca("glass-top", 0.55))
+            .child(icon(ui::icons::CLOSE, 0.96, c("txt2")).group_hover("close", |s| s.text_color(c("hi"))))
+            .focus_visible(move |s| s.shadow([edge(0.16), vec![common::around(c("accent-soft"))]].concat())) };
+        let close = close
             .cursor(pointer())
             .role(Role::Button)
             .tab_index(0)
             .aria_label(t("common.close"))
             .tooltip(tip(t("profile.share.closeEsc")))
-            .focus_visible(move |s| s.shadow([edge(0.16), vec![common::around(c("accent-soft"))]].concat()))
-            .child(icon(ui::icons::CLOSE, 0.96, c("txt2")).group_hover("close", |s| s.text_color(c("hi"))))
             .on_click(|_, window, cx| layer::close_sheet(window, cx));
         div()
             .id("share-sheet")
@@ -576,8 +583,9 @@ impl ShareCard {
                 common::inner(1.0, 0.0, ca("accent", 0.2)),
                 common::inner(0.0, 1.0, Hsla::from(rgb(0xfff4e6)).opacity(0.07)),
             ])
+            .as_sheet(ui::line())
             // A light in its upper right corner.
-            .child(radial((1.0, 0.0), Far::Parts(1.2, 0.6), vec![(0.0, ca("accent", 0.1)), (0.6, ca("accent", 0.0))], 24.0))
+            .when(!hand::own(), |d| d.child(radial((1.0, 0.0), Far::Parts(1.2, 0.6), vec![(0.0, ca("accent", 0.1)), (0.6, ca("accent", 0.0))], 24.0)))
             .font_family(common::sans())
             .text_color(c("txt"))
             .on_key_down(cx.listener(|me, ev: &KeyDownEvent, window, cx| {
@@ -606,7 +614,7 @@ fn with_key(line: Div, html: &str) -> Div {
     let (before, rest) = html.split_once("<kbd>").unwrap_or((html, ""));
     let (key, after) = rest.split_once("</kbd>").unwrap_or(("", rest));
     let words = |s: &str| s.split_whitespace().map(|w| div().mr(u(3.5)).child(w.to_owned())).collect::<Vec<_>>();
-    let cap = div().min_w(u(22.0)).px(u(5.0)).rounded(u(5.0)).border_1().border_color(ca("hi", 0.12)).bg(ca("hi", 0.08)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(12.0)).line_height(u(18.0)).text_center().child(key.to_owned());
+    let cap = if hand::own() { ui::kbd(key.to_owned()) } else { div().min_w(u(22.0)).px(u(5.0)).rounded(u(5.0)).border_1().border_color(ca("hi", 0.12)).bg(ca("hi", 0.08)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(12.0)).line_height(u(18.0)).text_center().child(key.to_owned()) };
     // What follows the key without a space stays with it.
     let (tail, after) = after.split_at(after.find(' ').unwrap_or(after.len()));
     line.children(words(before)).child(div().flex().items_center().mr(u(3.5)).child(cap).child(tail.to_owned())).children(words(after))
@@ -614,6 +622,16 @@ fn with_key(line: Div, html: &str) -> Div {
 
 /// One of the three: the first in the accent's gradient, the others of glass.
 fn act(id: &'static str, label: String, mark: &'static str, main: bool, able: bool) -> Stateful<Div> {
+    if hand::own() {
+        let key = div().id(id).flex().items_center().justify_center().gap(r(0.5)).h(r(2.75)).px(r(1.125)).border_1().border_color(transparent_black()).whitespace_nowrap().role(Role::Button).aria_label(label.clone()).text_size(u(13.0)).font_weight(FontWeight::BOLD);
+        let ink = if !able { c("txt3") } else if main { hand::main_ink() } else { c("txt2") };
+        let key = match (able, main) {
+            (false, _) => hand::resting(key),
+            (_, true) => key.as_main_key().cursor(pointer()).tab_index(0).hover(|s| s.as_main_key_over()),
+            _ => key.text_color(c("txt2")).as_key().cursor(pointer()).tab_index(0).hover(|s| s.as_key_over()),
+        };
+        return key.focus_visible(|s| s.shadow(vec![common::around(hand::on())])).when(!mark.is_empty(), |d| d.child(icon(mark, 12.0 / 12.5, ink))).child(label);
+    }
     let ink = c(if main { "ink" } else { "txt" });
     let fill = |a: &str, b: &str| linear_gradient(180.0, linear_color_stop(c(a), 0.0), linear_color_stop(c(b), 1.0));
     let lights = move |hot: bool| {

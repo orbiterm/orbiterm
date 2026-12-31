@@ -18,6 +18,7 @@ pub fn drop_here(edit: Entity<Edit>, radius: f32) -> impl IntoElement {
         .bg(ca("ink", 0.86))
         .text_color(c("hi"))
         .font_weight(FontWeight::SEMIBOLD)
+        .when(hand::own(), |d| d.border_1().border_color(c("amber")).bg(c("bg")).text_color(c("amber")).font_weight(FontWeight::BOLD))
         .font_family(sans())
         .text_size(u(13.0))
         .line_height(u(18.0))
@@ -51,7 +52,7 @@ impl Render for Edit {
                 div().flex().flex_col().items_start().gap(u(12.0)).py(u(16.0)).child(div().text_color(c("txt2")).child(t("profile.edit.signInNote"))).child(button("pe-signin", t("profile.edit.signIn"), Kind::Main, true).track_focus(&self.first).on_click(|_, window, cx| orbiterm_ui_settings::open_settings(Some("account"), window, cx)))
             }
         });
-        let sec = |first: bool, d: Div| d.py(u(16.0)).when(!first, |d| d.border_t_1().border_color(hair()));
+        let sec = |first: bool, d: Div| d.py(u(16.0)).when(!first, |d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()) });
         let (idle, dirty) = (!self.d.busy, self.dirty(cx));
         let save = tall(button("pe-save", t(if idle { "common.save" } else { "profile.edit.saving" }), Kind::Main, idle && dirty)).when(idle && dirty, |b| b.on_click(cx.listener(|this, _, window, cx| this.save(window, cx))));
         let cancel = tall(button("pe-cancel", t("common.cancel"), Kind::Plain, idle)).when(idle, |b| b.on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))));
@@ -76,14 +77,13 @@ impl Render for Edit {
             .h_full()
             .min_h_0()
             .rounded(u(4.0))
-            .border_1()
-            .border_color(line())
-            .bg(c("panel"))
+            .map(|d| if hand::own() { framed(d) } else { d.border_1().border_color(line()).bg(c("panel")) })
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
-            .child(
+            .when(hand::own(), |d| d.child(own_title(hand::window_close("pe-x").role(Role::Button).aria_label(t("common.close")).tab_index(0).tooltip(tip(t("profile.edit.closeEsc"))).on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx))))))
+            .when(!hand::own(), |d| d.child(
                 div()
                     .flex()
                     .flex_none()
@@ -96,7 +96,7 @@ impl Render for Edit {
                     .border_color(hair())
                     .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(t("profile.edit")))
                     .child(cross("pe-x", t("common.close"), t("profile.edit.closeEsc"), false).on_click(cx.listener(|this, _, window, cx| this.close(false, window, cx)))),
-            )
+            ))
             .child(
                 div()
                     .id("pe-body")
@@ -123,16 +123,29 @@ impl Render for Edit {
                     .gap(u(8.0))
                     .px(u(20.0))
                     .py(u(12.0))
-                    .border_t_1()
-                    .border_color(hair())
-                    .bg(black().opacity(0.2))
-                    .child(small().flex_1().min_w_0().text_color(if self.d.busy { c("txt3") } else { rgb(ERR).into() }).child(self.d.status.clone()))
+                    .map(|d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()).bg(hand::well(0.2)) })
+                    .child(small().flex_1().min_w_0().text_color(if self.d.busy { c("txt3") } else { err_ink() }).child(self.d.status.clone()))
                     .child(cancel)
                     .child(save),
             )
             .children(ask)
             .with_animation("pe-in", Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, k| d.opacity(k).left(u(24.0 * (1.0 - k))))
     }
+}
+
+/// The panel's frame in the two themes: the title stands in its upper line, or the whole is one box.
+fn framed<E: Styled + ParentElement>(panel: E) -> E {
+    if hand::blocks() { panel.border_1().border_color(line()).bg(hand::page_box()) } else { panel.child(Column { high: 48.0, ..Column::of_page(hand::on()) }.frame()) }
+}
+
+fn own_title(close: Stateful<Div>) -> Div {
+    let name = orbiterm_ui::shape::spaced(&common::upper(&t("profile.edit")), if hand::blocks() { 0.14 } else { 0.04 }).flex_none();
+    let row = div().flex().flex_none().items_center().gap(u(8.0)).h(u(48.0)).text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD);
+    if hand::blocks() {
+        return row.pl(u(20.0)).pr(u(14.0)).child(name).child(div().flex_1()).child(close);
+    }
+    let stroke = || div().h(px(1.0)).bg(line());
+    row.child(stroke().flex_none().w(u(12.0))).child(name).child(stroke().flex_1()).child(close).child(stroke().flex_none().w(u(6.0)))
 }
 
 impl Edit {
@@ -145,7 +158,7 @@ impl Edit {
             .items_center()
             .justify_center()
             .p(u(20.0))
-            .bg(ca("surface", 0.78))
+            .bg(if hand::own() { ca("deep", 0.7) } else { ca("surface", 0.78) })
             .occlude()
             .child(
                 div()
@@ -156,7 +169,8 @@ impl Edit {
                     .border_color(line())
                     .bg(c("panel"))
                     .shadow(vec![BoxShadow { offset: point(px(0.0), px(16.0)), ..light(black().opacity(0.6), 40.0) }])
-                    .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(t("profile.edit.discard.title")))
+                    .as_sheet(line())
+                    .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(hand::either(15.0, 13.0))).line_height(u(20.0)).child(t("profile.edit.discard.title")))
                     .child(div().mt(u(6.0)).mb(u(16.0)).text_color(c("txt2")).child(t("profile.edit.discard.body")))
                     .child(
                         div()
@@ -171,7 +185,7 @@ impl Edit {
                             }))),
                     ),
             )
-            .backdrop(4.0, 1.0, px(0.0))
+            .map(|d| if hand::own() { d.into_any_element() } else { d.backdrop(4.0, 1.0, px(0.0)).into_any_element() })
     }
 
     /// The picture of the page as it will be, or the name's first letter on the rank's colour.
@@ -185,14 +199,14 @@ impl Edit {
         }
         let letter = self.who.name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string());
         let k = u(1.0).to_pixels(window.rem_size()).as_f32();
-        let style = || Look { family: sans(), size: 32.0 * k, weight: FontWeight::BOLD, apart: 0.0, tall: 1.0, shades: vec![Shade { down: 2.0 * k, blur: 8.0 * k, color: black().opacity(0.45) }], blur: 0.0, fine: 1.0 };
+        let style = || Look { family: sans(), size: 32.0 * k, weight: FontWeight::BOLD, apart: 0.0, tall: 1.0, shades: if hand::own() { Vec::new() } else { vec![Shade { down: 2.0 * k, blur: 8.0 * k, color: black().opacity(0.45) }] }, blur: 0.0, fine: 1.0 };
         let words = self.letter.words(("letter", 0), &[(letter, c("hi"))], style, 32.0 * k, window);
         square
             .flex()
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .bg(linear_gradient(135.0, linear_color_stop(rc.opacity(0.6), 0.0), linear_color_stop(rc.opacity(0.2), 1.0)))
+            .bg(if hand::own() { rc.opacity(0.22).into() } else { linear_gradient(135.0, linear_color_stop(rc.opacity(0.6), 0.0), linear_color_stop(rc.opacity(0.2), 1.0)) })
             .child(words.view(Pose::default()))
     }
 
@@ -231,16 +245,16 @@ impl Edit {
                     .gap(u(16.0))
                     .p(u(12.0))
                     .border_1()
-                    .border_color(ca("accent", 0.3))
+                    .border_color(if hand::own() { hair() } else { hand::rim(0.3) })
                     .border_dashed()
                     .rounded(u(4.0))
-                    .bg(black().opacity(0.2))
+                    .bg(hand::well(0.2))
                     .child(pic)
                     .child(div().flex().flex_col().gap(u(8.0)).child(div().text_color(c("txt2")).child(t("profile.edit.drop"))).child(div().flex().flex_wrap().gap(u(8.0)).child(choose).children(remove)))
                     .child(drop_here(cx.entity(), 4.0)),
             )
             .child(hint(t("profile.edit.formats")))
-            .when(!self.d.pic_err.is_empty(), |d| d.child(warn_line(self.d.pic_err.clone(), rgb(ERR).into())))
+            .when(!self.d.pic_err.is_empty(), |d| d.child(warn_line(self.d.pic_err.clone(), err_ink())))
             .when(self.d.pic_err.is_empty() && self.d.small, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
     }
 
@@ -265,7 +279,7 @@ impl Edit {
                     .child(div().id("pe-tag").flex_none().text_color(c("txt3")).font_family(mono()).tooltip(tip(t("profile.edit.tagTitle"))).child(self.who.tag.clone()))
                     .child(div().flex_none().pr(u(6.0)).text_color(c("txt3")).font_family(mono()).text_size(u(11.0)).line_height(u(16.0)).child(format!("{shown}/{}", account::NAME_MAX))),
             )
-            .when(!self.d.name_err.is_empty(), |d| d.child(warn_line(self.d.name_err.clone(), rgb(ERR).into())))
+            .when(!self.d.name_err.is_empty(), |d| d.child(warn_line(self.d.name_err.clone(), err_ink())))
             .child(hint(t("profile.edit.nameHint")))
     }
 
@@ -298,8 +312,8 @@ impl Edit {
             .flex()
             .flex_col()
             .child(section_head(tp("profile.edit.linksCount", &[("n", &ids.len().to_string()), ("max", &SITES.len().to_string())])))
-            .when(!ids.is_empty(), |d| d.child(div().flex().flex_col().gap(u(4.0)).mb(u(12.0)).children(rows)))
-            .when(!self.d.link_err.is_empty(), |d| d.child(warn_line(self.d.link_err.clone(), rgb(ERR).into())))
+            .when(!ids.is_empty(), |d| d.child(div().flex().flex_col().gap(u(hand::either(4.0, 0.0))).mb(u(12.0)).children(rows)))
+            .when(!self.d.link_err.is_empty(), |d| d.child(warn_line(self.d.link_err.clone(), err_ink())))
             .children(github.map(|gh| Self::own_github(gh, cx)))
             .when(!full, |d| {
                 d.child(label(t("profile.edit.addLink"))).child(
@@ -319,6 +333,9 @@ impl Edit {
     fn link_row(&self, s: &'static Site, cx: &mut Context<Self>) -> Div {
         let url = self.d.links[s.id].clone();
         let id = s.id;
+        let own = hand::own();
+        let (site_ink, address_ink) = if own { (c("txt3"), c("sky")) } else { (c("txt2"), c("hi")) };
+        let (weight, size) = if own { (FontWeight::NORMAL, 12.5) } else { (FontWeight::SEMIBOLD, 13.0) };
         div()
             .flex()
             .items_center()
@@ -328,10 +345,11 @@ impl Edit {
             .pr(u(4.0))
             .rounded(u(4.0))
             .border_1()
-            .border_color(ca("accent", 0.16))
-            .bg(black().opacity(0.22))
-            .child(sign(mark(s.glyph, 15.0, c("accent-soft"))))
-            .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(u(14.0)).child(s.label)).child(div().id(SharedString::from(format!("pe-url-{id}"))).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("hi")).tooltip(tip(url.clone())).child(short_text(s.id, &url))))
+            .border_color(hand::rim(0.16))
+            .bg(hand::well(0.22))
+            .when(own, |d| d.relative().min_h(u(42.0)).pl(u(4.0)).pr_0().border_0().hover(|s| s.bg(hand::touch(0.0))).child(hand::dashes().absolute().bottom_0().left_0().right_0()))
+            .child(sign(if own { icon(s.glyph, 12.0 / 12.5, c("txt2")) } else { mark(s.glyph, 15.0, c("accent-soft")) }))
+            .child(div().flex().flex_col().flex_1().min_w_0().child(div().text_color(site_ink).font_weight(weight).text_size(u(11.0)).line_height(u(14.0)).child(s.label)).child(div().id(SharedString::from(format!("pe-url-{id}"))).overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(address_ink).text_size(u(size)).tooltip(tip(url.clone())).child(short_text(s.id, &url))))
             .child(
                 cross(SharedString::from(format!("pe-del-{id}")), tp("profile.edit.removeLink", &[("site", s.label)]), t("common.remove"), true).on_click(cx.listener(move |this, _, window, cx| {
                     if this.d.busy {
@@ -370,14 +388,15 @@ impl Edit {
                             .px(u(10.0))
                             .rounded(u(14.0))
                             .border_1()
-                            .border_color(ca("accent", 0.4))
+                            .border_color(hand::rim(0.4))
                             .cursor(pointer())
                             .text_size(u(12.0))
                             .font_weight(FontWeight::MEDIUM)
+                            .when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("txt2")).text_size(u(12.5)).font_weight(FontWeight::BOLD).as_key())
                             .role(Role::Button)
                             .tab_index(0)
                             .focus_visible(|s| s.shadow(vec![common::around(c("accent"))]))
-                            .hover(|d| d.border_color(c("accent")).bg(ca("accent", 0.14)).text_color(c("hi")))
+                            .hover(|d| if hand::own() { d.as_key_over() } else { d.border_color(c("accent")).bg(hand::touch(0.14)).text_color(c("hi")) })
                             .aria_label(s.label)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if let Some(url) = normalize(id, &raw).filter(|u| !u.is_empty()) {
@@ -386,18 +405,18 @@ impl Edit {
                                     this.add_in.update(cx, |i, cx| i.focus(window, cx));
                                 }
                             }))
-                            .child(mark(s.glyph, 13.0, c("accent-soft")))
+                            .child(if hand::own() { icon(s.glyph, 12.0 / 12.5, c("txt2")) } else { mark(s.glyph, 13.0, c("accent-soft")) })
                             .child(s.label)
                     })),
             ),
             Some(Detect::Names(_)) if self.d.show_err => {
                 bad = true;
-                Some(warn_line(tp("profile.edit.notLink", &[("fix", SITES[0].fix)]), rgb(ERR).into()))
+                Some(warn_line(tp("profile.edit.notLink", &[("fix", SITES[0].fix)]), err_ink()))
             }
             Some(Detect::Error { text, id }) => {
                 if self.d.show_err {
                     bad = true;
-                    Some(warn_line(text.clone(), rgb(ERR).into()))
+                    Some(warn_line(text.clone(), err_ink()))
                 } else {
                     id.and_then(site).map(|s| small().text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).child(s.label))
                 }
@@ -410,7 +429,7 @@ impl Edit {
                         .flex()
                         .flex_col()
                         .text_color(c("txt2"))
-                        .child(div().flex().gap(u(4.0)).child(div().text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).child(s.label)).child(format!("· {}", t("profile.edit.pressReturn"))))
+                        .child(div().flex().gap(u(4.0)).child(div().text_color(c(hand::either("accent-soft", "accent"))).font_weight(FontWeight::SEMIBOLD).child(s.label)).child(format!("· {}", t("profile.edit.pressReturn"))))
                         .when(had == Some(url), |d| d.child(div().text_color(c("amber")).child(t("profile.edit.already"))))
                         .when(had.is_some() && had != Some(url), |d| d.child(div().text_color(c("amber")).child(tp("profile.edit.replaces", &[("site", s.label)])))),
                 )
@@ -431,8 +450,9 @@ impl Edit {
             .pl(u(10.0))
             .rounded(u(4.0))
             .border_1()
-            .border_color(ca("accent", 0.3))
-            .bg(ca("accent", 0.06))
+            .border_color(hand::rim(0.3))
+            .bg(hand::wash(0.06))
+            .when(hand::own(), |d| d.border_dashed().border_color(c("accent")).bg(transparent_black()))
             .text_color(c("txt2"))
             .child(sign(mark(GITHUB_SVG, 15.0, c("accent-soft"))))
             .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(common::rich(&tp("profile.edit.suggest", &[("url", gh.trim_start_matches("https://"))]), FontWeight::SEMIBOLD)))
@@ -473,13 +493,15 @@ impl Edit {
                 .tooltip(tip(name.clone()))
                 // One stop for Tab: the arrows go on from there.
                 .when(selected, |d| d.track_focus(&self.badge_focus).tab_index(0).focus_visible(|s| s.border_color(c("accent-pale"))))
-                .map(|d| if selected { d.border_color(c("accent")).bg(ca("accent", 0.16)).text_color(c("hi")).shadow(vec![common::inner(2.0, 0.0, c("accent"))]) } else { d.border_color(ca("accent", 0.16)).bg(black().opacity(0.22)).text_color(c("txt2")).hover(|s| s.border_color(ca("accent", 0.5)).text_color(c("hi"))) })
+                .map(|d| if hand::own() {
+                    if selected { d.border_color(hand::on()).bg(hand::pick(0.0)).text_color(hand::on()) } else { d.border_color(transparent_black()).text_color(c("txt2")).hover(|s| s.border_color(hair()).bg(hand::touch(0.0)).text_color(hand::on())) }
+                } else if selected { d.border_color(c("accent")).bg(hand::pick(0.16)).text_color(c("hi")).shadow(vec![common::inner(2.0, 0.0, c("accent"))]) } else { d.border_color(hand::rim(0.16)).bg(hand::well(0.22)).text_color(c("txt2")).hover(|s| s.border_color(hand::rim(0.5)).text_color(c("hi"))) })
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_badge((!pick.is_empty()).then(|| pick.clone()), cx)))
                 .child(art)
                 .child(div().max_w_full().overflow_hidden().text_ellipsis().whitespace_nowrap().child(name))
                 .into_any_element()
         };
-        cells.push(opt(String::new(), div().size(u(30.0)).rounded_full().border(px(1.5)).border_dashed().border_color(ca("accent", 0.45)).into_any_element(), t("profile.edit.noneBadge"), cur.is_none(), cx));
+        cells.push(opt(String::new(), div().size(u(30.0)).rounded_full().border(px(hand::either(1.5, 1.0))).border_dashed().border_color(if hand::own() { c("txt3") } else { hand::rim(0.45) }).into_any_element(), t("profile.edit.noneBadge"), cur.is_none(), cx));
         let mut ids: Vec<Option<String>> = vec![None];
         for b in list {
             let id = common::s(b, "id");
@@ -493,7 +515,7 @@ impl Edit {
             .id("pe-badges")
             .grid()
             .grid_cols(4)
-            .gap(u(6.0))
+            .gap(u(hand::either(6.0, 4.0)))
             .role(Role::RadioGroup)
             .aria_label(t("profile.edit.badge"))
             .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {

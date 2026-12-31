@@ -31,6 +31,7 @@ impl Renderer {
             clear: Some(([0.0; 3], 1.0)),
             pixel_ratio: 1.0,
             msaa: 1,
+            layer: None,
         };
         // Each face's way and its up.
         let faces = [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::NEG_Z), (Vec3::Z, Vec3::Y), (Vec3::NEG_X, Vec3::Y), (Vec3::NEG_Y, Vec3::Z), (Vec3::NEG_Z, Vec3::Y)];

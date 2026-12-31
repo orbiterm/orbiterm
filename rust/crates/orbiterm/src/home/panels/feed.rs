@@ -37,6 +37,7 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) ->
         _ => c("txt"),
     };
     let session = e.s.clone();
+    let blocks = shape::hand() == Hand::Blocks;
     let line = div()
         .id(("ln", i))
         .flex()
@@ -48,12 +49,21 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) ->
         .font_family(mono())
         .cursor_pointer()
         .text_selectable(true)
-        .when(e.k == "prompt", |d| d.bg(ca("accent", 0.09)))
-        .hover(|s| s.bg(ca("accent", 0.07)))
+        .when(e.k == "prompt", |d| {
+            d.bg(match shape::hand() {
+                Hand::Usual => ca("accent", 0.09),
+                Hand::Characters => ca("amber", 0.15),
+                Hand::Blocks => ca("magenta", 0.14),
+            })
+        })
+        .hover(|s| s.bg(hand::touch(0.07)))
         .on_click(move |_, window, cx| crate::pages::open_chat(&session, window, cx))
-        .child(one_line(fmt::time(e.t)).flex_none().w(cpx(58.0)).text_color(c("dim2")))
-        .child(who(hub, &e.s, e.a.is_some()).flex_none().w(cpx(82.0)))
-        .child(one_line(cat).flex_none().w(cpx(50.0)).font_weight(FontWeight::BOLD).text_color(color))
+        .child(one_line(fmt::time(e.t)).flex_none().w(cpx(if blocks { 56.0 } else { 58.0 })).text_color(c("dim2")))
+        .map(|d| {
+            let who = who(hub, &e.s, e.a.is_some()).flex_none();
+            let kind = one_line(hand::bracketed(&cat)).flex_none().font_weight(FontWeight::BOLD).text_color(color);
+            if blocks { d.child(kind.w(cpx(66.0))).child(who.w(cpx(76.0))) } else { d.child(who.w(cpx(82.0))).child(kind.w(cpx(50.0))) }
+        })
         .child(one_line(text).flex_1().text_color(ink).when(e.k == "prompt", |d| d.font_weight(FontWeight::SEMIBOLD)).when(e.k == "say", |d| d.italic()))
         // Without a result its column is empty, the gap before it stays.
         .child(if e.k == "tool" { result(e) } else { div().into_any_element() });
@@ -91,9 +101,11 @@ fn result(e: &Event) -> AnyElement {
 
 /// `.wk .prog`: a bar of 3 px; a running worker's light sweeps along it, a finished one's is full.
 pub(super) fn progress(running: bool) -> Div {
-    let track = div().relative().mt(cpx(3.0)).h(cpx(3.0)).overflow_hidden().bg(ca("violet", 0.12));
+    let characters = shape::hand() == Hand::Characters;
+    let track = div().relative().mt(cpx(if characters { 4.0 } else { 3.0 })).h(cpx(if characters { 6.0 } else { 3.0 })).overflow_hidden();
+    let track = if characters { track.children(hand::rest_of_bar()) } else { track.bg(ca("violet", 0.12)) };
     if !running {
-        return track.child(div().size_full().bg(ca("green", 0.45)));
+        return track.child(div().relative().size_full().bg(ca("green", if characters { 0.55 } else { 0.45 })));
     }
     track.child(ui::motion::crossing(c("violet"), 0.35, Duration::from_millis(1400)))
 }
@@ -164,20 +176,21 @@ impl Home {
                 colors.push((from..text.len(), HighlightStyle::color(c("red"))));
             }
             let line = StyledText::new(text).with_highlights(colors);
-            let row = underline(div())
+            let row = boxed(div(), c(if a.running { "violet" } else { "txt3" }))
                 .id(("worker", i))
                 .pt(cpx(4.0))
                 .pb(cpx(5.0))
                 .cursor_pointer()
                 .text_selectable(true)
-                .hover(|s| s.bg(ca("accent", 0.07)))
+                .hover(|s| s.bg(hand::touch(0.07)))
                 .on_click(self.open_row(a.sid.clone()))
                 .child(
                     div()
                         .flex()
                         .gap(cpx(6.0))
-                        .child(one_line(shown("agent", &a.desc)).font_weight(FontWeight::BOLD).text_color(c(if a.running { "hi" } else { "dim" })))
-                        .child(div().flex_none().whitespace_nowrap().text_color(c("violet")).text_size(em(0.86)).child(kind.join(" · ")))
+                        // Where both don't fit, the themes with a hand of their own cut the kind before the name.
+                        .child(one_line(shown("agent", &a.desc)).when(hand::own(), |d| d.flex_1().flex_basis(em(5.0)).min_w(em(if shape::hand() == Hand::Blocks { 3.5 } else { 5.0 }))).font_weight(FontWeight::BOLD).text_color(c(if a.running { "hi" } else { "dim" })))
+                        .child(one_line(kind.join(" · ")).when(!hand::own(), |d| d.flex_none()).text_color(c("violet")).text_size(em(0.86)))
                         .child(div().flex_none().ml_auto().text_color(c("accent-soft")).child(if a.running { fmt::clock(now_ms() - a.first_ts) } else { format!("✓ {}", fmt::ago(a.last_ts)) })),
                 )
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line).text_color(c("dim")).text_size(em(0.88)))

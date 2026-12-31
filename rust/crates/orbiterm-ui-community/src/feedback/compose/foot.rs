@@ -53,6 +53,10 @@ impl FeedbackWindow {
         chrome::pk_foot()
             .relative()
             .children(sent.map(|sent| {
+                if hand::own() {
+                    let done = ui::motion::toward("fbk-sent", sent, Duration::from_millis(200), move |k| hand::bar(k, c("accent"), hand::RAIL).unwrap_or_else(|| div().into_any_element())).curve(|t| t).calm();
+                    return div().absolute().left_0().right_0().top(cpx(-3.0)).h(cpx(6.0)).child(done);
+                }
                 let done = div().h_full().bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("accent-soft"), 1.0))).shadow(vec![light(ca("accent", 0.8), 10.0)]);
                 let done = ui::motion::toward("fbk-sent", sent, Duration::from_millis(200), move |k| done.w(relative(k)).into_any_element()).curve(|t| t).calm();
                 div().absolute().left_0().right_0().top(px(-1.0)).h(cpx(2.0)).bg(ca("accent", 0.18)).child(done)
@@ -73,6 +77,7 @@ impl FeedbackWindow {
                 .p(rem(0.75))
                 .rounded_b(cpx(12.0))
                 .bg(c("panel").opacity(0.82))
+                .when(hand::own(), |d| d.top(cpx(24.0)).p(cpx(9.0)).bg(hand::over_page(black())))
                 .child(
                     div()
                         .size_full()
@@ -85,11 +90,16 @@ impl FeedbackWindow {
                         .rounded(rem(0.625))
                         .border(cpx(2.0))
                         .border_dashed()
-                        .border_color(ca("accent", 0.75))
-                        .child(div().absolute().inset_0().child(spot(ca("accent", 0.16), (0.5, 0.45), Far::Parts(0.707, 0.778), 0.7)))
-                        .child(div().absolute().inset_0().rounded(rem(0.5)).shadow(vec![BoxShadow { inset: true, ..light(ca("accent", 0.12), 30.0) }]))
-                        .child(parts::shining(parts::DROP, 40.0, 10.0, 0.7, cx))
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(rem(1.0)).line_height(relative(1.2)).child(ui::shape::spaced_line(&tp("cloud.feedback.drop", &[("count", &count.to_string())]), 0.02)))
+                        .border_color(hand::rim(0.75))
+                        .map(|d| {
+                            if hand::own() {
+                                return d.border(cpx(1.0)).border_color(c("accent")).child(parts::glyph(parts::DROP, 32.0, c("accent")));
+                            }
+                            d.child(div().absolute().inset_0().child(spot(ca("accent", 0.16), (0.5, 0.45), Far::Parts(0.707, 0.778), 0.7)))
+                                .child(div().absolute().inset_0().rounded(rem(0.5)).shadow(vec![BoxShadow { inset: true, ..light(ca("accent", 0.12), 30.0) }]))
+                                .child(parts::shining(parts::DROP, 40.0, 10.0, 0.7, cx))
+                        })
+                        .child(div().text_color(c(hand::either("hi", "accent"))).font_weight(FontWeight::BOLD).text_size(rem(1.0)).line_height(relative(1.2)).child(ui::shape::spaced_line(&tp("cloud.feedback.drop", &[("count", &count.to_string())]), 0.02)))
                         .child(div().text_color(c("txt3")).text_size(rem(0.75)).child(tp(if video { "cloud.feedback.dropFitVideo" } else { "cloud.feedback.dropFit" }, &[("count", &room.to_string())]))),
                 )
         })

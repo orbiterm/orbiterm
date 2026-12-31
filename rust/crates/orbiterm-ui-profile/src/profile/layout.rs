@@ -1,5 +1,6 @@
 //! The page drawn: top bar, the two columns, the lock and the admin parts.
 use super::*;
+use orbiterm_ui::hand::{self, Looks};
 
 impl ProfilePage {
     /// What the page's frame says at its right: whose page it is to you.
@@ -45,8 +46,8 @@ impl ProfilePage {
         let arrow = |id: &'static str, glyph: &'static str, to: Option<String>, label: String| {
             let b = div().id(id).flex().items_center().justify_center().size(u(30.0)).rounded_full().role(Role::Button).aria_label(label.clone()).tooltip(tip(label)).child(icon(glyph, 1.0, c("txt2")));
             match to {
-                Some(to) => b.cursor(pointer()).tab_index(0).hover(|s| s.bg(ca("accent", 0.18))).focus_visible(|s| s.bg(ca("accent", 0.3))).on_click(cx.listener(move |this, _, window, cx| this.step(to.clone(), window, cx))),
-                None => b.opacity(0.35),
+                Some(to) => b.cursor(pointer()).tab_index(0).hover(|s| s.bg(hand::touch(0.18))).focus_visible(|s| s.bg(hand::touch(0.3))).on_click(cx.listener(move |this, _, window, cx| this.step(to.clone(), window, cx))),
+                None => b.opacity(hand::either(0.35, 0.5)),
             }
         };
         let place = at.map(|i| div().flex().items_baseline().gap(u(5.0)).mr(u(4.0)).child(div().text_color(c("hi")).font_family(orbiterm_ui::sysmono()).child(format!("#{}", i + 1))).when(room != Room::Small, |d| d.child(tp("profile.step.of", &[("total", &xp::num(list.len() as i64))]))));
@@ -63,12 +64,12 @@ impl ProfilePage {
                 .pr(u(4.0))
                 .rounded_full()
                 .border_1()
-                .border_color(ca("accent", 0.16))
+                .border_color(hand::rim(0.16))
                 .bg(ca("glass-top", 0.55))
                 .text_color(c("txt2"))
+                .as_key()
                 .font_weight(FontWeight::SEMIBOLD)
                 .whitespace_nowrap()
-                
                 .children(place)
                 .child(arrow("pv-prev", icons::CHEVRON_UP, previous, t("profile.step.prev")))
                 .child(arrow("pv-next", icons::CHEVRON_DOWN, next, t("profile.step.next"))),
@@ -85,6 +86,21 @@ impl ProfilePage {
         let name = [("name", person.name.as_str())];
         let (title, body) = if person.relation == "friend" { (tp("profile.lock.friendTitle", &name), t("profile.lock.friendBody")) } else { (t("profile.lock.title"), tp("profile.lock.body", &name)) };
         let rc = person.rc;
+        if hand::own() {
+            // The bars are only shaded, the lock stands before them without a plate of its own.
+            let bars = [40.0, 70.0, 55.0, 90.0, 30.0, 62.0, 48.0].map(|h| div().relative().w(u(12.0)).h(relative(h / 100.0)).child(hand::shading(rc.opacity(0.6))));
+            let lock = div().absolute().inset_0().flex().items_center().justify_center().child(div().p(u(4.0)).bg(c(if hand::blocks() { "panel" } else { "bg" })).child(icon(LOCK, 24.0 / 12.5, c("amber"))));
+            return stats::boxed(rc)
+                .items_center()
+                .gap(u(6.0))
+                .px(u(24.0))
+                .pt(u(36.0))
+                .pb(u(40.0))
+                .text_center()
+                .child(div().relative().flex().items_end().gap(u(5.0)).h(u(60.0)).mb(u(10.0)).children(bars).child(lock))
+                .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(14.0)).line_height(u(20.0)).child(title))
+                .child(div().max_w(u(448.0)).text_color(c("txt2")).text_size(u(13.0)).line_height(u(20.0)).child(body));
+        }
         let bars = [40.0, 70.0, 55.0, 90.0, 30.0, 62.0, 48.0].map(|h| div().w(u(12.0)).h(relative(h / 100.0)).rounded_t(u(3.0)).bg(rc.opacity(0.18)));
         let lock = div().absolute().inset_0().flex().items_center().justify_center().child(div().flex().items_center().justify_center().size(u(32.0)).rounded_full().bg(c("panel")).border_1().border_color(rc.opacity(0.45)).child(icon(LOCK, 1.6, c("accent-soft"))));
         div()
@@ -112,7 +128,7 @@ impl ProfilePage {
     /// The right side: hours, head to head, GitHub's calendar, badges, tokens, comments, how XP works.
     pub(super) fn main(&mut self, person: &Person, room: Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let me = person.me;
-        let mut main = div().flex().flex_col().gap(u(20.0)).min_w_0().flex_1();
+        let mut main = div().flex().flex_col().gap(u(hand::either(20.0, 28.0))).min_w_0().flex_1();
         if room == Room::Wide {
             main = main.children(self.open_console(cx));
         }
@@ -143,7 +159,7 @@ impl ProfilePage {
         }
         let dim = me && Part::Badges.off(cx);
         self.inventory.update(cx, |i, _| i.dim = dim);
-        main = main.child(stats::boxed(person.rc).px(u(20.0)).pt(u(12.0)).pb(u(16.0)).child(self.inventory.clone()));
+        main = main.child(if hand::own() { div().min_w_0().child(self.inventory.clone()) } else { stats::boxed(person.rc).px(u(20.0)).pt(u(12.0)).pb(u(16.0)).child(self.inventory.clone()) });
         let tokens = (!person.hidden).then(|| {
             let (who, dim) = if me { (privacy::who(Part::Tokens, cx), Part::Tokens.off(cx)) } else { (None, false) };
             stats::tokens_box(self.data.as_ref().and_then(|p| p.get("tokens")), loading, person.rc, room == Room::Small, who, dim, cx)
@@ -235,7 +251,7 @@ impl ProfilePage {
             .items_center()
             .justify_center()
             .p(u(40.0))
-            .bg(black().opacity(0.8))
+            .bg(hand::scrim(black().opacity(0.8)))
             .cursor(CursorStyle::PointingHand)
             .role(Role::Dialog)
             .aria_label(t("profile.picture"))
@@ -273,13 +289,18 @@ impl ProfilePage {
         // The moderation mode's second sign stands beside the frame's own tag.
         let watched = !person.me && !self.unavailable() && self.admin(cx) && Mode::global(cx).read(cx).on;
         let tags = div().flex().h_full().gap(orbiterm_ui::scope::cpx(8.0)).child(orbiterm_ui::shape::tag(t("cloud.view.profile"), Some(1))).when(watched, |d| d.child(moderation_tag()));
-        let framed = orbiterm_ui::panel_with(tags, self.meta(person), Vec::new()).flex_1().min_w_0().h_full().font_family(mono()).child(body.font_family(sans()));
+        let panel = if hand::own() {
+            orbiterm_ui::panel_of(hand::Header::new(t("cloud.view.profile")).meta(orbiterm_ui::one_line(self.meta(person))).tools(watched.then(|| moderation_tag().into_any_element()).into_iter().collect()))
+        } else {
+            orbiterm_ui::panel_with(tags, self.meta(person), Vec::new())
+        };
+        let framed = panel.flex_1().min_w_0().h_full().font_family(mono()).child(body.font_family(sans()));
         div()
             .relative()
             .flex()
             .gap(u(8.0))
             .size_full()
-            .bg(c("bg"))
+            .when(!hand::own(), |d| d.bg(c("bg")))
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))

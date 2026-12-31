@@ -5,6 +5,7 @@ use crate::panel::{self, Native};
 use crate::ui::{c, ca, sysmono};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::hand;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -33,7 +34,8 @@ impl Render for Chip {
         let chip = div().flex().items_center().h_full().min_w(px(110.0)).max_w(CHIP.width).px(px(12.0)).rounded(px(6.0));
         // The Mac's name starts at the left, with six points more after it.
         let chip = if cfg!(windows) { chip.justify_center() } else { chip.pr(px(18.0)) };
-        let chip = chip.border_1().border_color(ca("accent", 0.85)).bg(ca("accent", 0.32)).text_color(c("accent-soft"));
+        let (ground, ink) = if hand::own() { (c("bg"), hand::on()) } else { (ca("accent", 0.32), c("accent-soft")) };
+        let chip = chip.border_1().border_color(hand::rim(0.85)).bg(ground).text_color(ink);
         div().size_full().flex().justify_center().font_family(sysmono()).text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).child(chip.child(name))
     }
 }
@@ -42,7 +44,7 @@ struct Outline;
 
 impl Render for Outline {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().rounded(px(if cfg!(windows) { 8.0 } else { 12.0 })).border_2().border_color(ca("accent", 0.9)).bg(ca("accent", 0.07))
+        div().size_full().rounded(px(if cfg!(windows) { 8.0 } else { 12.0 })).border_2().border_color(hand::rim(0.9)).bg(hand::touch(0.07))
     }
 }
 

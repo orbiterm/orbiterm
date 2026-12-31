@@ -1,6 +1,8 @@
 //! What is left of every AI's limits: a column for each, its 5 hours over its week; Claude's open the accounts.
 
 use super::*;
+use orbiterm_ui::hand;
+use orbiterm_ui::shape::Hand;
 
 /// How big an account's round initial is, in em (`.ac`).
 const CHIP: f32 = 0.78 * 0.86 * 1.34;
@@ -95,6 +97,7 @@ fn name(a: &Value, high: Pixels) -> Div {
     let chip = |x: &Value| {
         let rgb: Vec<f32> = x["hue"].as_str().unwrap_or("255, 176, 87").split(',').filter_map(|v| v.trim().parse().ok()).collect();
         let part = |i: usize, usual: f32| rgb.get(i).copied().unwrap_or(usual) / 255.0;
+        let color = Rgba { r: part(0, 255.0), g: part(1, 176.0), b: part(2, 87.0), a: 1.0 };
         div()
             .flex()
             .flex_none()
@@ -102,13 +105,12 @@ fn name(a: &Value, high: Pixels) -> Div {
             .justify_center()
             .size(em(CHIP))
             .rounded_full()
-            .bg(Rgba { r: part(0, 255.0), g: part(1, 176.0), b: part(2, 87.0), a: 1.0 })
-            .text_color(c("ink"))
+            .map(|d| if hand::own() { d.border_1().border_color(color).text_color(color) } else { d.bg(color).text_color(c("ink")) })
             .font_family(ui::shape::sans())
             .text_size(em(SIZE * 0.86))
             .font_weight(FontWeight::EXTRA_BOLD)
             .line_height(relative(1.0))
-            .shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), black().opacity(0.35)).spread_radius(cpx(1.0))])
+            .when(!hand::own(), |d| d.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), black().opacity(0.35)).spread_radius(cpx(1.0))]))
             .child(text(x, "initial"))
     };
     div()
@@ -132,7 +134,12 @@ fn cell(w: &Value, monthly: bool, high: Pixels) -> Div {
         Some(l) if l >= 20.0 => "amber",
         _ => "red",
     });
-    let bar = div().flex_none().w(cpx(24.0)).h(cpx(4.0));
+    let bar = div().flex_none().w(cpx(24.0)).h(cpx(match ui::shape::hand() {
+        Hand::Usual => 4.0,
+        Hand::Characters => 8.0,
+        Hand::Blocks => 6.0,
+    }));
+    let own = left.and_then(|l| hand::bar(l as f32 / 100.0, color, hand::Rail(3.0, 4.0)));
     let number = match left {
         // `.limits .hot b`: a 10 px red glow.
         Some(l) if l < 20.0 => div().flex().justify_end().child(ui::glow::glow(fmt::percent(l / 100.0, 0), 10.0, ca("red", 0.5))).into_any_element(),
@@ -147,7 +154,7 @@ fn cell(w: &Value, monthly: bool, high: Pixels) -> Div {
         .text_size(em(SIZE))
         .text_color(color)
         .whitespace_nowrap()
-        .child(bar.when_some(left, |d, l| d.bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l as f32 / 100.0)).bg(color))))
+        .child(bar.map(|d| if own.is_some() { d.children(own) } else { d.when_some(left, |d, l| d.bg(ca("dim2", 0.9)).child(div().h_full().w(relative(l as f32 / 100.0)).bg(color))) }))
         .child(div().flex_none().w(em(2.3 * SIZE)).text_right().font_weight(FontWeight::BOLD).child(number))
         // The gap before it stays without it: a column of the grid.
         .child(div().text_size(em(0.84 * SIZE)).opacity(0.85).children(when))
@@ -207,7 +214,7 @@ impl TopBar {
             }))
             .child(self.columns.mark())
             .when(self.accounts.is_some(), |d| {
-                d.child(div().absolute().top(cpx(-3.0)).bottom(cpx(-3.0)).left(cpx(-5.0)).right(cpx(-5.0)).rounded(cpx(6.0)).border_1().border_color(ca("accent", 0.6)).bg(ca("accent", 0.08)))
+                d.child(div().absolute().top(cpx(-3.0)).bottom(cpx(-3.0)).left(cpx(-5.0)).right(cpx(-5.0)).rounded(cpx(6.0)).border_1().border_color(orbiterm_ui::hand::rim(0.6)).bg(orbiterm_ui::hand::wash(0.08)))
             })
             .children(columns)
             .when_some(self.accounts.as_ref(), |d, (view, _)| {

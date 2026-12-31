@@ -1,14 +1,15 @@
 //! The map as a GPUI view: the picture of the scene, the words over it (titles, floating texts, stations, tips), the minimap
 //! and the camera buttons. It draws only while it is on screen, and only while something moves.
 use crate::parts::core::CoreStats;
-use crate::parts::theme::{MapTheme, read_theme};
-use crate::parts::util::hex8;
+use crate::parts::theme::{Drawn, MapTheme, read_theme};
+use crate::parts::util::{Fonts, Rgb8, hex8};
 use crate::power::{Power, Save, THRESHOLD};
 use crate::sim::base::{BEHIND, FRONT, LANE_R, SAVER, clip, k, wave};
 use crate::sim::cam::{MAX_DIST, MIN_DIST};
 use crate::sim::data::{EventIn, RunawayIn, TermIn};
 use crate::sim::nodes::{HomeKind, ICE, Mode};
-use crate::sim::world::{CATS, Hover, Out, World};
+use crate::sim::colors::CATS;
+use crate::sim::world::{Hover, Out, World};
 use crate::stage::Stage;
 use crate::tips::{self, Kind, Tip};
 use gpui::prelude::*;
@@ -17,13 +18,15 @@ use orbiterm_base::{i18n, prefs, themes};
 use orbiterm_gpu::camera::{Drag, OrbitControls};
 use orbiterm_gpu::clock::FrameClock;
 use orbiterm_gpu::glam::{Vec2, Vec3};
-use orbiterm_gpu::scene::{Bloom, Composer, Renderer, Settings, ToneMapping};
+use orbiterm_gpu::scene::{Bloom, CellKind, Cells, Composer, Renderer, Settings, ToneMapping};
 use orbiterm_gpu::{Gpu, Screen, picture};
 use orbiterm_ui::hub::{Hub, HubEvent};
 use orbiterm_ui::backdrop::{self, BackdropExt};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::scope::{cpx as pt, zoom};
-use orbiterm_ui::{c, ca, em, modes};
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::{Hand, hand};
+use orbiterm_ui::{c, ca, em, hair, line, modes};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -57,7 +60,28 @@ struct Drawing {
     renderer: Renderer,
     composer: Composer,
     stage: Stage,
+    /// What the map's characters are written in.
+    fonts: Fonts,
 }
+
+impl Drawing {
+    /// The last step of the picture as the theme wants it: `sharp`, its pixels for one of the page's.
+    fn cut(&mut self, sharp: f32) {
+        let theme = &self.stage.theme;
+        let kind = match theme.drawn {
+            Drawn::Light => None,
+            Drawn::Letters => Some(CellKind::Letters(self.fonts.bold.clone())),
+            Drawn::Dots => Some(CellKind::Dots),
+        };
+        self.composer.cells = kind.map(|kind| Cells { kind, sharp, back: theme.bg });
+        // The cells take the light's shape: more than a little of it would only blur them.
+        self.composer.bloom = Some(Bloom { strength: if theme.drawn.in_cells() { 0.2 } else { BLOOM }, ..SHINE });
+    }
+}
+
+/// The glow round what is bright.
+const BLOOM: f32 = 0.62;
+const SHINE: Bloom = Bloom { strength: BLOOM, radius: 0.45, threshold: 0.6 };
 
 /// What the pressed button moves, also while the pointer is outside the panel.
 enum Hold {
@@ -106,7 +130,7 @@ impl MapView {
     pub fn new(hub: Entity<Hub>, window: &mut Window, cx: &mut Context<Self>) -> MapView {
         let theme = read_theme(&themes::current());
         let mut world = World::new();
-        world.pal = pal_of(&theme);
+        world.paint(pal_of(&theme), theme.drawn.plan(), 0.0);
         Self::build(theme, false, cx);
         world.cine_on = prefs::get("mapCinematic").and_then(|v| v.as_bool()).unwrap_or(true);
         let mut controls = OrbitControls::new();
@@ -211,23 +235,24 @@ impl MapView {
             let made = async {
                 let gpu = Gpu::get_async().await?;
                 let g2 = gpu.clone();
-                let (renderer, composer, stage) = orbiterm_gpu::background(move || -> anyhow::Result<_> {
+                let (renderer, composer, stage, fonts) = orbiterm_gpu::background(move || -> anyhow::Result<_> {
                     let mut renderer = Renderer::new(&g2)?;
                     // No MSAA, as in index.js: its composer's targets have none, and the lines would be twice as thick with it.
                     let settings = Settings { tone_mapping: ToneMapping::Neutral, exposure: 1.05, msaa: 1, ..Default::default() };
-                    let composer = Composer::new(&renderer, settings, Some(Bloom { strength: 0.62, radius: 0.45, threshold: 0.6 }));
+                    let composer = Composer::new(&renderer, settings, Some(SHINE));
                     renderer.set_blocking(orbiterm_base::paths::hidden());
-                    let stage = Stage::new(theme, fonts::fonts(system)?, &mut renderer);
-                    Ok((renderer, composer, stage))
+                    let fonts = fonts::fonts(system)?;
+                    let stage = Stage::new(theme, fonts.clone(), &mut renderer);
+                    Ok((renderer, composer, stage, fonts))
                 })
                 .await?;
-                anyhow::Ok((gpu, renderer, composer, stage))
+                anyhow::Ok((gpu, renderer, composer, stage, fonts))
             }
             .await;
             this.update(cx, |v, cx| {
                 v.building = false;
                 v.drawing = match made {
-                    Ok((gpu, renderer, composer, stage)) => match Screen::new(&gpu, 16, 16) {
+                    Ok((gpu, renderer, composer, stage, fonts)) => match Screen::new(&gpu, 16, 16) {
                         Ok(screen) => {
                             screen.notify_view(cx);
                             // A pipeline that finished on another thread asks for a new picture.
@@ -247,7 +272,7 @@ impl MapView {
                             })
                             .detach();
                             v.world.act.slow = gpu.software;
-                            Ok(Drawing { gpu, screen, renderer, composer, stage })
+                            Ok(Drawing { gpu, screen, renderer, composer, stage, fonts })
                         }
                         Err(e) => Err(fail(e)),
                     },
@@ -319,6 +344,11 @@ impl MapView {
         self.seen_how(window, cx);
         self.poke();
         cx.notify();
+    }
+
+    /// How wide it was when it was last laid out.
+    pub fn width(&self) -> Pixels {
+        self.bounds.get().size.width
     }
 
     // ---------- the app's news ----------
@@ -451,7 +481,9 @@ impl MapView {
         }
         // Sharper at once, less sharp only once it has stayed that way a moment: a click through a chat window doesn't
         // make the pictures anew twice.
-        let mut dpr = self.world.want_dpr(window.scale_factor()) * zoom();
+        let in_cells = self.drawing.as_ref().is_ok_and(|d| d.stage.theme.drawn.in_cells());
+        // Characters are as sharp as the screen has them; what is under them is one pixel for one of the page's (`cut`).
+        let mut dpr = if in_cells { window.scale_factor().min(2.0) } else { self.world.want_dpr(window.scale_factor()) } * zoom();
         if dpr >= self.dpr {
             self.soften = None;
         } else if now - *self.soften.get_or_insert(now) < 1500.0 {
@@ -460,7 +492,7 @@ impl MapView {
         if (w, h) != self.size || dpr != self.dpr {
             self.size = (w, h);
             self.dpr = dpr;
-            self.world.resize(w, h, dpr, now);
+            self.world.resize(w, h, if in_cells { 1.0 } else { dpr }, now);
         }
         let Ok(d) = &mut self.drawing else { return };
         if d.gpu.is_lost() {
@@ -493,16 +525,21 @@ impl MapView {
             self.mini = Rc::new(self.mini_prims());
             // A theme chosen in Settings paints the map again.
             let theme = read_theme(&themes::current());
-            self.world.pal = pal_of(&theme);
-            if let Ok(d) = &mut self.drawing {
-                if d.stage.theme.key != theme.key {
-                    d.stage.paint(theme);
+            if let Ok(d) = &mut self.drawing
+                && d.stage.theme.key != theme.key
+            {
+                self.world.paint(pal_of(&theme), theme.drawn.plan(), now);
+                if d.stage.theme.drawn.in_cells() != theme.drawn.in_cells() {
+                    self.size = (0.0, 0.0);
                 }
+                d.stage.paint(theme);
+                self.refresh_core();
             }
         }
         let Ok(d) = &mut self.drawing else { return };
         d.stage.apply(&self.world, now, dt, words);
         // A picture that is done asks for the panel to be drawn; the words over it then stand where it has the things.
+        d.cut(self.dpr);
         let mut coming = false;
         if let Some(frame) = d.screen.begin() {
             let mut enc = d.gpu.device.create_command_encoder(&Default::default());
@@ -529,11 +566,12 @@ impl MapView {
             tools: st.tools as u32,
             ok_rate: st.ok_rate,
             cache_hit: st.cache_hit,
+            minutes: st.minutes.clone(),
             calls_today: i18n::tp("orbit.callsToday", &[("n", &st.tools.to_string())]),
             tools_min: i18n::t("orbit.toolsMin"),
             ok_cache: i18n::tp("orbit.okCache", &[("ok", &format!("{:.1}", st.ok_rate * 100.0)), ("cache", &(st.cache_hit * 100.0).round().to_string())]),
         };
-        let mut by_cat: Vec<(crate::parts::util::Rgb8, f32)> = CATS.iter().map(|(c, hex)| (hex8(*hex), st.by_cat.get(*c).copied().unwrap_or(0) as f32)).collect();
+        let mut by_cat: Vec<(Rgb8, f32)> = CATS.iter().zip(self.world.pal.colors.tools).map(|(c, hex)| (hex8(hex), st.by_cat.get(*c).copied().unwrap_or(0) as f32)).collect();
         let sum: f32 = by_cat.iter().map(|x| x.1).sum();
         if sum > 0.0 {
             for x in &mut by_cat {
@@ -580,7 +618,8 @@ impl MapView {
             .text_size(pt(12.0))
             .font_weight(FontWeight::BOLD)
             .cursor_pointer()
-            .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+            .when(hand::own(), |d| d.text_color(c("txt2")).as_key().bg(over_map()))
+            .hover(|s| if hand::own() { s.as_key_over().bg(over_map()) } else { s.border_color(c("accent")).text_color(c("hi")) })
             .tooltip(orbiterm_ui::tip(tip))
             .child(label)
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -655,11 +694,16 @@ impl Render for MapView {
                     .children(self.menu.as_ref().map(|m| m.0.clone()))
                     // (It is there at once and goes in 0.8 s.)
                     .child(orbiterm_ui::motion::toward("cine-tag", if touring { 1.0 } else { 0.0 }, std::time::Duration::from_millis(800), move |left| {
-                        let seen = if touring { breath } else { 0.85 * left };
+                        // (In characters it stands still, as a terminal's line does.)
+                        let seen = match (hand::own(), touring) {
+                            (true, _) => left,
+                            (false, true) => breath,
+                            (false, false) => 0.85 * left,
+                        };
                         if seen == 0.0 {
                             return div().into_any_element();
                         }
-                        let tag = div().px(pt(11.0)).py(pt(3.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.55)).text_color(c("accent-soft")).text_size(pt(10.0));
+                        let tag = div().px(pt(11.0)).py(pt(3.0)).border_1().border_color(ca("accent", 0.35)).bg(ca("bg", 0.55)).text_color(c("accent-soft")).text_size(pt(10.0)).when(hand::own(), |d| d.text_color(c("amber")).as_key().bg(c("deep")));
                         div().absolute().left_0().right_0().bottom(pt(30.0)).flex().justify_center().opacity(seen).child(tag.child(i18n::t("orbit.cine.tag"))).into_any_element()
                     }))
             }
@@ -674,7 +718,10 @@ fn words(key: &str, p: &[(&str, String)]) -> String {
 }
 
 /// The cinematic button's camera (16 x 16 drawing in 14 x 14 pixels), crossed out while it is off.
-fn camera_icon(on: bool) -> impl IntoElement {
+fn camera_icon(on: bool) -> AnyElement {
+    if orbiterm_ui::glyphs::named("camera").is_some() {
+        return orbiterm_ui::glyphs::sign("camera", "", 14.0).text_color(c(if on { "txt2" } else { "dim2" })).into_any_element();
+    }
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
@@ -704,8 +751,14 @@ fn camera_icon(on: bool) -> impl IntoElement {
     )
     .w(pt(14.0))
     .h(pt(14.0))
+    .into_any_element()
+}
+
+/// The ground of what stands on a map of cells.
+fn over_map() -> Hsla {
+    ca("bg", 0.86)
 }
 
 fn pal_of(t: &MapTheme) -> crate::sim::world::Pal {
-    crate::sim::world::Pal { accent: t.accent, warm_white: t.tint_hex(0xfff0e0), txt2: t.txt2, soft: t.soft }
+    crate::sim::world::Pal { colors: t.colors.clone(), accent: t.accent, warm_white: t.tint_hex(0xfff0e0), txt2: t.txt2, soft: t.soft }
 }

@@ -11,7 +11,8 @@ use crate::words::{Pose, lay, radial};
 use crate::{hex, u};
 use gpui::prelude::*;
 use gpui::*;
-use orbiterm_ui::notice;
+use orbiterm_ui::hand;
+use orbiterm_ui::{c, notice};
 use std::f32::consts::TAU;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock};
@@ -68,7 +69,7 @@ pub fn firelight(burn: f32) -> Div {
         let whole = Bounds::centered_at(foot, size(b.size.width * 0.76, b.size.height * 1.44 * 0.76));
         window.with_content_mask(Some(ContentMask { bounds: b, ..Default::default() }), |window| lay(window, light, whole, foot, &Pose::default(), None, true));
     });
-    div().absolute().inset_0().opacity(burn).child(drawn.size_full())
+    div().absolute().inset_0().opacity(burn).when(!hand::own(), |d| d.child(drawn.size_full()))
 }
 
 /// `picture`: where their picture is on the card (left, top, side).
@@ -101,7 +102,12 @@ pub fn strike(id: &str, picture: (f32, f32, f32), cx: &App) -> Option<Strike> {
             .size(u(0.2))
             .rounded_full()
             .shadow(vec![BoxShadow { spread_radius: px(2.5), ..notice::light(black().opacity(0.55), 4.0) }]);
-        [dark, cross(1.0, black().opacity(0.8)), cross(0.0, hex(if hit >= 0.0 { 0xffb020 } else { 0xfff1de }))]
+        let ink = match hand::own() {
+            true => c(if hit >= 0.0 { "amber" } else { "hi" }),
+            false => hex(if hit >= 0.0 { 0xffb020 } else { 0xfff1de }),
+        };
+        // No edge under a mark where the theme casts no shadows.
+        [(!hand::own()).then_some(dark), (!hand::own()).then(|| cross(1.0, black().opacity(0.8))), Some(cross(0.0, ink))].into_iter().flatten()
     });
     let flash = if hit < 0.0 || calm { 0.0 } else { 0.75 * (1.0 - (hit - hit_ms::FLASH as f32) / 180.0).clamp(0.0, 1.0) };
     // Between their coming and their sealing the card stands still and nothing is drawn again for the cracks.
@@ -123,7 +129,7 @@ pub fn strike(id: &str, picture: (f32, f32, f32), cx: &App) -> Option<Strike> {
         .overflow_hidden()
         .when(flash > 0.0, |d| d.child(div().absolute().inset_0().bg(hex(0xffeccc).opacity(0.85 * flash))))
         .children(marks)
-        .children(filled.map(|p| div().absolute().left_0().bottom_0().h(u(2.0)).w(relative(p.clamp(0.0, 1.0))).bg(hex(0xffb020)).shadow(vec![notice::light(hex(0xff8c14).opacity(0.6), 6.0)])))
+        .children(filled.map(|p| div().absolute().left_0().bottom_0().h(u(hand::either(2.0, 4.0))).w(relative(p.clamp(0.0, 1.0))).bg(if hand::own() { c("amber") } else { hex(0xffb020) }).shadow(vec![notice::light(hex(0xff8c14).opacity(0.6), 6.0)])))
         .child(
             canvas(
                 move |_, window, _| {

@@ -16,12 +16,13 @@ use showcase::*;
 use crate::badge_art as art;
 use crate::common::{self, b as jb, int, list, n as jn, opt, s as js};
 use orbiterm_ui::gradient::{self, Far};
+use orbiterm_ui::hand::{self, Column, Looks};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_ui::ease::{ease, ease_out};
 use orbiterm_ui::notice::light;
-use orbiterm_ui::{c, ca, em, menu, online};
+use orbiterm_ui::{c, em, menu, online};
 use orbiterm_ui_moments::words;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -33,6 +34,15 @@ use std::time::{Duration, Instant};
 
 const MUTED: u32 = 0x8b929b;
 const BODY: u32 = 0xe6e8eb;
+
+/// The colour of the quiet words, and of the plain ones: the badges have their own, as in the game, the two themes keep theirs.
+fn quiet() -> Hsla {
+    if hand::own() { c("txt3") } else { rgb(MUTED).into() }
+}
+
+fn plain() -> Hsla {
+    if hand::own() { c("txt") } else { rgb(BODY).into() }
+}
 
 /// A CSS px as the em of the app's 12.5 pt text.
 fn p(px: f32) -> Rems {
@@ -316,17 +326,24 @@ impl Inventory {
             .overflow_hidden()
             .rounded(p(2.0))
             .border_1()
-            .border_color(if shown { q.opacity(0.9) } else { rgb(0x2c3036).into() })
-            .bg(linear_gradient(180.0, linear_color_stop(rgb(0x2a2e35), 0.0), linear_color_stop(rgb(0x1b1e23), 1.0)))
-            .hover(move |s| s.border_color(q.opacity(0.85)).bg(linear_gradient(180.0, linear_color_stop(rgb(0x343943), 0.0), linear_color_stop(rgb(0x1f2228), 1.0))))
-            .child(gradient::spot(q.opacity(0.22), (0.5, 0.36), Far::Corner, 0.62))
-            .when(shown, |d| d.child(div().absolute().inset_0().border_1().border_color(q.opacity(0.5))))
-            .child(div().flex_none().h(p(70.0)).flex().items_center().justify_center().child(art::shaded(&b.id, b.tier, 68.0 / 12.5, false, &[art::Shade { down: 4.0, soft: 6.0, color: black().opacity(0.55) }], cx).group_hover("tile", |s| s.size(p(68.0 * 1.07)))))
-            .child(div().w_full().text_color(rgb(BODY)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(13.0)).text_center().line_height(p(16.0)).child(b.name.clone()))
+            .map(|d| {
+                if hand::own() {
+                    let (line, ground) = if shown { (hand::on(), hand::pick(0.0)) } else { (transparent_black(), transparent_black()) };
+                    return d.border_color(line).bg(ground).hover(move |s| if shown { s } else { s.border_color(orbiterm_ui::hair()).bg(hand::touch(0.0)) });
+                }
+                d.border_color(if shown { q.opacity(0.9) } else { rgb(0x2c3036).into() })
+                    .bg(linear_gradient(180.0, linear_color_stop(rgb(0x2a2e35), 0.0), linear_color_stop(rgb(0x1b1e23), 1.0)))
+                    .hover(move |s| s.border_color(q.opacity(0.85)).bg(linear_gradient(180.0, linear_color_stop(rgb(0x343943), 0.0), linear_color_stop(rgb(0x1f2228), 1.0))))
+                    .child(gradient::spot(q.opacity(0.22), (0.5, 0.36), Far::Corner, 0.62))
+                    .when(shown, |d| d.child(div().absolute().inset_0().border_1().border_color(q.opacity(0.5))))
+            })
+            .child(div().flex_none().h(p(70.0)).flex().items_center().justify_center().child(art::shaded(&b.id, b.tier, 68.0 / 12.5, false, &[art::Shade { down: 4.0, soft: 6.0, color: black().opacity(0.55) }], cx).group_hover("tile", |s| s.size(p(68.0 * hand::either(1.07, 1.0))))))
+            .child(div().w_full().text_color(if hand::own() { c("hi") } else { plain() }).font_family(common::sans()).font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::BOLD)).text_size(p(13.0)).text_center().line_height(p(16.0)).child(b.name.clone()))
             .child(div().w_full().text_color(art::bright(q)).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).text_center().line_height(p(16.0)).child(line))
             .children(star.map(|star| div().absolute().top(p(5.0)).right(p(7.0)).child(star)))
-            .when(rare, |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(8.06)).line_height(p(18.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12))))
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q).shadow(vec![light(q.opacity(0.8), 10.0)]))
+            .when(rare && hand::own(), |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).text_color(c("amber")).text_size(p(10.0)).line_height(p(14.0)).font_weight(FontWeight::BOLD).child(t("badges.rareTag"))))
+            .when(rare && !hand::own(), |d| d.child(div().absolute().top(p(6.0)).left(p(6.0)).px(p(4.0)).bg(q.opacity(0.3)).text_color(white()).text_size(p(8.06)).line_height(p(18.0)).font_weight(FontWeight::EXTRA_BOLD).child(orbiterm_ui::shape::spaced(&t("badges.rareTag"), 0.12))))
+            .when(!hand::own(), |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(3.0)).bg(q).shadow(vec![light(q.opacity(0.8), 10.0)])))
             .child(spot.mark(px(1.0)))
             .tooltip_show_delay(Duration::ZERO)
             .tooltip(hover(spot, move |cx| {
@@ -379,7 +396,7 @@ impl Inventory {
             .rounded(p(8.0))
             .border_1()
             .border_dashed()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(hand::either(0.45, 0.1)))
             .text_color(c("txt2"))
             .font_family(common::sans())
             .child(div().min_w_0().child(common::rich(&t("badges.guest"), FontWeight::BOLD)))
@@ -391,18 +408,25 @@ impl Render for Inventory {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (wide, is_self) = (self.width.get(), self.is_self);
         let one = p(1.0).to_pixels(window.rem_size()).as_f32();
-        let gold = Hsla::from(rgb(0xffd23f));
-        let look = || words::Look { family: common::sans(), size: 13.0 * one, weight: FontWeight::NORMAL, apart: 0.0, tall: 18.0 / 13.0, shades: vec![words::Shade { down: 0.0, blur: 6.0 * one, color: gold.opacity(0.8) }], blur: 0.0, fine: 1.0 };
+        let gold = if hand::own() { c("amber") } else { rgb(0xffd23f).into() };
+        let look = || words::Look { family: common::sans(), size: 13.0 * one, weight: FontWeight::NORMAL, apart: 0.0, tall: 18.0 / 13.0, shades: if hand::own() { Vec::new() } else { vec![words::Shade { down: 0.0, blur: 6.0 * one, color: gold.opacity(0.8) }] }, blur: 0.0, fine: 1.0 };
         let star = self.star.words(("star", 0), &[("★".to_owned(), gold)], look, one, window).view(words::Pose::default());
         let mut star = Some(star.into_any_element());
         let all = self.store.read(cx);
         let mine = all.mine();
         let data = if is_self { mine } else { all.others.get(&self.owner).map(|(_, v)| v) };
         let note = |text: String| div().px(p(8.0)).py(p(18.0)).text_color(c("dim")).font_family(common::sans()).child(text);
+        // The page puts it in a box; in the two themes its title stands in that box's frame, so it brings the box itself.
+        let column = Column::of_page(hand::on());
+        let boxed = |inside: Div, head: Option<Div>| match head {
+            _ if !hand::own() => inside,
+            Some(head) => column.boxed().px(p(20.0)).pb(p(16.0)).child(head).child(inside),
+            None => crate::stats::boxed(hand::on()).px(p(20.0)).pt(p(14.0)).pb(p(16.0)).child(inside),
+        };
         let root = div().relative().flex().flex_col().min_w_0().child(common::measure(&self.width));
-        let Some(data) = data else { return root.child(note(t("badges.loading"))) };
+        let Some(data) = data else { return boxed(root.child(note(t("badges.loading"))), None) };
         if data.get("error").is_some() {
-            return root.child(note(t("badges.unavailable")));
+            return boxed(root.child(note(t("badges.unavailable"))), None);
         }
         let signed_in = data.get("signedIn").and_then(Value::as_bool) != Some(false);
         let shown = if is_self { all.shown() } else { opt(data, "featured") };
@@ -417,29 +441,33 @@ impl Render for Inventory {
         let n = badges.len();
         let hint = (n > 0 && signed_in).then(|| t(if is_self { "badges.hintMine" } else { "badges.hintTheirs" }));
         let head = self.head.clone().and_then(|h| h(wide, window, cx));
+        let title = tp("badges.title", &[("n", &n.to_string())]);
         // With the pill of who sees them all stand on one middle, else on one line.
-        let bar = div()
+        let usual = |hint: Option<String>, head: Option<AnyElement>| div()
             .flex()
             .map(|d| if head.is_some() { d.items_center().gap(p(8.0)) } else { d.items_end().gap(p(12.0)) })
             .mb(p(14.0))
-            .child(orbiterm_ui::shape::spaced(&tp("badges.title", &[("n", &n.to_string())]), 0.16).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).line_height(p(14.0)))
+            .child(orbiterm_ui::shape::spaced(&title, 0.16).text_color(c("accent")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(11.0)).line_height(p(14.0)))
             .child(div().flex_1().min_w_0().min_h(p(18.0)).text_color(c("txt3")).font_family(common::sans()).text_size(p(13.0)).line_height(p(18.0)).children(hint))
             .children(head);
+        let (over, bar) = if hand::own() { (Some(column.head_with(&title, hint.map(IntoElement::into_any_element), head).mb(p(10.0))), None) } else { (None, Some(usual(hint, head))) };
         let guest = (is_self && !signed_in).then(|| self.guest(cx));
         // As many columns as fit, each at least 124 wide.
         let columns = ((wide + 8.0) / 132.0).floor().max(1.0) as u16;
         let tiles: Vec<AnyElement> = badges.into_iter().map(|b| (shown.as_deref() == Some(&b.id), b)).map(|(shown, b)| self.tile(b, star.take_if(|_| shown), is_self && signed_in, cx)).collect();
         let body = if !tiles.is_empty() {
-            Some(div().grid().grid_cols(columns).gap(p(8.0)).children(tiles))
+            Some(div().grid().grid_cols(columns).gap(p(hand::either(8.0, 4.0))).children(tiles))
         } else if signed_in {
             Some(note(t(if is_self { "badges.noneYet" } else { "badges.none" })))
         } else {
             None
         };
-        root.children(guest)
+        let inside = root
+            .children(guest)
             .when(is_self, |d| d.child(self.medal.clone()))
-            .child(bar)
+            .children(bar)
             .child(div().opacity(if self.dim { 0.42 } else { 1.0 }).transition(orbiterm_ui::motion::ms(200).calm()).children(up_next).when(wide > 0.0, |d| d.children(body)))
-            .children(self.menu.as_ref().map(|(m, _)| m.clone()))
+            .children(self.menu.as_ref().map(|(m, _)| m.clone()));
+        boxed(inside, over)
     }
 }

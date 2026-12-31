@@ -9,6 +9,7 @@ use orbiterm_base::t;
 use orbiterm_notes::markdown::{self, Link};
 use orbiterm_notes::secrets;
 use orbiterm_notes::util::{len16, slice16};
+use orbiterm_ui::hand::{self, Looks};
 
 /// What the box is for: a place in a block's text, and the link there.
 #[derive(Clone)]
@@ -78,7 +79,7 @@ impl NoteEditor {
             _ => {}
         });
         input.update(cx, |i, cx| {
-            i.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() });
+            i.set_editor_style(hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() }));
             i.focus(window, cx);
             i.select_all(window, cx);
         });
@@ -164,7 +165,8 @@ impl NoteEditor {
     /// The box at a link or at chosen words: the address in `input` (and whether it is a wrong one), or what can be done.
     fn link_box(&self, input: Option<(Entity<InputState>, bool)>, at: LinkAt, cx: &mut Context<Self>) -> Stateful<Div> {
         let btn = |id: &'static str, label: String| {
-            div().id(id).flex().items_center().flex_none().gap(pt(6.0)).px(pt(8.0)).py(pt(4.0)).rounded(pt(5.0)).cursor_pointer().whitespace_nowrap().aria_label(label.clone()).text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi"))).child(label)
+            let d = div().id(id).flex().items_center().flex_none().gap(pt(6.0)).px(pt(8.0)).py(pt(4.0)).rounded(pt(5.0)).cursor_pointer().whitespace_nowrap().aria_label(label.clone());
+            if hand::own() { crate::pop::band_key(d) } else { d.text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi"))) }.child(label)
         };
         let unlink = |cx: &mut Context<Self>, at: LinkAt| btn("link-off", t("notes.link.unlink")).on_click(cx.listener(move |this, _, window, cx| this.relink(&at, "", window, cx)));
         let row = div()
@@ -177,9 +179,10 @@ impl NoteEditor {
             .max_w(px(420.0 * self.unit))
             .rounded(pt(8.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(crate::pop::ground())
             .shadow(vec![BoxShadow::new(px(0.0), pt(10.0), black().opacity(0.55)).blur_radius(pt(30.0))])
+            .as_float()
             .font_family(orbiterm_ui::mono())
             .text_size(pt(12.0))
             .line_height(crate::line_px(12.0, 1.3))
@@ -202,8 +205,9 @@ impl NoteEditor {
                         .px(pt(8.0))
                         .rounded(pt(5.0))
                         .border_1()
-                        .border_color(c(if bad { "red" } else { "accent" }))
-                        .bg(black().opacity(0.3))
+                        .border_color(if bad { c("red") } else { hand::either(c("accent"), hand::on()) })
+                        .bg(hand::well(0.3))
+                        .as_field()
                         .text_color(c("hi"))
                         .id("link-field")
                         .role(Role::Group)
@@ -224,7 +228,7 @@ impl NoteEditor {
                         .px(pt(8.0))
                         .py(pt(4.0))
                         .cursor_pointer()
-                        .text_color(c("accent"))
+                        .text_color(c(hand::either("accent", "sky")))
                         .aria_label(if hidden { t("notes.link.aria") } else { shown })
                         .when(hidden, |d| d.w(em(12.0)).h(em(0.9)).my(em(0.3)).mx(em(0.6)).rounded(em(0.4)).bg(ca("txt", 0.22)))
                         .when(!hidden, |d| d.tooltip(orbiterm_ui::tip(secrets::veil(&href))))
@@ -240,7 +244,7 @@ impl NoteEditor {
             (None, None) => row.child(
                 btn("link-make", t("notes.link.link"))
                     .gap(pt(13.2))
-                    .child(div().text_color(c("dim")).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }))
+                    .child(div().text_color(c(hand::either("dim", "txt3"))).child(if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl+K" }))
                     .on_click(cx.listener(|this, _, window, cx| this.open_link(window, cx))),
             ),
         }

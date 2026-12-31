@@ -9,7 +9,7 @@ struct U {
   opacity: f32,
   mask: f32,
   radius: f32,
-  pad0: f32,
+  gap: f32,
   pad1: f32,
   pad2: f32,
   pal: array<vec4<f32>, 6>,
@@ -93,6 +93,10 @@ fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half = u.res * 0.5;
     let e = abs(px - half) - (half - vec2<f32>(u.radius));
     keep = keep * clamp(0.5 - (length(max(e, vec2<f32>(0.0))) + min(max(e.x, e.y), 0.0) - u.radius), 0.0, 1.0);
+  }
+  if (u.gap > 0.0) {
+    let within = fract(frag.xy / (u.gap * vec2<f32>(6.0, 8.0)));
+    keep = keep * step(within.x, 5.0 / 6.0) * step(within.y, 7.0 / 8.0);
   }
   return out * keep;
 }

@@ -14,6 +14,8 @@ use orbiterm_model::chats_view::{self as view, Empty, FolderSection, ListView, P
 use orbiterm_model::sidebar::{RowView, SidebarModel, TermView};
 use orbiterm_model::streamer;
 use orbiterm_model::trash::{self, Roots};
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::{self, Hand};
 use orbiterm_ui::{modes, party};
 use orbiterm_ui_git as git;
 use std::cell::{Cell, RefCell};
@@ -24,6 +26,7 @@ use std::time::{Duration, Instant};
 mod cards;
 mod controls;
 mod moves;
+mod own;
 mod renaming;
 mod saved;
 pub use cards::bars;
@@ -551,7 +554,7 @@ impl ChatsView {
 impl ChatsView {
     /// The panel's tag and the buttons in its header.
     fn title_bar(&self, cx: &Context<Self>) -> (Stateful<Div>, Vec<AnyElement>) {
-        let button = |id: &'static str, sign: &str, label: String| {
+        let button = |id: &'static str, sign: &'static str, label: String| {
             div()
                 .id(id)
                 .group(id)
@@ -561,21 +564,21 @@ impl ChatsView {
                 .justify_center()
                 .w(em(2.0))
                 .h_full()
-                .cursor(ui::shape::pointer())
-                .hover(|s| s.bg(ca("accent", 0.14)))
+                .cursor(shape::pointer())
+                .when(!hand::own(), |d| d.hover(|s| s.bg(hand::touch(0.14))))
                 .aria_label(label.clone())
                 .tooltip(ui::tip(label))
-                .child(saved::sign(sign, 1.15, c("txt3")).group_hover(id, |s| s.text_color(c("hi"))))
+                .child(saved::sign(sign, 1.15, c(if hand::own() { "txt2" } else { "txt3" })).group_hover(id, |s| s.text_color(if hand::own() { hand::on() } else { c("hi") })))
         };
         let find = tp("chats.find.title", &[("key", if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" })]);
         let buttons = vec![
             button("chats-find", icons::FIND, find).on_click(cx.listener(|this, _, window, cx| this.find(window, cx))).into_any_element(),
             button("chats-open", icons::FOLDER_PLUS, t("chats.open.title")).mr(em(0.3)).on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))).into_any_element(),
         ];
-        let tag = ui::shape::tag_filled(t("chats.tag"), Some(1))
+        let tag = if hand::own() { div().child(hand::Header::new(t("chats.tag")).title()) } else { shape::tag_filled(t("chats.tag"), Some(1)).hover(|s| s.bg(c("accent-soft"))) };
+        let tag = tag
             .id("chats-tag")
-            .cursor(ui::shape::pointer())
-            .hover(|s| s.bg(c("accent-soft")))
+            .cursor(shape::pointer())
             .aria_label(self.fold_hint(cx))
             .tooltip(ui::tip(self.fold_hint(cx)))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_saved(cx)));
@@ -608,7 +611,7 @@ impl Render for ChatsView {
         self.keyboard = self.focus.is_focused(window) && self.menu.is_none();
         let writes = self.search.read(cx).focus_handle(cx).is_focused(window);
         // The field paints itself with the page's own colours otherwise, not the theme's.
-        self.search.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: c("dim"), background: black().opacity(0.004), border: black().opacity(0.004), ..InputEditorStyle::default() }));
+        self.search.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c("txt"), muted_foreground: c("dim"), background: black().opacity(0.004), border: black().opacity(0.004), ..InputEditorStyle::default() })));
         let all = self.hub.read(cx).sessions();
         let (live, any) = (all.iter().filter(|s| s.live).count(), !all.is_empty());
         let need = all.iter().filter(|s| s.status == "waiting").count();
@@ -640,7 +643,8 @@ impl Render for ChatsView {
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
             .children(self.saved_shown.then(|| self.saved(cx)));
         let (tag, buttons) = self.title_bar(cx);
-        ui::panel_with(tag, meta, buttons)
+        let panel = if hand::own() { ui::panel_of(hand::Header::of(tag).meta(one_line(meta)).tools(buttons)) } else { ui::panel_with(tag, meta, buttons) };
+        panel
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))

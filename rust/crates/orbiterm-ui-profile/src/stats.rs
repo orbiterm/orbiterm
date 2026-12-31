@@ -13,6 +13,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{dates, t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::hand::{self, Column};
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::{c, ca, fmt, mono, sysmono, tip};
 use serde_json::Value;
@@ -27,11 +28,28 @@ const FIRE: i64 = 5 * H;
 /// A small capital label of a part ("TODAY", "THIS WEEK").
 pub fn label(text: impl Into<SharedString>) -> Div {
     let text: SharedString = text.into();
+    if hand::own() {
+        return orbiterm_ui::shape::spaced(&text, 0.04).text_color(c("txt3")).font_family(mono()).text_size(u(11.0)).line_height(u(16.0));
+    }
     orbiterm_ui::shape::spaced(&text, 0.16).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0))
 }
 
 /// A part's heading (`.pp-h`, `.ps-ch`): the accent, bold, small, with a quiet note after it.
 pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
+    if hand::own() {
+        let (text, note): (SharedString, _) = (text.into(), note.map(|n| div().min_w_0().text_color(c("txt3")).font_weight(FontWeight::NORMAL).child(n)));
+        return div()
+            .flex()
+            .items_center()
+            .gap(u(8.0))
+            .text_color(hand::heading(c("accent")))
+            .font_family(mono())
+            .font_weight(FontWeight::BOLD)
+            .text_size(u(12.0))
+            .line_height(u(18.0))
+            .child(orbiterm_ui::shape::spaced(&text, if hand::blocks() { 0.14 } else { 0.04 }).flex_none())
+            .children(note);
+    }
     // The note's own letters make the line a pixel taller.
     let tall = if note.is_some() { 15.0 } else { 14.0 };
     div()
@@ -48,7 +66,10 @@ pub fn heading(text: impl Into<SharedString>, note: Option<String>) -> Div {
 
 /// A dark box edged in the rank's colour.
 pub fn boxed(rc: Hsla) -> Div {
-    div().flex().flex_col().min_w_0().border_1().border_color(rc.opacity(0.2)).rounded(u(4.0)).bg(black().opacity(0.28))
+    if hand::own() {
+        return div().flex().flex_col().min_w_0().border_1().border_color(orbiterm_ui::line()).bg(hand::page_box());
+    }
+    div().flex().flex_col().min_w_0().border_1().border_color(rc.opacity(0.2)).rounded(u(4.0)).bg(orbiterm_ui::hand::well(0.28))
 }
 
 fn dur(sec: i64) -> String {
@@ -152,8 +173,8 @@ fn dashes(color: Hsla) -> impl IntoElement {
 /// Four boxes side by side, two by two in a narrow box.
 fn four(cells: [Div; 4], rc: Hsla, wide: f32) -> Div {
     let narrow = wide <= 520.0;
-    let edge = rc.opacity(0.2);
-    div().grid().grid_cols(if narrow { 2 } else { 4 }).border_b_1().border_color(edge).children(cells.into_iter().enumerate().map(|(i, cell)| {
+    let edge = if hand::own() { orbiterm_ui::hair() } else { rc.opacity(0.2) };
+    div().grid().grid_cols(if narrow { 2 } else { 4 }).when(!hand::own(), |d| d.border_b_1()).border_color(edge).children(cells.into_iter().enumerate().map(|(i, cell)| {
         cell.flex()
             .flex_col()
             .gap(u(2.0))
@@ -201,10 +222,11 @@ impl Hours<'_> {
             streak.push(tp("profile.stats.longest", &[("weeks", &plural("profile.stats.weeks", longest))]));
         }
         let cell = |name: String, value: String, note: Div| {
+            let (weight, size, high, small) = if hand::own() { (FontWeight::BOLD, 18.0, 24.0, 11.5) } else { (FontWeight::SEMIBOLD, 22.0, 26.0, 13.0) };
             div()
-                .child(orbiterm_ui::shape::spaced(&name, 0.16).text_color(c("txt3")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)))
-                .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(22.0)).line_height(u(26.0)).font_features(common::tabular()).whitespace_nowrap().child(value))
-                .child(note.text_size(u(13.0)).line_height(u(18.0)))
+                .child(label(name))
+                .child(div().text_color(c("hi")).font_weight(weight).text_size(u(size)).line_height(u(high)).font_features(common::tabular()).whitespace_nowrap().child(value))
+                .child(note.text_size(u(small)).line_height(u(18.0)))
         };
         let quiet = |d: Div| div().text_color(c("txt3")).child(d);
         four(
@@ -242,6 +264,10 @@ impl Hours<'_> {
                 (t(if self.is_self { "profile.stats.yourWeeks" } else { "profile.stats.weeks.title" }), body)
             }
         };
+        let note = t("profile.stats.hoursADay");
+        if hand::own() {
+            return self.in_frame(strip, &title, note, who, body);
+        }
         let dim = |id: &'static str, d: Div| d.id(id).opacity(if self.dim { 0.42 } else { 1.0 }).transition(ms(200).calm());
         boxed(self.rc)
             .relative()
@@ -250,7 +276,23 @@ impl Hours<'_> {
             .line_height(u(18.0))
             .child(common::measure(self.width))
             .children(strip.map(|s| dim("strip", s)))
-            .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(t("profile.stats.hoursADay"))).flex_1()).children(who)).child(dim("body", body)))
+            .child(div().px(u(20.0)).py(u(14.0)).child(div().flex().items_center().gap(u(8.0)).mb(u(8.0)).child(heading(title, Some(note)).flex_1()).children(who)).child(dim("body", body)))
+    }
+
+    /// The box in the two themes: the weeks' title stands in the line between the four numbers and the bars.
+    fn in_frame(&self, strip: Option<Div>, title: &str, note: String, who: Option<AnyElement>, body: Div) -> Div {
+        let column = Column::of_page(c("amber"));
+        let faint = if self.dim { 0.6 } else { 1.0 };
+        let head = column.head_with(title, Some(note.into_any_element()), who).mb(u(10.0));
+        let whole = if strip.is_some() { boxed(self.rc).relative() } else { column.boxed() };
+        let below = strip.is_some();
+        whole
+            .font_family(sans())
+            .text_size(u(13.0))
+            .line_height(u(18.0))
+            .child(common::measure(self.width))
+            .children(strip.map(|s| s.opacity(faint)))
+            .child(div().px(u(20.0)).pb(u(14.0)).when(below && hand::characters(), |d| d.mt(u(-13.0))).when(below && hand::blocks(), |d| d.pt(u(8.0))).child(head).child(body.opacity(faint)))
     }
 }
 
@@ -291,7 +333,7 @@ fn records(seconds: &[Option<i64>], data: &Value, is_self: bool) -> Div {
         }
     }
     let body = if parts.is_empty() { div().child(t(if is_self { "profile.stats.recordsSelf" } else { "profile.stats.recordsNone" })) } else { dots_apart(parts, 21.0, 4.0, c("dim")) };
-    div().mt(u(10.0)).pt(u(10.0)).border_t_1().border_color(orbiterm_ui::hair()).text_color(c("txt2")).child(body)
+    div().relative().mt(u(10.0)).pt(u(10.0)).when(!hand::own(), |d| d.border_t_1().border_color(orbiterm_ui::hair())).children(hand::parting()).text_color(c("txt2")).child(body)
 }
 
 // ---------- MOST USED AI ----------
@@ -344,7 +386,7 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
     let pct = percents(&items.iter().map(|(a, s)| (*s, *a)).collect::<Vec<_>>());
     let pct_text = |p: i64| if p > 0 { fmt::percent(p as f64 / 100.0, 0) } else { "<1%".to_owned() };
     let sum: f64 = items.iter().map(|(_, s)| s).sum();
-    let stack = div().flex().gap(px(2.0)).h(u(10.0)).mb(u(12.0)).children(items.iter().map(|(a, s)| {
+    let stack = div().flex().gap(px(hand::either(2.0, 0.0))).h(u(10.0)).mb(u(12.0)).children(items.iter().map(|(a, s)| {
         div().id(AIS[*a].0).h_full().min_w(px(3.0)).rounded(u(3.0)).bg(c(AIS[*a].2)).w(relative((*s / sum) as f32)).tooltip(tip(format!("{} · {}", AIS[*a].1, xp::hours(*s as i64))))
     }));
     let rows = div().flex().flex_col().gap(u(6.0)).children(items.iter().enumerate().map(|(i, (a, s))| {
@@ -354,8 +396,8 @@ pub fn ai_block(data: Option<&Value>, failed: bool, is_self: bool, who: Option<A
             .gap(u(10.0))
             .text_size(u(13.0))
             .line_height(u(18.0))
-            .child(div().size(u(10.0)).rounded(u(2.0)).bg(c(AIS[*a].2)).flex_none())
-            .child(orbiterm_ui::one_line(AIS[*a].1).flex_1().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
+            .child(div().size(u(hand::either(10.0, 8.0))).rounded(u(2.0)).bg(c(AIS[*a].2)).flex_none())
+            .child(orbiterm_ui::one_line(AIS[*a].1).flex_1().text_color(c("hi")).font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::BOLD)))
             .font_features(common::tabular())
             .child(div().w(u(44.0)).text_right().text_color(c("hi")).child(pct_text(pct[i])))
             .child(div().flex_none().w(u(56.0)).text_right().text_color(c("txt3")).child(xp::hours(*s as i64)))
@@ -389,9 +431,9 @@ pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
         .collect();
     list.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then((n(&a.0["progress"], "next") - n(&a.0["progress"], "value")).partial_cmp(&(n(&b.0["progress"], "next") - n(&b.0["progress"], "value"))).unwrap_or(std::cmp::Ordering::Equal)));
     list.truncate(3);
-    let head = label(t("profile.stats.upNext")).text_color(c("txt2"));
+    let head = label(t("profile.stats.upNext")).text_color(c(hand::either("txt2", "txt3")));
     // Beside the three when there is room, over them when not.
-    let (beside, stacked) = (wide > 820.0, wide <= 520.0);
+    let (beside, stacked) = (wide > 820.0, wide <= hand::either(520.0, 660.0));
     let root = div().flex().mb(u(18.0)).map(|d| if beside { d.items_center().gap(u(28.0)) } else { d.flex_col().gap(u(12.0)) });
     let head = head.flex_none().when(beside, |d| d.w(u(88.0)));
     if list.is_empty() {
@@ -436,7 +478,10 @@ pub fn up_next(mine: Option<&Value>, wide: f32, cx: &mut App) -> Option<Div> {
                                 .child(div().min_w_0().whitespace_nowrap().text_color(c("txt2")).child(StyledText::new(text).with_highlights([(bold, HighlightStyle { color: Some(c("hi")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
                                 .child(div().ml_auto().flex_none().whitespace_nowrap().text_color(c("txt2")).text_size(u(12.0)).font_features(common::tabular()).child(crate::badges::amount(&bd["progress"]))),
                         )
-                        .child(div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q))),
+                        .child(match hand::bar(pct as f32, q, hand::RAIL) {
+                            Some(own) => div().h(u(6.0)).w_full().child(own),
+                            None => div().h(u(6.0)).w_full().rounded(u(3.0)).bg(q.opacity(0.16)).child(div().h_full().w(relative(pct as f32)).rounded(u(3.0)).bg(q)),
+                        }),
                 )
         })
         .collect();

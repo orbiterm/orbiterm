@@ -4,6 +4,7 @@ use crate::accounts_pop::badge;
 use crate::kit::{sans, u};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{c, ca, shape};
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -84,7 +85,7 @@ impl Render for AcctMenu {
                 .role(Role::MenuItem)
                 .aria_label(row.label.clone())
                 .text_color(if row.bad { c("red-soft") } else { c("txt") })
-                .when(self.picked == Some(i), |d| d.bg(ca("accent", 0.14)).text_color(if row.bad { c("red-soft") } else { c("hi") }))
+                .when(self.picked == Some(i), |d| d.bg(hand::pick(0.14)).text_color(if row.bad { c("red-soft") } else { c("hi") }).when(hand::own(), |d| if row.bad { d.bg(hand::pick(0.0)) } else { d.as_picked() }))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.picked = Some(i);
@@ -120,9 +121,10 @@ impl Render for AcctMenu {
             .flex_col()
             .rounded(u(8.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(ca("surface", 0.97))
             .shadow(vec![BoxShadow { color: black().opacity(0.55), offset: point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(0.0), inset: false }])
+            .when(hand::own(), |d| d.p(u(3.0)).shadow(Vec::new()).as_float())
             .font_family(sans())
             .text_size(u(13.0))
             .children(rows);

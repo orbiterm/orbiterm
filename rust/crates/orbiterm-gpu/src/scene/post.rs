@@ -1,11 +1,13 @@
+use super::cells::{CellPipes, CellSteps, Cells, FRAME, OVER_CELLS};
 use super::frame::GlobalsU;
+use super::util::Later;
 use super::{RenderTarget, Renderer, Scene, Settings, ToneMapping};
 use crate::{Gpu, camera::Camera};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
-const POST_WGSL: &str = include_str!("post.wgsl");
+pub(super) const POST_WGSL: &str = include_str!("post.wgsl");
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// UnrealBloomPass parameters (three's: strength, radius, threshold; 5 mips).
@@ -18,22 +20,25 @@ pub struct Bloom {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct PostP {
-    a: [f32; 4],
-    b: [f32; 4],
-    c: [f32; 4],
-    k: [[f32; 4]; 12],
+pub(super) struct PostP {
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+    pub c: [f32; 4],
+    pub k: [[f32; 4]; 12],
 }
 
 /// What the targets were made for: with anything else they are made again.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Made {
+    /// The frame's, and the one the scene is drawn at.
+    frame: (u32, u32),
     size: (u32, u32),
     msaa: u32,
     bloom: Option<Bloom>,
     tone: ToneMapping,
     exposure: f32,
     srgb: bool,
+    cells: Option<Cells>,
 }
 
 struct Chain {
@@ -48,6 +53,7 @@ struct Post {
     globals: wgpu::BindGroup,
     bloom: Vec<Step>,
     out: wgpu::BindGroup,
+    cells: Option<CellSteps>,
 }
 
 struct Step {
@@ -58,8 +64,9 @@ struct Step {
     add: bool,
 }
 
-struct Pipes {
+pub(super) struct Pipes {
     layout: wgpu::BindGroupLayout,
+    pipe_layout: wgpu::PipelineLayout,
     g0: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dummy: wgpu::TextureView,
@@ -71,17 +78,19 @@ struct Pipes {
 }
 
 /// three's EffectComposer with RenderPass, optional UnrealBloomPass and OutputPass: scene to an HDR target, bloom, then
-/// tone mapping and sRGB into the frame.
+/// tone mapping and sRGB into the frame, which can then be cut into cells ([`Cells`]).
 pub struct Composer {
     pub bloom: Option<Bloom>,
+    /// The finished picture is cut into cells.
+    pub cells: Option<Cells>,
     pub settings: Settings,
     /// Seconds, given to custom shaders as `G.time`.
     pub time: f32,
     gpu: Arc<Gpu>,
     chain: Option<Chain>,
-    pipes: Option<Pipes>,
-    /// The post pipelines are made on another thread; they arrive here.
-    pipes_rx: Option<std::sync::mpsc::Receiver<Pipes>>,
+    pipes: Later<Pipes>,
+    /// Made the first time a picture of cells is asked for.
+    cell_pipes: Later<CellPipes>,
 }
 
 fn blur_kernel(radius: usize) -> (f32, Vec<(f32, f32)>) {
@@ -158,16 +167,17 @@ impl Pipes {
             blur: mk("fs_blur", HDR, None),
             comp: mk("fs_comp", HDR, None),
             add: mk("fs_copy", HDR, Some(wgpu::BlendState { color: one, alpha: one })),
-            out: mk("fs_out", wgpu::TextureFormat::Bgra8Unorm, None),
+            out: mk("fs_out", FRAME, None),
             layout,
+            pipe_layout,
             g0,
             sampler,
-            dummy: target(gpu, 1, 1),
+            dummy: target(gpu, 1, 1, HDR),
         }
     }
 
     /// A pass's parameters and the pictures it reads.
-    fn input(&self, gpu: &Gpu, params: &PostP, pictures: &[&wgpu::TextureView]) -> wgpu::BindGroup {
+    pub(super) fn input(&self, gpu: &Gpu, params: &PostP, pictures: &[&wgpu::TextureView]) -> wgpu::BindGroup {
         let params = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("post params"),
             contents: bytemuck::bytes_of(params),
@@ -199,6 +209,7 @@ impl Post {
             globals,
             bloom: made.bloom.map_or_else(Vec::new, |b| Self::bloom(gpu, pipes, b, made.size, hdr)),
             out: pipes.input(gpu, &Zeroable::zeroed(), &[hdr]),
+            cells: None,
         }
     }
 
@@ -207,12 +218,12 @@ impl Post {
         let half = |v: u32| ((v as f32 / 2.0).round() as u32).max(1);
         let mut size = (half(size.0), half(size.1));
         let all = PostP { a: [b.threshold, 0.01, b.strength, b.radius], ..Zeroable::zeroed() };
-        let bright = target(gpu, size.0, size.1);
+        let bright = target(gpu, size.0, size.1, HDR);
         let mut steps = vec![Step { pipe: pipes.high.clone(), input: pipes.input(gpu, &all, &[hdr]), target: bright.clone(), add: false }];
         let mut input = bright;
         let (mut across, mut done) = (None, vec![]);
         for radius in [6usize, 10, 14, 18, 22] {
-            let (h, v) = (target(gpu, size.0, size.1), target(gpu, size.0, size.1));
+            let (h, v) = (target(gpu, size.0, size.1, HDR), target(gpu, size.0, size.1, HDR));
             let (center, pairs) = blur_kernel(radius);
             let mut p = PostP { c: [center, pairs.len() as f32, 0.0, 0.0], ..Zeroable::zeroed() };
             for (k, (o, w)) in p.k.iter_mut().zip(pairs) {
@@ -238,15 +249,15 @@ impl Post {
     }
 }
 
-fn target(gpu: &Gpu, w: u32, h: u32) -> wgpu::TextureView {
+pub(super) fn target(gpu: &Gpu, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu::TextureView {
     gpu.device
         .create_texture(&wgpu::TextureDescriptor {
-            label: Some("bloom"),
+            label: Some("post"),
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: HDR,
+            format,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
@@ -254,7 +265,7 @@ fn target(gpu: &Gpu, w: u32, h: u32) -> wgpu::TextureView {
 }
 
 /// One triangle over the whole of `target`.
-fn pass(encoder: &mut wgpu::CommandEncoder, pipe: &wgpu::RenderPipeline, globals: &wgpu::BindGroup, input: &wgpu::BindGroup, target: &wgpu::TextureView, add: bool) {
+pub(super) fn pass(encoder: &mut wgpu::CommandEncoder, pipe: &wgpu::RenderPipeline, globals: &wgpu::BindGroup, input: &wgpu::BindGroup, target: &wgpu::TextureView, add: bool) {
     let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("post"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -277,7 +288,7 @@ fn pass(encoder: &mut wgpu::CommandEncoder, pipe: &wgpu::RenderPipeline, globals
     rp.draw(0..3, 0..1);
 }
 
-fn make_pipeline(
+pub(super) fn make_pipeline(
     gpu: &Gpu,
     module: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
@@ -305,7 +316,7 @@ fn make_pipeline(
 
 impl Composer {
     pub fn new(renderer: &Renderer, settings: Settings, bloom: Option<Bloom>) -> Composer {
-        Composer { bloom, settings, time: 0.0, gpu: renderer.gpu().clone(), chain: None, pipes: None, pipes_rx: None }
+        Composer { bloom, cells: None, settings, time: 0.0, gpu: renderer.gpu().clone(), chain: None, pipes: Later::default(), cell_pipes: Later::default() }
     }
 
     /// Gives the targets' memory back while nobody sees the picture; the next `render` makes them again.
@@ -316,30 +327,20 @@ impl Composer {
     }
 
     /// The targets for this size, and what the passes bind as soon as their pipelines are there.
-    fn ensure(&mut self, size: (u32, u32)) {
+    fn ensure(&mut self, frame: (u32, u32)) {
         let s = &self.settings;
-        let made = Made { size, msaa: if s.msaa > 1 { 4 } else { 1 }, bloom: self.bloom, tone: s.tone_mapping, exposure: s.exposure, srgb: s.srgb_output };
+        let size = self.cells.as_ref().map_or(frame, |c| c.under(frame));
+        let made = Made { frame, size, cells: self.cells.clone(), msaa: if s.msaa > 1 { 4 } else { 1 }, bloom: self.bloom, tone: s.tone_mapping, exposure: s.exposure, srgb: s.srgb_output };
         if self.chain.as_ref().is_none_or(|c| c.made != made) {
-            self.chain = Some(Chain { made, hdr: RenderTarget::new(&self.gpu, size.0, size.1, true, made.msaa), post: None });
+            let hdr = RenderTarget::new(&self.gpu, size.0, size.1, true, made.msaa);
+            self.chain = Some(Chain { made, hdr, post: None });
         }
-        if self.pipes.is_none() {
-            let rx = self.pipes_rx.get_or_insert_with(|| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                let gpu = self.gpu.clone();
-                self.gpu.compile(
-                    move || Pipes::new(&gpu),
-                    move |p| {
-                        let _ = tx.send(p);
-                    },
-                );
-                rx
-            });
-            self.pipes = rx.try_recv().ok();
-        }
-        if let (Some(p), Some(c)) = (&self.pipes, &mut self.chain)
-            && c.post.is_none()
-        {
-            c.post = Some(Post::new(&self.gpu, p, &c.made, &c.hdr.color_view));
+        let (Some(p), Some(c)) = (self.pipes.get(&self.gpu, Pipes::new), &mut self.chain) else { return };
+        let post = c.post.get_or_insert_with(|| Post::new(&self.gpu, p, &c.made, &c.hdr.color_view));
+        if let Some(cells) = c.made.cells.as_ref().filter(|_| post.cells.is_none()) {
+            let layout = p.pipe_layout.clone();
+            let own = self.cell_pipes.get(&self.gpu, move |gpu| CellPipes::new(gpu, &layout));
+            post.cells = own.map(|own| CellSteps::new(&self.gpu, p, own, cells, frame));
         }
     }
 
@@ -363,14 +364,22 @@ impl Composer {
         s.srgb_output = false;
         s.exposure = 1.0;
         s.clear = s.clear.or(Some(([0.0; 3], 0.0)));
+        s.layer = self.cells.as_ref().map(|_| 0);
         let complete = renderer.render(encoder, scene, camera, &chain.hdr, &s, self.time);
         // Without the post pipelines the scene has at least asked for its own: they compile beside each other.
-        let (Some(post), Some(pipes)) = (&chain.post, &self.pipes) else { return false };
+        let (Some(post), Some(pipes)) = (&chain.post, self.pipes.made()) else { return false };
         for step in &post.bloom {
             pass(encoder, &step.pipe, &post.globals, &step.input, &step.target, step.add);
         }
         // Tone mapping and sRGB into the frame.
-        pass(encoder, &pipes.out, &post.globals, &post.out, out, false);
-        complete
+        if self.cells.is_none() {
+            pass(encoder, &pipes.out, &post.globals, &post.out, out, false);
+            return complete;
+        }
+        let Some(cells) = &post.cells else { return false };
+        pass(encoder, &pipes.out, &post.globals, &post.out, &cells.flat, false);
+        cells.draw(encoder, &post.globals, out);
+        let over = Settings { clear: None, msaa: 1, layer: Some(OVER_CELLS), ..self.settings.clone() };
+        renderer.render_to_view(encoder, scene, camera, out, size, FRAME, &over, self.time) && complete
     }
 }

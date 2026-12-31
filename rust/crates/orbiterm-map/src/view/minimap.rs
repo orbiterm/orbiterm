@@ -38,8 +38,8 @@ impl MapView {
                 .collect();
             prims.push(Prim::Line(pts, col(n.hue, 0.35), false));
         }
-        for (st, (_, hex)) in w.stations.iter().zip(CATS) {
-            prims.push(Prim::Quad(cx0 + st.pos.x * s - 2.0, cy0 + st.pos.z * s - 2.0, 4.0, 4.0, hsl(hex, 1.0)));
+        for st in &w.stations {
+            prims.push(Prim::Quad(cx0 + st.pos.x * s - 2.0, cy0 + st.pos.z * s - 2.0, 4.0, 4.0, col(st.col, 1.0)));
         }
         let lane: Vec<_> = w.ships.iter().filter(|s| s.on_lane()).collect();
         if !lane.is_empty() {
@@ -91,6 +91,11 @@ impl MapView {
             .border_1()
             .border_color(ca("accent", 0.32))
             .bg(ca("bg", 0.74))
+            .map(|d| match hand() {
+                Hand::Usual => d,
+                Hand::Characters => d.border_color(hair()).bg(over_map()),
+                Hand::Blocks => d.border_color(line()).bg(c("panel")),
+            })
             .overflow_hidden()
             .cursor(CursorStyle::Crosshair);
         let m = m.child(
@@ -140,7 +145,7 @@ impl MapView {
         let parked = w.sessions.iter().filter(|n| n.dying == 0.0 && n.home_kind == Some(HomeKind::Park)).count() + w.ships.iter().filter(|s| s.dying == 0.0 && s.home_kind == Some("park")).count();
         m.children((parked > 0).then(|| {
             let waiting = w.sessions.iter().any(|n| n.home_kind == Some(HomeKind::Park) && n.status == "waiting");
-            div().absolute().left(pt(4.0)).bottom(pt(2.0)).font_family(fonts::FAMILY).text_size(pt(8.0)).text_color(rgba(if waiting { 0xff2e63ff } else { 0x00e5ffff })).child(i18n::tp("orbit.parked", &[("n", &parked.to_string())]))
+            div().absolute().left(pt(4.0)).bottom(pt(2.0)).font_family(fonts::FAMILY).text_size(pt(8.0)).text_color(rgba(w.pal.colors.state(if waiting { "waiting" } else { "idle" }) << 8 | 0xff)).child(i18n::tp("orbit.parked", &[("n", &parked.to_string())]))
         }))
     }
 }

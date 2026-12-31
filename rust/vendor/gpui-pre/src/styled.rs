@@ -502,6 +502,12 @@ pub trait Styled: Sized {
         self
     }
 
+    /// ORBITERM: frames the element like this instead of with its border.
+    fn rim(mut self, rim: crate::Rim) -> Self {
+        self.style().rim = Some(rim);
+        self
+    }
+
     /// Returns a mutable reference to the text style that has been configured on this element.
     fn text_style(&mut self) -> &mut TextStyleRefinement {
         let style: &mut StyleRefinement = self.style();

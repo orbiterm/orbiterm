@@ -36,7 +36,7 @@ impl EnvEditor {
             }
             BandKind::Held { people } => {
                 if !people.is_empty() {
-                    words.push(kit::faces(&people, 1.25, 2, c("code-bg"), cx).into_any_element());
+                    words.push(kit::faces(&people, 1.25, 2, ground(), cx).into_any_element());
                 }
                 add(btn(("band-save", i), t("env.band.held.save"), Look::Second, os(Size::Sm, Size::Xs)).key(os("\u{2318}S", "Ctrl+S")).click(cx.listener(|this, _, _, cx| this.save(false, cx))));
                 icons::CLOCK
@@ -81,13 +81,13 @@ impl EnvEditor {
                     .px(r(0.5))
                     .py(r(0.125))
                     .rounded(r(0.375))
-                    .bg(ca("deep", 0.5))
+                    .when(!hand::own(), |d| d.bg(ca("deep", 0.5)))
                     .font_family(mono())
                     .font_weight(FontWeight::MEDIUM)
                     .text_size(r(0.75))
                     .text_color(c("txt3"))
                     .tooltip(tip(t("env.band.theirs.peek.help")))
-                    .child(crate::track::tight(theirs, 0.1))
+                    .child(if hand::own() { div().flex().child("[ ").child(theirs).child(" ]") } else { crate::track::tight(theirs, 0.1) })
                     .into_any_element(),
             );
         }
@@ -107,13 +107,13 @@ impl EnvEditor {
             let when = d.at.map(|at| format!(" \u{b7} {}", kit::ago(at))).unwrap_or_default();
             line()
                 .child(div().font_weight(os(FontWeight::SEMIBOLD, FontWeight::BOLD)).text_color(c("txt")).child(d.name.clone()))
-                .child(one_line(format!("{}{when}", d.by)).flex_1().text_color(c(os("dim2", "dim"))))
+                .child(one_line(format!("{}{when}", d.by)).flex_1().text_color(quiet(os("dim2", "dim"))))
                 .child(small(("env-restore", i).into(), t("env.share.deleted.restore"), Look::Second, cx.listener(move |this, _, _, _| this.model.restore(&name, version))))
         });
         let rows: Vec<_> = rows.collect();
         let more = t(if st.show_deleted { "common.close" } else { "env.share.deleted.show" });
         let head = line()
-            .child(div().text_color(c("dim")).child(kit::count("env.share.deleted.summary", st.deleted.len())))
+            .child(div().text_color(quiet("dim")).child(kit::count("env.share.deleted.summary", st.deleted.len())))
             .child(small("env-deleted".into(), more, Look::Ghost, cx.listener(|this, _, _, _| this.model.toggle_deleted())));
         let list = div().flex().flex_none().flex_col().child(head).children(rows);
         // The Mac's closed list is one line in the middle.
@@ -123,7 +123,7 @@ impl EnvEditor {
 
 /// The list's own small button: the Mac's is a grey plate, Windows' the kit's smallest (`look`).
 fn small(id: ElementId, label: String, look: Look, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> AnyElement {
-    if cfg!(windows) {
+    if cfg!(windows) || hand::own() {
         return btn(id, label, look, Size::Xs).click(click).into_any_element();
     }
     let plate = |alpha: f32| white().opacity(alpha);

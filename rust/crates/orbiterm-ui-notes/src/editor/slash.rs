@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
 use orbiterm_notes::util::{len16, slice16};
+use orbiterm_ui::hand::{self, Looks};
 
 #[derive(Clone)]
 pub struct Cmd {
@@ -74,6 +75,9 @@ fn matching(q: &str) -> Vec<Cmd> {
 
 /// The square with a command's sign.
 fn tile(on: bool, u: f32) -> Div {
+    if hand::own() {
+        return div().flex().flex_none().items_center().justify_center().w(px(26.0 * u)).font_weight(FontWeight::BOLD).text_color(if on { hand::on() } else { c("sky") });
+    }
     div()
         .flex()
         .flex_none()
@@ -83,7 +87,7 @@ fn tile(on: bool, u: f32) -> Div {
         .rounded(px(4.0 * u))
         .border_1()
         .border_color(if on { c("accent") } else { crate::line() })
-        .bg(black().opacity(0.3))
+        .bg(hand::well(0.3))
         .text_color(if on { c("accent") } else { c("hi") })
         .font_weight(FontWeight::BOLD)
 }
@@ -185,7 +189,7 @@ impl NoteEditor {
                 .role(Role::ListBoxOption)
                 .aria_selected(on)
                 .aria_label(cmd.name.clone())
-                .when(on, |d| d.bg(ca("accent", 0.18)))
+                .when(on, |d| d.bg(hand::pick(0.18)))
                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                     if let Some(s) = this.slash.as_mut().filter(|s| s.active != i) {
                         s.active = i;
@@ -197,8 +201,8 @@ impl NoteEditor {
                 .child(
                     div()
                         .min_w_0()
-                        .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(px((16.2 * u).floor())).child(cmd.name.clone()))
-                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c("dim")).text_size(px(10.5 * u)).line_height(px((14.175 * u).floor()))),
+                        .child(div().text_color(if on { hand::either(c("hi"), hand::on()) } else { c("hi") }).font_weight(FontWeight::SEMIBOLD).line_height(px((16.2 * u).floor())).child(cmd.name.clone()))
+                        .child(orbiterm_ui::one_line(cmd.hint.clone()).text_color(c(hand::either("dim", "txt3"))).text_size(px(10.5 * u)).line_height(px((14.175 * u).floor()))),
                 )
         });
         let rows: Vec<_> = rows.collect();
@@ -215,12 +219,13 @@ impl NoteEditor {
             .p(px(4.0 * u))
             .rounded(px(8.0 * u))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(crate::pop::ground())
             .shadow(vec![
                 BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(22.0 * u), spread_radius: px(0.0), inset: false },
                 BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(16.0 * u)), blur_radius: px(44.0 * u), spread_radius: px(0.0), inset: false },
             ])
+            .as_float()
             .font_family(self.mono.clone())
             .text_size(em(1.0))
             .line_height(relative(1.35))
@@ -231,9 +236,9 @@ impl NoteEditor {
                 cx.stop_propagation();
             });
         let list = if rows.is_empty() {
-            list.child(div().px(em(0.7)).py(em(0.5)).text_color(c("dim")).child(t("notes.menu.none")))
+            list.child(div().px(em(0.7)).py(em(0.5)).text_color(c(hand::either("dim", "txt3"))).child(t("notes.menu.none")))
         } else {
-            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(c("dim2")).text_size(px(10.0 * u)).line_height(px((13.5 * u).floor())).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), 0.14))).children(rows)
+            list.child(div().px(px(8.0 * u)).pt(px(5.0 * u)).pb(px(4.0 * u)).text_color(hand::either(c("dim2"), hand::heading(c("hi")))).when(hand::own(), |d| d.font_weight(FontWeight::BOLD)).text_size(px(10.0 * u)).line_height(px((13.5 * u).floor())).child(orbiterm_ui::shape::spaced(&orbiterm_ui::shape::upper(&t("notes.menu.basic")), if hand::characters() { 0.04 } else { 0.14 }))).children(rows)
         };
         // Under the letters, or over them where there is no room below.
         let height = px((if s.items.is_empty() { 40.0 } else { (32.0 + 38.0 * s.items.len() as f32).min(320.0) }) * u);

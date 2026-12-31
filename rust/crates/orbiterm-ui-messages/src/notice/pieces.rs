@@ -6,7 +6,7 @@ impl NoticeStack {
     pub(super) fn reply_box(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let empty = self.reply.read(cx).value().trim().is_empty();
         let focused = self.reply.read(cx).focus_handle(cx).is_focused(window) && window.is_window_active();
-        self.reply.update(cx, |r, _| r.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("dim2"), caret: c("accent"), ..InputEditorStyle::default() }));
+        self.reply.update(cx, |r, _| r.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: c("dim2"), caret: c("accent"), ..InputEditorStyle::default() })));
         div()
             .relative()
             .flex()
@@ -61,7 +61,7 @@ impl NoticeStack {
     /// The strip at the top: what this is; who it is from; when; and its buttons.
     pub(super) fn head(&self, tag: Tag, glow: &str, who: AnyElement, at: Option<i64>, expand: bool, cx: &mut Context<Self>) -> Div {
         let glow = c(glow);
-        let clock = at.map(|at| div().relative().ml_auto().flex_none().whitespace_nowrap().text_size(u(10.8)).text_color(c("dim")).child(notice::stamp(at as f64)).into_any_element());
+        let clock = at.map(|at| notice::clock(at as f64).into_any_element());
         let alone = clock.is_none();
         let mut rest: Vec<AnyElement> = std::iter::once(who).chain(clock).collect();
         if expand {
@@ -85,19 +85,6 @@ impl NoticeStack {
     }
 
     pub(super) fn button(&self, id: &'static str, key: &str, main: bool) -> Stateful<Div> {
-        let label = t(key);
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .h(u(26.0))
-            .px(u(12.0))
-            .rounded(u(4.0))
-            .border_1()
-            .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(ca("accent", 0.5)).text_color(c("txt")) })
-            .cursor(pointer())
-            .hover(move |s| if main { s.bg(c("accent-soft")) } else { s.border_color(c("accent")).text_color(c("hi")) }.shadow(vec![notice::light(ca("accent", 0.4), 10.0)]))
-            .aria_label(label.clone())
-            .child(label)
+        notice::action(id, t(key), main, c("accent"))
     }
 }

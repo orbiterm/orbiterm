@@ -269,7 +269,7 @@ impl Shine {
 /// A grey shape of something on its way, as most pages have it (`.bd-skel`).
 pub fn bone(cx: &App) -> Div {
     let light = Shine { color: ca("accent", 0.106), part: 1.0, apart: 2.0, way: (-1.0, 3.0), period: Duration::from_millis(1400), easing: Easing::EaseInOut };
-    light.through(div().bg(ca("accent", 0.06)), cx)
+    light.through(div().bg(crate::hand::bone(0.06)), cx)
 }
 
 /// One light, its middle going the `way`.

@@ -61,7 +61,7 @@ impl World {
             }
         }
         if removed {
-            self.assign_orbits();
+            self.assign_orbits(now);
             self.assign_parking();
         }
     }
@@ -71,6 +71,7 @@ impl World {
             let flash = (1.0 - (now - st.hit_at) as f32 / 700.0).max(0.0);
             let live = if st.live > 0 { 0.5 + 0.5 * wave(now, 160.0, 0.0) } else { 0.0 };
             let i = st.i as f32;
+            st.lit = flash > 0.0 || st.live > 0;
             st.core_emissive = 0.75 + flash * 3.2 + live * 1.2;
             st.core_rot_y += dt * (0.6 + flash * 4.0);
             st.core_y = 11.0 + wave(now, 900.0, i) * 1.3;
@@ -79,7 +80,7 @@ impl World {
             st.ring2_rot_z += dt * 0.22;
             st.halo_opacity = 0.2 + flash * 0.8 + live * 0.3;
             st.halo_scale = 50.0 + flash * 30.0;
-            st.label_pos = st.pos - self.cam.up * 26.0;
+            st.label_pos = st.pos + self.cam.up * if self.cam.plan == Plan::Disc { 15.0 } else { -26.0 };
         }
     }
 

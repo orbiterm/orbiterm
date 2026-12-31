@@ -9,6 +9,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::fade::{Edge, faded};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{self as ui, c, ca, mono};
 use std::collections::HashSet;
 use std::ops::Range;
@@ -186,6 +187,18 @@ pub fn code_of(body: &str) -> Option<String> {
 }
 
 fn tok_color(t: Tok) -> Hsla {
+    if hand::own() {
+        return c(match t {
+            Tok::Keyword => "magenta",
+            Tok::Str => "green",
+            Tok::Number => "amber",
+            Tok::Comment | Tok::Meta => "txt3",
+            Tok::Title => "sky",
+            Tok::Type => "violet",
+            Tok::Attr => "cyan",
+            Tok::Del => "red",
+        });
+    }
     match t {
         Tok::Keyword => c("accent"),
         Tok::Str => c("green"),
@@ -225,7 +238,7 @@ impl Shown<'_> {
 pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
     let mut parts: Vec<Part> = Vec::new();
     let mut col = div().flex().flex_col().min_w_0().font_family(sans());
-    col = if jumbo { col.text_size(u(28.0)).line_height(u(32.0)) } else { col.text_size(u(14.0)).line_height(u(18.0)) };
+    col = if jumbo { col.text_size(u(28.0)).line_height(u(32.0)) } else { col.text_size(u(hand::either(14.0, 12.0))).line_height(u(18.0)) };
     for (i, made) in read.blocks.iter().enumerate() {
         // The text itself, over what is selected of it.
         let mut part = |text: SharedString, marks: Vec<(Range<usize>, HighlightStyle)>| {
@@ -247,14 +260,14 @@ pub fn draw(read: &Read, jumbo: bool, s: &Shown) -> (Div, Vec<Part>) {
                     parts.push(Part { text: text.clone(), layout: Drawn::Flow(words.layout().clone()) });
                     line.child(words)
                 };
-                col.child(if *quote { line.my(u(2.0)).py(u(1.0)).px(u(8.0)).border_l_2().border_color(c("dim2")).text_color(c("dim")) } else { line })
+                col.child(if *quote && hand::own() { line.relative().px(u(8.0)).children(hand::beside(orbiterm_ui::line())).text_color(c("txt3")) } else if *quote { line.my(u(2.0)).py(u(1.0)).px(u(8.0)).border_l_2().border_color(c("dim2")).text_color(c("dim")) } else { line })
             }
             Made::Code { name, code, shown, start, lines, marks } => {
                 let id = format!("{}-c{i}", s.key);
                 let folded = *lines > FOLD_LINES && !s.open.contains(&id);
                 let text: SharedString = if folded { shown[..*start].to_owned().into() } else { shown.clone() };
                 let end = text.len();
-                let colours = marks.iter().take_while(|(r, _)| r.end <= end).map(|(r, t)| (r.clone(), HighlightStyle { color: Some(tok_color(*t)), font_style: (*t == Tok::Comment).then_some(FontStyle::Italic), ..Default::default() })).collect();
+                let colours = marks.iter().take_while(|(r, _)| r.end <= end).map(|(r, t)| (r.clone(), HighlightStyle { color: Some(tok_color(*t)), font_style: (*t == Tok::Comment && !hand::own()).then_some(FontStyle::Italic), ..Default::default() })).collect();
                 col.child(code_box(id, name, code, part(text, colours), folded.then_some(*lines), s))
             }
         };
@@ -266,9 +279,55 @@ fn code_box(id: String, name: &str, code: &str, styled: Div, folded: Option<usiz
     let copied = s.copied == Some(&id);
     let (press, open) = (s.press.clone(), s.press.clone());
     let (code, key, open_key) = (code.to_owned(), id.clone(), id.clone());
-    let mut inside = div().id(SharedString::from(format!("{id}-pre"))).when(folded.is_some(), |d| d.max_h(u(270.0))).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin()).px(u(10.0)).py(u(7.0)).child(div().flex_none().whitespace_nowrap().child(styled));
+    let own = hand::own();
+    let inside = div().id(SharedString::from(format!("{id}-pre"))).when(folded.is_some(), |d| d.max_h(u(270.0))).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::thin());
+    let mut inside = if own { inside.px(u(12.0)).pt(u(4.0)).pb(u(10.0)).line_height(u(18.0)) } else { inside.px(u(10.0)).py(u(7.0)) }.child(div().flex_none().whitespace_nowrap().child(styled));
     // The wheel goes on scrolling the conversation over it.
     inside.style().restrict_scroll_to_axis = Some(true);
+    let copy = div()
+        .id(SharedString::from(format!("{id}-copy")))
+        .flex()
+        .items_center()
+        .h(u(24.0))
+        .px(u(9.0))
+        .rounded(u(3.0))
+        .border_1()
+        .map(|d| d.cursor(ui::shape::pointer()))
+        .map(|d| match copied {
+            true if own => d.text_color(c("green")).as_key(),
+            false if own => d.text_color(c("txt2")).as_key().hover(|s| s.as_key_over()),
+            true => d.bg(ca("accent", 0.1)).border_color(c("green")).text_color(c("green")),
+            false => d.bg(ca("accent", 0.1)).border_color(ca("accent", 0.35)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))),
+        })
+        .aria_label(t("messages.copyCode"))
+        .tooltip(ui::tip(t("messages.copyCode")))
+        // A button's letters are not spaced: `letter-spacing` starts anew in it.
+        .child(if copied { format!("{} ✓", t("common.copied")) } else { t("common.copy") })
+        .on_click(move |_, window, cx| press(Press::Copy(key.clone(), code.clone()), window, cx));
+    let more = folded.map(|lines| {
+        let label = tp("messages.showAll", &[("lines", &lines.to_string())]);
+        div()
+            .id(SharedString::from(format!("{id}-more")))
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(u(26.0))
+            .map(|d| {
+                if own {
+                    return d.text_size(u(12.0)).text_color(c("sky")).children(hand::parting()).hover(|s| s.bg(hand::touch(0.0)).text_color(hand::on()));
+                }
+                d.border_t_1().border_color(ca("accent", 0.16)).bg(ca("accent", 0.08)).text_size(u(11.0)).text_color(c("accent"))
+            })
+            .cursor(ui::shape::pointer())
+            .aria_label(label.clone())
+            .child(label)
+            .on_click(move |_, window, cx| open(Press::Open(open_key.clone()), window, cx))
+    });
+    if own {
+        let framed = div().relative().max_w_full().my(u(4.0)).font_family(mono()).text_size(u(12.0)).children(code_frame());
+        return framed.child(code_head(name, copy)).child(div().relative().text_color(c("txt")).child(inside)).children(more);
+    }
     div()
         .relative()
         .max_w_full()
@@ -276,7 +335,7 @@ fn code_box(id: String, name: &str, code: &str, styled: Div, folded: Option<usiz
         .overflow_hidden()
         .rounded(u(4.0))
         .border_1()
-        .border_color(ca("accent", 0.24))
+        .border_color(orbiterm_ui::hand::rim(0.24))
         .bg(ca("deep", 0.7))
         .font_family(mono())
         .text_size(u(12.0))
@@ -290,52 +349,32 @@ fn code_box(id: String, name: &str, code: &str, styled: Div, folded: Option<usiz
                 .pl(u(9.0))
                 .pr(u(4.0))
                 .border_b_1()
-                .border_color(ca("accent", 0.16))
+                .border_color(orbiterm_ui::hand::rim(0.16))
                 .text_size(u(11.0))
                 .line_height(relative(1.4))
                 .text_color(c("dim"))
                 .child(orbiterm_ui::shape::spaced(name, 0.04))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("{id}-copy")))
-                        .flex()
-                        .items_center()
-                        .h(u(24.0))
-                        .px(u(9.0))
-                        .rounded(u(3.0))
-                        .border_1()
-                        .bg(ca("accent", 0.1))
-                        .map(|d| d.cursor(ui::shape::pointer()))
-                        .map(|d| if copied { d.border_color(c("green")).text_color(c("green")) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
-                        .aria_label(t("messages.copyCode"))
-                        .tooltip(ui::tip(t("messages.copyCode")))
-                        // A button's letters are not spaced: `letter-spacing` starts anew in it.
-                        .child(if copied { format!("{} ✓", t("common.copied")) } else { t("common.copy") })
-                        .on_click(move |_, window, cx| press(Press::Copy(key.clone(), code.clone()), window, cx)),
-                ),
+                .child(copy),
         )
         .child({
             let text = div().relative().text_color(c("hi")).child(inside);
             if folded.is_some() { faded(text).edge(Edge::Bottom, |long| long * 0.3).into_any_element() } else { text.into_any_element() }
         })
-        .when_some(folded, |d, lines| {
-            let label = tp("messages.showAll", &[("lines", &lines.to_string())]);
-            d.child(
-                div()
-                    .id(SharedString::from(format!("{id}-more")))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(u(26.0))
-                    .border_t_1()
-                    .border_color(ca("accent", 0.16))
-                    .bg(ca("accent", 0.08))
-                    .text_size(u(11.0))
-                    .text_color(c("accent"))
-                    .map(|d| d.cursor(ui::shape::pointer()))
-                    .aria_label(label.clone())
-                    .child(label)
-                    .on_click(move |_, window, cx| open(Press::Open(open_key.clone()), window, cx)),
-            )
-        })
+        .children(more)
+}
+
+/// The two themes' frame round code: LuNiZz's begins under its name, which stands in the frame's top line.
+fn code_frame() -> Option<Div> {
+    let frame = div().absolute().left_0().right_0().bottom_0().border_color(orbiterm_ui::hair());
+    hand::own().then(|| if hand::characters() { frame.top(u(12.0)).border_l_1().border_r_1().border_b_1() } else { frame.top_0().border_1() })
+}
+
+/// ─ TypeScript ───── [ Copy ] ─
+fn code_head(name: &str, copy: Stateful<Div>) -> Div {
+    let row = div().flex().items_center().gap(u(6.0)).h(u(24.0)).line_height(relative(1.0)).text_color(c("amber")).child(div().font_weight(FontWeight::BOLD).child(name.to_owned()));
+    if !hand::characters() {
+        return row.pl(u(10.0)).pr(u(4.0)).child(div().flex_1()).child(copy);
+    }
+    let line = || div().flex_none().h(px(1.0)).bg(orbiterm_ui::hair());
+    div().flex().items_center().gap(u(6.0)).child(line().w(u(8.0))).child(row.flex_1().min_w_0().child(line().flex_1()).child(copy)).child(line().w(u(7.0)))
 }

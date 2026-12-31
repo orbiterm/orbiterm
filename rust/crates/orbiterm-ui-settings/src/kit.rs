@@ -4,12 +4,16 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::prefs;
+use orbiterm_ui::hand;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::{cpx, zoom};
 use orbiterm_ui::motion::{ms, toward};
+use orbiterm_ui::shape::Hand;
 use orbiterm_ui::{c, ca, em, layer, mono, shape};
 use std::rc::Rc;
 use std::time::Duration;
+
+pub(crate) mod own;
 
 /// A size in the page's pixels, larger with the app's text.
 pub fn u(size: f32) -> Rems {
@@ -28,7 +32,18 @@ pub fn group(title: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
 }
 
 pub fn group_of(title: impl Into<SharedString>, bx: Div) -> Div {
+    if hand::own() {
+        return own::group(&title.into(), bx, None);
+    }
     div().flex().flex_col().mt(u(20.0)).child(heading(title)).child(bx)
+}
+
+/// The group at the end of a page that deletes something: red, and with more room over it.
+pub fn group_danger(title: impl Into<SharedString>, bx: Div) -> Div {
+    if hand::own() {
+        return own::group(&title.into(), bx, Some(c("red")));
+    }
+    div().flex().flex_col().mt(u(30.0)).child(heading(title).text_color(c("red"))).child(bx.border_color(ca("red", 0.4)).bg(ca("red", 0.05)))
 }
 
 /// The rounded box around rows, a hairline between two of them.
@@ -44,12 +59,16 @@ pub fn bx_of(least: f32, rows: Vec<AnyElement>) -> Div {
         .px(u(16.0))
         .rounded(u(10.0))
         .border_1()
-        .border_color(ca("accent", 0.2))
-        .bg(black().opacity(0.24))
-        .children(rows.into_iter().enumerate().map(|(i, r)| div().flex().flex_col().min_h(u(least)).when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.11))).child(r)))
+        .border_color(hand::rim(0.2))
+        .bg(hand::well(0.24))
+        .when(hand::own(), own::ground)
+        .children(rows.into_iter().enumerate().map(|(i, r)| {
+            let row = div().relative().flex().flex_col().min_h(u(least));
+            row.when(i > 0, |d| if hand::own() { d.children(hand::parting()) } else { d.border_t_1().border_color(hand::rim(0.11)) }).child(r)
+        }))
 }
 
-pub fn heading(title: impl Into<SharedString>) -> Div {
+fn heading(title: impl Into<SharedString>) -> Div {
     caps(&title.into()).mb(u(8.0)).ml(u(2.0))
 }
 
@@ -79,7 +98,11 @@ pub fn label(title: impl IntoElement, words: impl Into<SharedString>) -> Div {
         .min_w_0()
         .gap(u(3.0))
         .font_family(sans())
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(match shape::hand() {
+            Hand::Usual => FontWeight::MEDIUM,
+            Hand::Characters => FontWeight::NORMAL,
+            Hand::Blocks => FontWeight::BOLD,
+        })
         .child(div().text_color(c("txt")).text_size(u(14.0)).line_height(relative(1.45)).child(title))
         .when(!words.is_empty(), |d| d.child(hint(words)))
 }
@@ -95,7 +118,10 @@ pub fn line(title: impl IntoElement, hint: impl Into<SharedString>, control: imp
 
 /// A line that belongs to the one above: its label a step in, behind a thin rule.
 pub fn sub(title: impl IntoElement, hint: impl Into<SharedString>, control: impl IntoElement) -> Div {
-    line_of(label(title, hint).pl(u(14.0)).border_l_2().border_color(ca("accent", 0.3)), control)
+    if hand::own() {
+        return line_of(own::branch(label(title, hint)), control);
+    }
+    line_of(label(title, hint).pl(u(14.0)).border_l_2().border_color(hand::rim(0.3)), control)
 }
 
 /// A small note under a box.
@@ -105,18 +131,19 @@ pub fn note(text: impl IntoElement) -> Div {
 
 /// The pane's name and its first sentence.
 pub fn title(name: impl Into<SharedString>, lead: impl Into<SharedString>) -> Div {
-    let lead: SharedString = lead.into();
+    let (name, lead): (SharedString, SharedString) = (name.into(), lead.into());
+    let name = if hand::own() { own::title(&name) } else { shape::spaced(&name, 0.03).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)) };
     div()
         .flex()
         .flex_col()
         .gap(u(4.0))
-        .child(shape::spaced(&name.into(), 0.03).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(20.0)).line_height(relative(1.25)))
+        .child(name)
         .when(!lead.is_empty(), |d| d.child(div().text_color(c("txt3")).text_size(u(13.0)).line_height(relative(1.45)).child(lead)))
 }
 
 /// A value beside its control ("Atalay", "0.41.0").
 pub fn value(text: impl Into<SharedString>) -> Div {
-    div().flex_none().text_color(c("hi")).font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).line_height(relative(1.0)).child(text.into())
+    div().flex_none().text_color(c(hand::either("hi", "sky"))).font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).line_height(relative(1.0)).child(text.into())
 }
 
 /// The same beside a flexed title: no higher than its letters.
@@ -126,20 +153,21 @@ pub fn tag_low(text: impl Into<SharedString>) -> Div {
 
 /// A small framed word beside a title ("rtk").
 pub fn tag(text: impl Into<SharedString>) -> Div {
-    div()
+    let text: SharedString = text.into();
+    let tag = div()
         .flex_none()
         .px(u(6.0))
         .rounded(u(4.0))
         .border_1()
-        .border_color(ca("accent", 0.35))
+        .border_color(hand::rim(0.35))
         .text_color(c("accent-soft"))
         .font_family(mono())
         .font_weight(FontWeight::MEDIUM)
         .text_size(u(11.0))
         // As high as the font's own letters, not its line: the page's tag stands in a line of text.
         .h(u(17.0))
-        .line_height(u(15.0))
-        .child(text.into())
+        .line_height(u(hand::either(15.0, 17.0)));
+    if hand::own() { own::tag(tag, text) } else { tag.child(text) }
 }
 
 /// A fold: a title with a small "what's inside" that opens the rest. `toggle` is told the new state.
@@ -147,6 +175,7 @@ pub fn fold(id: &'static str, title: impl Into<SharedString>, what: impl Into<Sh
     let title: SharedString = title.into();
     // The page's own sign, turned while open: GPUI turns pictures only, so its other half is another sign.
     let sign = div().w(u(8.4)).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(relative(1.2)).child(if open { "\u{25be}" } else { "\u{25b8}" });
+    let sign = if hand::own() { hand::fold_sign(open).text_size(u(11.0)) } else { sign };
     div()
         .flex()
         .flex_col()
@@ -163,7 +192,7 @@ pub fn fold(id: &'static str, title: impl Into<SharedString>, what: impl Into<Sh
                 .ml(u(2.0))
                 .mb(u(8.0))
                 .cursor(shape::pointer())
-                .text_color(c("accent"))
+                .text_color(c(hand::either("accent", "amber")))
                 .hover(|s| s.text_color(c("hi")))
                 .tab_index(0)
                 .rounded(u(4.0))
@@ -196,6 +225,11 @@ pub(crate) fn switch_low(id: impl Into<ElementId>, on: bool, label: impl Into<Sh
 
 fn switch_in(w: f32, h: f32, id: impl Into<ElementId>, on: bool, able: bool, label: impl Into<SharedString>, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let label: SharedString = label.into();
+    if hand::own() {
+        let switch = div().id(id).flex_none().role(Role::Switch).aria_label(label.clone()).aria_toggled(if on { Toggled::True } else { Toggled::False }).tooltip(orbiterm_ui::tip(label));
+        let switch = own::switch(switch, h, on, able);
+        return if able { switch.cursor(shape::pointer()).tab_index(0).focus_visible(|s| s.shadow(ring_in("hi", 1.0))).on_click(move |_, window, cx| change(!on, window, cx)) } else { switch };
+    }
     let color = if on { c("green") } else { ca("accent", 0.45) };
     let knob = div().absolute().top(u(h / 2.0 - 9.2)).size(u(16.4)).rounded_full().transition(ms(180).only(&[Fading::Background]).calm());
     let knob = if on { knob.bg(color).shadow(vec![light(ca("green", 0.7), 8.0)]) } else { knob.bg(c("dim")) };
@@ -249,7 +283,8 @@ pub fn segments_in<T: Clone + PartialEq + 'static>(face: impl Fn(&T) -> SharedSt
         .flex_none()
         .rounded(u(8.0))
         .border_1()
-        .border_color(ca("accent", 0.45))
+        .border_color(hand::rim(0.45))
+        .when(hand::own(), |d| d.border_0())
         .when(!able, |d| d.opacity(0.4))
         .children(all.iter().enumerate().map(|(i, (value, label))| {
             let (value, pick, on) = (value.clone(), pick.clone(), now == Some(value));
@@ -261,7 +296,7 @@ pub fn segments_in<T: Clone + PartialEq + 'static>(face: impl Fn(&T) -> SharedSt
                 .h(u(32.0))
                 .min_w(u(54.4))
                 .px(u(12.0))
-                .when(i > 0, |d| d.border_l_1().border_color(ca("accent", 0.2)))
+                .when(i > 0, |d| d.border_l_1().border_color(hand::rim(0.2)))
                 // The frame's corners don't cut what is in it.
                 .when(i == 0, |d| d.rounded_l(u(7.0)))
                 .when(i == last, |d| d.rounded_r(u(7.0)))
@@ -272,13 +307,14 @@ pub fn segments_in<T: Clone + PartialEq + 'static>(face: impl Fn(&T) -> SharedSt
                 .aria_label(label.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .map(|d| if on { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")) })
+                .when(hand::own(), |d| own::segment(d, on, i == 0))
                 .when(able, |d| {
                     d.cursor(shape::pointer())
                         .tab_index(0)
-                        .when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))))
+                        .when(!on, |d| d.hover(|s| s.bg(hand::touch(0.16)).text_color(if hand::own() { hand::on() } else { c("hi") })))
                         .focus_visible(move |s| {
                             let s = s.shadow(ring_in("hi", 1.5));
-                            if on { s } else { s.bg(ca("accent", 0.16)).text_color(c("hi")) }
+                            if on { s } else { s.bg(hand::touch(0.16)).text_color(c("hi")) }
                         })
                         .on_click(move |_, window, cx| pick(&value, window, cx))
                 })
@@ -326,23 +362,25 @@ pub fn button_bare(id: impl Into<ElementId>, label: SharedString, look: Look, ab
             if main && able {
                 d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD)
             } else if main {
-                d.border_color(ca("accent", 0.45)).text_color(c("accent-soft")).font_weight(FontWeight::BOLD)
+                d.border_color(hand::rim(0.45)).text_color(c("accent-soft")).font_weight(FontWeight::BOLD)
             } else if look == Look::Danger {
                 d.border_color(ca("red", 0.55)).text_color(c("red")).font_weight(FontWeight::MEDIUM)
             } else {
-                d.border_color(ca("accent", 0.45)).bg(ca("accent", 0.07)).text_color(c("accent-pale")).font_weight(FontWeight::MEDIUM)
+                d.border_color(hand::rim(0.45)).bg(hand::wash(0.07)).text_color(c("accent-pale")).font_weight(FontWeight::MEDIUM)
             }
         })
+        .when(hand::own(), |d| own::key(d, look))
         .map(|d| {
             if !able {
-                return d.opacity(0.4);
+                return if hand::own() { own::resting(d) } else { d.opacity(0.4) };
             }
             d.cursor(shape::pointer())
                 .tab_index(0)
                 .hover(move |s| match look {
+                    _ if hand::own() => own::key_over(s, look),
                     Look::Main => s.shadow(vec![light(ca("accent", 0.5), 14.0)]),
                     Look::Danger => s.bg(ca("red", 0.16)).shadow(vec![light(ca("red", 0.35), 12.0)]),
-                    Look::Plain => s.border_color(c("accent")).bg(ca("accent", 0.18)).text_color(c("hi")),
+                    Look::Plain => s.border_color(c("accent")).bg(hand::touch(0.18)).text_color(c("hi")),
                 })
                 .focus_visible(|s| s.border_color(c("hi")))
                 .on_click(press)
@@ -365,7 +403,8 @@ pub fn over_dimmed(free: bool, focus: &FocusHandle, alpha: f32) -> Stateful<Div>
         .flex()
         .items_center()
         .justify_center()
-        .bg(black().opacity(alpha))
+        .bg(hand::dimmed(black().opacity(alpha)))
+        .children(hand::veil())
         .on_key_down(move |ev, window, cx| {
             if ev.keystroke.key == "escape" && free {
                 layer::close_sheet(window, cx);
@@ -429,6 +468,10 @@ pub fn lights() -> Div {
 
 /// The title bar of a sheet: the logo and the name, with the window's lights where today's page has them.
 pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool) -> Div {
+    if hand::own() {
+        let close = with_lights.then(|| hand::window_close("sheet-close").aria_label(orbiterm_base::t("common.close")).tooltip(orbiterm_ui::tip(orbiterm_base::t("cheatsheet.close"))).on_click(|_, window, cx| layer::close_sheet(window, cx)));
+        return hand::window_title(close, None, &title.into(), None);
+    }
     div()
         .flex()
         .flex_none()
@@ -447,6 +490,11 @@ pub fn sheet_title(title: impl Into<SharedString>, with_lights: bool) -> Div {
 
 /// The bar at a sheet's bottom: a note, then its buttons (`foot_button`).
 pub fn sheet_foot(note: impl Into<SharedString>) -> Div {
+    // `.pk-sel`: clipped, not shortened with dots.
+    let note = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c(hand::either("dim", "txt3"))).child(note.into());
+    if hand::own() {
+        return hand::window_foot().child(note);
+    }
     div()
         .flex()
         .flex_none()
@@ -455,11 +503,10 @@ pub fn sheet_foot(note: impl Into<SharedString>) -> Div {
         .h(u(44.0))
         .px(u(14.0))
         .border_t_1()
-        .border_color(ca("accent", 0.3))
-        .bg(black().opacity(0.3))
+        .border_color(hand::rim(0.3))
+        .bg(hand::well(0.3))
         .rounded_b(u(12.0))
-        // `.pk-sel`: clipped, not shortened with dots.
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(note.into()))
+        .child(note)
 }
 
 pub fn foot_button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Look, able: bool, press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
@@ -476,15 +523,22 @@ pub fn foot_button(id: impl Into<ElementId>, label: impl Into<SharedString>, loo
         .whitespace_nowrap()
         .role(Role::Button)
         .aria_label(label.clone())
-        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")) })
+        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(hand::rim(0.35)).text_color(c("txt")) })
+        .when(hand::own(), |d| hand::foot_key(d, main))
         .map(|d| {
+            if !able && hand::own() {
+                return own::resting(d);
+            }
             if !able {
                 // Only the filled one is drawn weaker while it can't be pressed.
-                return if main { orbiterm_ui::faded(d, c("accent"), c("ink"), c("panel"), 0.35).border_color(ca("accent", 0.35)) } else { d };
+                return if main { orbiterm_ui::faded(d, c("accent"), c("ink"), c("panel"), 0.35).border_color(hand::rim(0.35)) } else { d };
             }
             d.cursor(shape::pointer())
                 .tab_index(0)
                 .hover(move |s| {
+                    if hand::own() {
+                        return hand::foot_key_over(s, main);
+                    }
                     let s = s.border_color(c("accent")).text_color(c("hi")).shadow(vec![light(ca("accent", 0.45), 10.0)]);
                     if main { s.bg(c("accent-soft")) } else { s }
                 })

@@ -2,7 +2,7 @@
 //! Sizes are the points and pixels main has there; a chip knows how wide it is, and what matters less goes first.
 
 use crate::ui::scope::cpx;
-use crate::ui::{self, c, ca, fmt, one_line};
+use crate::ui::{self, c, ca, fmt, hand, one_line};
 use crate::{accounts, head, marks};
 use gpui::prelude::*;
 use gpui::*;
@@ -30,6 +30,25 @@ pub(super) struct Chip<'a> {
 }
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A chip's line, ground and words.
+struct Look {
+    line: Hsla,
+    ground: Hsla,
+    ink: Hsla,
+}
+
+fn look(front: bool) -> Look {
+    if !hand::own() {
+        let ground = if front { ca("accent", 0.2) } else { black().opacity(0.28) };
+        return Look { line: ca("accent", if front { 0.75 } else { 0.22 }), ground, ink: c(if front { "accent-soft" } else { "dim" }) };
+    }
+    match (front, hand::blocks()) {
+        (true, true) => Look { line: hand::on(), ground: hand::on().opacity(0.24), ink: c("hi") },
+        (true, false) => Look { line: c("accent"), ground: transparent_black(), ink: c("accent") },
+        (false, _) => Look { line: ui::hair(), ground: transparent_black(), ink: c("txt3") },
+    }
+}
 
 impl Chip<'_> {
     /// `field`: the name being typed. `star` and `close` are its two buttons' clicks.
@@ -61,7 +80,8 @@ impl Chip<'_> {
     fn mac(self, field: Option<AnyElement>, star: Click, close: Click) -> Div {
         let at = |x: f32, y: f32, w: f32, h: f32| div().absolute().left(cpx(x)).top(cpx(y)).w(cpx(w.max(0.0))).h(cpx(h));
         let (w, h, has) = (self.wide, self.high, self.brief.is_some());
-        let ink = c(if self.front { "accent-soft" } else { "dim" });
+        let Look { line, ground, ink } = look(self.front);
+        let own = hand::own();
         let busy = matches!(self.status(), "busy" | "waiting");
         // The star's place is kept whether it shows or not: the title never moves.
         let live = self.brief.is_some_and(|b| b.live);
@@ -79,35 +99,38 @@ impl Chip<'_> {
         let row = at(title_x, top, right - title_x, 15.0).flex().items_center();
         let row = row.child(if field.is_none() && room > 12.0 { title } else { div().flex_1() }).when_some(used, |d, (b, number)| {
             let used = div().flex_none().ml(cpx(8.0)).mr(cpx(2.0)).mt(cpx(-3.0)).text_size(cpx(10.0)).text_color(c("txt")).child(number);
-            d.child(head::context(b, 44.0).h(cpx(5.0)).ml(cpx(8.0))).child(used)
+            d.child(head::context(b, (44.0, 5.0)).ml(cpx(8.0))).child(used)
         });
         let account = self.account.as_ref().map(|a| at(disc_x, top, 15.0, 15.0).flex().items_center().id("account").tooltip(whose(a)).child(accounts::tab_disc(a, 15.0)));
         let starred = live.then(|| at(w - 45.0, (h - 24.0) / 2.0, 24.0, 24.0).child(self::star(self.starred, self.front, star)));
-        let line = div().absolute().inset_0().rounded(cpx(6.0)).border(cpx(1.0)).border_color(ca("accent", if self.front { 0.75 } else { 0.22 }));
-        let field = field.map(|f| at(6.0, (h - 18.0) / 2.0, (w - 30.0).max(40.0), 18.0).flex().items_center().px(cpx(2.0)).bg(black().opacity(0.55)).text_color(c("txt")).child(f));
+        let front = self.front;
+        let line = div().absolute().inset_0().rounded(cpx(6.0)).border(cpx(1.0)).border_color(line).when(own && !front, |d| d.group_hover("tab", |s| s.border_color(ui::line())));
+        let field = field.map(|f| at(6.0, (h - 18.0) / 2.0, (w - 30.0).max(40.0), 18.0).flex().items_center().px(cpx(2.0)).bg(black().opacity(0.55)).text_color(c("txt")).child(f)).map(head::name_field);
         div()
             .relative()
             .size_full()
             .rounded(cpx(6.0))
-            .bg(if self.front { ca("accent", 0.2) } else { black().opacity(0.28) })
+            .bg(ground)
+            .when(own && !front, |d| d.group_hover("tab", |s| s.bg(hand::touch(0.0))))
             .text_size(cpx(11.0))
             .children(marks::dot(self.status(), 7.0, 1600).map(|d| d.absolute().left(cpx(10.0)).top(cpx(top + 4.0))))
             .children(account)
             .child(row)
             .children(counted.map(|b| at(12.0, h / 2.0, right - 12.0, 14.0).flex().items_center().overflow_hidden().text_size(cpx(10.0)).child(head::counts(b))))
             .children(starred)
-            .child(at(w - 21.5, (h - 15.0) / 2.0, 16.0, 16.0).child(self.close(close).size_full().font_weight(FontWeight::MEDIUM).text_color(ink)))
+            .child(at(w - 21.5, (h - 15.0) / 2.0, 16.0, 16.0).child(self.close(close).size_full().font_weight(FontWeight::MEDIUM).text_color(ink).when(own, |d| d.hover(|s| s.text_color(c("red"))))))
             .children(field)
             .child(line)
     }
 
     fn windows(self, field: Option<AnyElement>, close: Click) -> Div {
-        let (front, title) = (self.front, self.title.clone());
-        let end = self.close(close).size(cpx(18.0)).rounded(cpx(4.0)).font_weight(FontWeight::NORMAL).cursor_pointer().opacity(0.7);
+        let (front, title, own) = (self.front, self.title.clone(), hand::own());
+        let Look { line, ground, ink } = look(front);
+        let end = self.close(close).size(cpx(18.0)).rounded(cpx(4.0)).font_weight(FontWeight::NORMAL).cursor_pointer().opacity(hand::either(0.7, 1.0));
         // The context goes when the chip is 180 px or less inside.
         let used = self.brief.filter(|_| self.wide - 14.0 > 180.0).map(|b| {
             let row = div().flex().flex_none().items_center().gap(cpx(5.0)).text_size(cpx(10.0)).font_weight(FontWeight::NORMAL).text_color(c("txt"));
-            row.child(head::context(b, 36.0).h(cpx(5.0))).child(fmt::tokens(b.ctx as f64))
+            row.child(head::context(b, (36.0, 5.0))).child(fmt::tokens(b.ctx as f64))
         });
         div()
             .flex()
@@ -118,20 +141,20 @@ impl Chip<'_> {
             .pr(cpx(4.0))
             .rounded(cpx(6.0))
             .border(cpx(1.0))
-            .border_color(ca("accent", if front { 0.75 } else { 0.22 }))
-            .bg(if front { ca("accent", 0.2) } else { black().opacity(0.28) })
+            .border_color(line)
+            .bg(ground)
             .text_size(cpx(11.0))
-            .text_color(c(if front { "accent-soft" } else { "dim" }))
-            .map(|d| if front { d.font_weight(FontWeight::SEMIBOLD) } else { d.group_hover("tab", |s| s.border_color(ca("accent", 0.45)).text_color(c("txt"))) })
-            .when(self.place < 9, |d| d.child(div().flex_none().opacity(0.7).child((self.place + 1).to_string())))
+            .text_color(ink)
+            .map(|d| if front { d.font_weight(FontWeight::SEMIBOLD) } else { d.group_hover("tab", |s| s.border_color(hand::rim(0.45)).text_color(c("txt")).bg(if own { hand::touch(0.0) } else { ground })) })
+            .when(self.place < 9, |d| d.child(div().flex_none().map(|d| if own { d.text_color(c("amber")) } else { d.opacity(0.7) }).child((self.place + 1).to_string())))
             .children(marks::dot(self.status(), 7.0, 3200))
             .children(self.account.as_ref().map(|a| div().id("account").flex_none().tooltip(whose(a)).child(accounts::disc(a, 14.0))))
             .child(match field {
-                Some(f) => div().flex_1().min_w(cpx(40.0)).h(cpx(18.0)).flex().items_center().px(cpx(4.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(c("accent")).bg(black().opacity(0.55)).text_color(c("txt")).child(f),
+                Some(f) => div().flex_1().min_w(cpx(40.0)).h(cpx(18.0)).flex().items_center().px(cpx(4.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(c("accent")).bg(black().opacity(0.55)).text_color(c("txt")).child(f).map(head::name_field),
                 None => one_line(title).flex_1().when(self.ended, |d| d.opacity(0.55).line_through()),
             })
             .children(used)
-            .child(end.hover(|s| s.bg(ca("accent", 0.25)).text_color(c("hi")).opacity(1.0)))
+            .child(end.hover(|s| if own { s.text_color(c("red")) } else { s.bg(hand::touch(0.25)).text_color(c("hi")).opacity(1.0) }))
     }
 }
 
@@ -144,7 +167,11 @@ fn whose(a: &AcctMark) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static + 
 fn star(starred: bool, front: bool, click: Click) -> Stateful<Div> {
     let help = t(if starred { "tabs.favorite.remove" } else { "tabs.favorite.add" });
     let light = BoxShadow { color: ca("amber", 0.06), offset: point(px(0.0), px(0.0)), blur_radius: cpx(10.0), spread_radius: px(0.0), inset: false };
-    let (mark, ink) = if starred { (marks::STAR_FILL, ui::mix(c("amber"), white(), 0.2)) } else { (marks::STAR, c("accent-soft")) };
+    let (mark, ink) = match (starred, hand::own()) {
+        (true, false) => (marks::STAR_FILL, ui::mix(c("amber"), white(), 0.2)),
+        (true, true) => (marks::STAR_FILL, c("amber")),
+        (false, own) => (marks::STAR, c(if own { "txt3" } else { "accent-soft" })),
+    };
     let plate = div().absolute().inset(cpx(1.0)).rounded(cpx(6.0)).border(cpx(1.0)).border_color(ca("amber", 0.45)).bg(ca("amber", 0.15)).shadow(vec![light]);
     div()
         .id("star")
@@ -158,6 +185,6 @@ fn star(starred: bool, front: bool, click: Click) -> Stateful<Div> {
         .aria_label(SharedString::from(help.clone()))
         .tooltip(ui::tip(help))
         .on_click(click)
-        .when(starred, |d| d.child(plate))
+        .when(starred && !hand::own(), |d| d.child(plate))
         .child(mark.draw(marks::cut(12.0, FontWeight::BOLD, 12.0, 1.4), ink))
 }

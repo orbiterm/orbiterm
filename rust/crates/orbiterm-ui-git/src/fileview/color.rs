@@ -1,6 +1,7 @@
 //! What the mouse opens on a colour in the text, as Monaco has it: the colour's name in one of three forms, the colour it was, and
 //! fields to pick another, which is written when the mouse lets go.
 use super::*;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 
 /// The box with its line, and the fields' sizes.
@@ -343,9 +344,10 @@ impl FileView {
                 .occlude()
                 .text_selectable(false)
                 .border_1()
-                .border_color(ca("accent", 0.27))
+                .border_color(hand::rim(0.27))
                 .bg(look::code_bg())
-                .font_family(shape::family_of("system"))
+                .as_float()
+                .font_family(look::font())
                 .text_size(u(13.0))
                 .line_height(u(24.0))
                 .on_hover(cx.listener(|this, over: &bool, _, cx| {

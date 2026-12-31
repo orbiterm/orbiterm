@@ -10,6 +10,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_env::kit::day_text;
 use orbiterm_env::history::{Day, HistoryFilter, HistoryModel, HistoryRow, HistoryState, Value};
 use orbiterm_env::types::EnvPerson;
+use orbiterm_ui::hand;
 use orbiterm_ui::pinned::pinned;
 use orbiterm_ui::{c, ca, mix, shape, sysmono as mono, tip};
 use std::sync::Arc;
@@ -68,7 +69,7 @@ pub(crate) fn pane(m: &Model, letter: &str, variant: usize, cx: &mut App) -> Any
             None => quiet(div())
                 .gap(px(0.0))
                 .child(Orbit { letter, variant, width: 15.0, ember: Lap::Slow, ..Default::default() }.draw().mb(r(1.25)))
-                .child(div().flex().justify_center().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.history.empty.title"), -0.02)))
+                .child(div().flex().justify_center().child(kit::title(t("env.history.empty.title"), 1.375, 1.125)))
                 .child(kit::spread(div(), 0.875, 17.0, 0.3, 1.5).max_w(r(26.0)).pt(r(0.5)).text_color(c("txt2")).child(t("env.history.empty.text")))
                 .into_any_element(),
         };
@@ -92,7 +93,19 @@ fn day_head(title: Day, first: bool) -> Div {
         .pt(r(if first { 0.25 } else { 1.25 }))
         .pb(r(0.625))
         .px(r(0.25))
-        .bg(linear_gradient(180.0, linear_color_stop(ground, 0.7), linear_color_stop(ground.opacity(0.0), 1.0)))
+        .bg(if hand::own() { ground.into() } else { linear_gradient(180.0, linear_color_stop(ground, 0.7), linear_color_stop(ground.opacity(0.0), 1.0)) })
+}
+
+/// The thread between two lines of a day where it is drawn in characters.
+fn thread() -> Canvas<()> {
+    hand::drawn(|b, one, put| {
+        let (step, dash) = ((16.0 * one).round(), (14.0 * one).round());
+        let mut y = 0.0;
+        while y < b.height {
+            put(0.0, y, b.width, dash.min(b.height - y), hand::tree().into());
+            y += step;
+        }
+    })
 }
 
 fn timeline(m: &Model, st: &HistoryState, cx: &mut App) -> AnyElement {
@@ -129,17 +142,16 @@ fn streamer_band() -> Div {
         .px(r(0.875))
         .rounded(r(0.75))
         .border_1()
-        .border_color(kit::hair2())
-        .bg(ca("deep", 0.42))
+        .map(|d| if hand::own() { d.relative().border_color(transparent_black()).child(kit::dashes(1.0, None, kit::hair2(), [3.0, 3.0])) } else { d.border_color(kit::hair2()).bg(ca("deep", 0.42)) })
         .text_color(c("txt2"))
         .child(div().pt(r(0.1)).child(ic(icons::EYE_OFF, os(0.8125, 0.9375), c("txt2"))))
-        .child(div().flex_1().min_w_0().child(kit::rich(&line, vec![kit::strong(&t("env.history.streamer.title"), c("hi"))])))
+        .child(div().flex_1().min_w_0().child(kit::rich(&line, vec![kit::strong(&t("env.history.streamer.title"), hand::heading(c("hi")))])))
 }
 
 /// What a line is about, when it isn't a value: its icon and colour.
 fn system(row: &HistoryRow) -> Option<(&'static str, Hsla, bool)> {
     Some(match row.key {
-        "joined" => (icons::PERSON_ADD, c("accent-soft"), false),
+        "joined" => (icons::PERSON_ADD, c(hand::either("accent-soft", "accent")), false),
         "created" => (icons::SYNC, c("accent-soft"), false),
         "admin_on" | "admin_off" | "admin_off_self" => (icons::SHIELD, c("amber"), false),
         "invite_expired" => (icons::HOURGLASS, c("txt3"), true),
@@ -175,10 +187,10 @@ fn sentence(row: &HistoryRow) -> kit::Rich {
         })
         .collect();
     let spans = vec![
-        kit::strong(&who(&row.actor), c("hi")),
-        kit::strong(&who(&row.target), c("hi")),
+        kit::strong(&who(&row.actor), kit::name_ink()),
+        kit::strong(&who(&row.target), kit::name_ink()),
         kit::name_tag_history(row.name.as_deref().unwrap_or_default()),
-        kit::code_medium(row.path.as_deref().unwrap_or_default(), c("txt2")),
+        kit::code_medium(row.path.as_deref().unwrap_or_default(), hand::either(c("txt2"), c("sky"))),
     ];
     kit::rich(&tp(&row.text.key, &args), spans)
 }
@@ -203,8 +215,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
             .size(r(2.0))
             .rounded_full()
             .border_1()
-            .border_color(if *faint { c("faint") } else { kit::hair2() })
-            .bg(ca("deep", 0.5))
+            .map(|d| if hand::own() { d.border_color(orbiterm_ui::hair()) } else { d.border_color(if *faint { c("faint") } else { kit::hair2() }).bg(ca("deep", 0.5)) })
             .child(ic(svg, os(0.8125, 0.9375), *color)),
         None => {
             let gone = || EnvPerson { id: "gone".into(), name: t("env.history.deleted"), tag: None, avatar: None };
@@ -247,8 +258,10 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
     let high = r(os(1.0, 1.25));
     // The Mac washes what was just brought back in the accent, and that fades.
     let wash = (cfg!(target_os = "macos") && row.restored).then(|| {
-        let color = ca("accent", 0.22);
-        kit::moving(ElementId::Name(format!("history-wash-{}", row.id).into()), 0.0, Move::Out(1.2), move |k, _| div().absolute().inset_0().rounded(r(0.75)).bg(color.opacity(k)).into_any_element()).from(1.0, 0.0)
+        let color = hand::either(ca("accent", 0.22), hand::pick(0.0));
+        // In the two themes it stands until it goes at once.
+        let there = |k: f32| if hand::own() { f32::from(u8::from(k > 0.05)) } else { k };
+        kit::moving(ElementId::Name(format!("history-wash-{}", row.id).into()), 0.0, Move::Out(1.2), move |k, _| div().absolute().inset_0().rounded(r(0.75)).bg(color.opacity(there(k))).into_any_element()).from(1.0, 0.0)
     });
     div()
         .relative()
@@ -268,7 +281,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
                     .top(r(2.75))
                     .bottom(r(-0.625))
                     .w(px(1.0))
-                    .bg(linear_gradient(180.0, linear_color_stop(kit::hair2(), 0.0), linear_color_stop(kit::hair2().opacity(0.0), 1.0))),
+                    .map(|d| if hand::own() { d.child(thread().size_full()) } else { d.bg(linear_gradient(180.0, linear_color_stop(kit::hair2(), 0.0), linear_color_stop(kit::hair2().opacity(0.0), 1.0))) }),
             )
         })
         .child(art)
@@ -281,7 +294,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
                         .flex()
                         .gap(r(0.75))
                         .pt(r(0.25))
-                        .child(div().flex_1().min_w_0().line_height(high).text_color(if sys.is_some() { c("txt2") } else { c("txt") }).child(sentence(row)))
+                        .child(div().flex_1().min_w_0().line_height(high).text_color(if sys.is_some() || hand::own() { c("txt2") } else { c("txt") }).child(sentence(row)))
                         // On the first line of a sentence that wraps.
                         .child(div().id(("history-time", i)).flex_none().line_height(high).text_size(r(0.75)).text_color(c("txt3")).when(!full.is_empty(), |d| d.aria_label(full.clone()).tooltip(tip(full))).child(time)),
                 )
@@ -294,7 +307,7 @@ fn entry(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, last: bool, c
 /// The value of a change: dots until the eye is pressed, then the old one struck through and the new.
 fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value) -> Div {
     let shown = matches!(v, Value::Shown { .. });
-    let masked = |n: usize| div().id(ElementId::Name(format!("history-mask-{i}-{n}").into())).role(Role::Label).aria_label(t("env.history.masked")).flex_none().font_family(mono()).text_size(r(0.625)).text_color(c("txt3")).child(crate::track::tight("\u{2022}".repeat(10), 0.3)).into_any_element();
+    let masked = |n: usize| div().id(ElementId::Name(format!("history-mask-{i}-{n}").into())).role(Role::Label).aria_label(t("env.history.masked")).flex_none().font_family(mono()).text_size(r(0.625)).text_color(c("txt3")).child(crate::track::tight("\u{2022}".repeat(10), hand::either(0.3, 0.0))).into_any_element();
     let word = |v: &Option<String>, old: bool| match v {
         Some(v) => Plain { id: format!("history-value-{}-{old}", row.id).into(), text: v.replace(['\n', '\r'], "\u{21b5}").into(), old }.into_any_element(),
         None => div().flex_none().text_size(r(0.75)).text_color(c("txt3")).child(t("env.history.notKept")).into_any_element(),
@@ -305,7 +318,8 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         _ => (None, None),
     };
     let arrow = (old.is_some() && new.is_some()).then(|| {
-        if cfg!(windows) { ic(icons::ARROW, 0.75, c("accent-soft")).into_any_element() } else { div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(r(0.75)).text_color(c("accent-soft")).child("\u{2192}").into_any_element() }
+        let color = hand::either(c("accent-soft"), c("txt3"));
+        if cfg!(windows) || hand::own() { ic(icons::ARROW, 0.75, color).into_any_element() } else { div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(r(0.75)).text_color(color).child("\u{2192}").into_any_element() }
     });
     let help = t(if st.streamer { "env.history.streamer" } else if shown { "env.history.hide" } else { "env.history.show" });
     let id = row.id.clone();
@@ -320,12 +334,16 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         .justify_center()
         .size(r(1.5))
         .rounded(r(0.375))
-        .child(ic(if st.streamer { icons::LOCK } else if shown { icons::EYE_OFF } else { icons::EYE }, os(0.75, 0.875), if st.streamer { c("faint") } else { c("txt2") }))
+        .map(|d| {
+            let sign = if st.streamer { icons::LOCK } else if shown { icons::EYE_OFF } else { icons::EYE };
+            // In the two themes the sign takes the colour of what it stands in, which the pointer changes.
+            if hand::own() { d.text_color(if st.streamer { c("dim2") } else { c("txt2") }).child(orbiterm_ui::picture(sign).size(r(0.75))) } else { d.child(ic(sign, os(0.75, 0.875), if st.streamer { c("faint") } else { c("txt2") })) }
+        })
         .when(!st.streamer, |d| {
             d.cursor(shape::pointer())
                 .tab_index(0)
-                .focus_visible(|s| s.bg(ca("accent", 0.3)))
-                .hover(|s| s.bg(ca("accent", 0.16)))
+                .focus_visible(|s| s.bg(hand::touch(0.3)))
+                .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.bg(hand::touch(0.16)) })
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(on(m, move |m| m.toggle(&id)))
         });
@@ -336,12 +354,7 @@ fn value_box(m: &Model, st: &HistoryState, i: usize, row: &HistoryRow, v: &Value
         .gap(r(0.5))
         .h(r(1.875))
         .max_w(r(32.0))
-        .pl(r(0.75))
-        .pr(r(0.375))
-        .rounded(r(0.5))
-        .border_1()
-        .border_color(orbiterm_ui::hair())
-        .bg(ca("deep", 0.45))
+        .when(!hand::own(), |d| d.pl(r(0.75)).pr(r(0.375)).rounded(r(0.5)).border_1().border_color(orbiterm_ui::hair()).bg(ca("deep", 0.45)))
         .child({
             // What comes to light is faint at first; on the Mac the dots too.
             let id = ElementId::Name(format!("history-light-{}", row.id).into());
@@ -367,7 +380,7 @@ impl RenderOnce for Plain {
             s.set_readonly(true, cx);
             s
         });
-        let color = if self.old { c("txt3") } else { c("hi") };
+        let color = if hand::own() { c(if self.old { "red" } else { "green" }) } else if self.old { c("txt3") } else { c("hi") };
         let (size, room) = (r(0.75).to_pixels(window.rem_size()), r(13.0).to_pixels(window.rem_size()));
         let weight = FontWeight::MEDIUM;
         let run = TextRun { len: self.text.len(), font: Font { weight, ..font(mono()) }, color, background_color: None, underline: None, strikethrough: None };
@@ -383,7 +396,7 @@ impl RenderOnce for Plain {
             .font_weight(weight)
             .text_color(color)
             .child(Input::new(&state))
-            .when(cut, |d| d.child(div().absolute().right_0().top_0().bottom_0().flex().items_center().bg(mix(kit::win_bottom(), c("deep"), 0.45)).child("\u{2026}")))
-            .when(self.old, |d| d.child(div().absolute().left_0().right_0().top(relative(0.52)).h(px(1.0)).bg(ca("red", 0.6))))
+            .when(cut, |d| d.child(div().absolute().right_0().top_0().bottom_0().flex().items_center().bg(hand::either(mix(kit::win_bottom(), c("deep"), 0.45), kit::win_bottom())).child("\u{2026}")))
+            .when(self.old, |d| d.child(div().absolute().left_0().right_0().top(relative(0.52)).h(px(1.0)).bg(ca("red", hand::either(0.6, 1.0)))))
     }
 }

@@ -27,6 +27,7 @@ use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::Outcome;
 use orbiterm_cloud::{badges, profile as api};
 use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::hand::{self, Column, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::shape::pointer;

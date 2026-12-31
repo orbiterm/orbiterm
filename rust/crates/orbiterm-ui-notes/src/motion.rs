@@ -6,6 +6,7 @@
 use crate::{c, ca, pt};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::hand;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::time::Duration;
 
@@ -28,6 +29,9 @@ pub(crate) fn mark(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> 
     const OUT: f32 = 4.0;
     // (The ember's middle is half a pixel inside its orbit's edge.)
     let (mid, round) = (side / 2.0, side / 2.0 + OUT - 0.5);
+    if hand::own() {
+        return stepped(sign, side, id, cx);
+    }
     let glow = |color: Hsla, blur: f32, spread: f32| BoxShadow { color, offset: point(px(0.0), px(0.0)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
     match sign {
         Sign::Still => Vec::new(),
@@ -89,6 +93,26 @@ pub(crate) fn mark(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> 
     }
 }
 
+/// The same in the two themes: a square that steps round it in eight, and a bar over it that runs out.
+fn stepped(sign: Sign, side: f32, id: u32, cx: &App) -> Vec<AnyElement> {
+    const DOT: f32 = 3.0;
+    let (mid, round) = (side / 2.0, side / 2.0 + 2.0);
+    let dot = || div().absolute().size(pt(DOT)).bg(c("amber"));
+    let at = move |d: Div, turn: f32| {
+        let a = TAU * turn;
+        d.left(pt(mid + round * a.sin() - DOT / 2.0)).top(pt(mid - round * a.cos() - DOT / 2.0))
+    };
+    match sign {
+        Sign::Still => Vec::new(),
+        Sign::Orbit if cx.reduce_motion() => vec![at(dot(), 0.0).into_any_element()],
+        Sign::Orbit => {
+            let walk = Animation::new(Duration::from_millis(1600)).repeat().with_max_fps(10.0);
+            vec![dot().with_animation(("ember", id), walk, move |d, t| at(d, (t * 8.0).floor() / 8.0)).into_any_element()]
+        }
+        Sign::Wait(left) => vec![div().absolute().left_0().top(pt(-3.0)).h(pt(2.0)).w(pt(side * left.clamp(0.0, 1.0))).bg(c("amber")).into_any_element()],
+    }
+}
+
 /// A ring with a lit quarter that turns, once in 0.9 s: something is on its way.
 pub(crate) fn turning(side: f32, color: Hsla, cx: &App) -> AnyElement {
     let ring = move |turn: f32| {
@@ -125,7 +149,7 @@ pub(crate) fn turning(side: f32, color: Hsla, cx: &App) -> AnyElement {
 pub(crate) fn shimmer(text: String, id: impl Into<ElementId>, cx: &App) -> AnyElement {
     let dim = c("txt2");
     let base = div().min_w_0().overflow_hidden().text_ellipsis().text_color(dim);
-    if cx.reduce_motion() || text.is_empty() {
+    if hand::own() || cx.reduce_motion() || text.is_empty() {
         return base.child(text).into_any_element();
     }
     let pale = c("accent-pale");

@@ -5,7 +5,7 @@ use crate::color::Rgb;
 use parking_lot::RwLock;
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ThemeSpec {
@@ -68,6 +68,13 @@ static ALL: LazyLock<Vec<Arc<Theme>>> = LazyLock::new(|| {
 });
 
 static CURRENT: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(chosen()));
+static WATCH: OnceLock<fn(&Theme)> = OnceLock::new();
+
+/// Calls `f` with the theme the app shows, now and each time that is another one.
+pub fn watch(f: fn(&Theme)) {
+    let _ = WATCH.set(f);
+    f(&current());
+}
 
 pub fn all() -> &'static [Arc<Theme>] {
     &ALL
@@ -90,8 +97,39 @@ pub fn current() -> Arc<Theme> {
 /// Shows a theme without keeping it.
 pub fn preview(id: &str) -> bool {
     let Some(theme) = find(id) else { return false };
-    *CURRENT.write() = theme;
+    show(theme);
     true
+}
+
+/// Shows `theme`, one `current` or `dressed` gave.
+pub fn show(theme: Arc<Theme>) {
+    if let Some(watch) = WATCH.get() {
+        watch(&theme);
+    }
+    *CURRENT.write() = theme;
+}
+
+/// The shown theme in the colours of another: its own font and shapes stay, and with `grounds` its own grounds too.
+pub fn dressed(colors: &str, grounds: bool) -> Arc<Theme> {
+    static LAST: RwLock<Option<(String, Arc<Theme>)>> = RwLock::new(None);
+    let (shown, theirs) = (current(), find(colors).unwrap_or_else(|| ALL[0].clone()));
+    if let Some((of, theme)) = &*LAST.read()
+        && *of == theirs.spec.id
+        && theme.spec.id == shown.spec.id
+    {
+        return theme.clone();
+    }
+    let mut colors = theirs.colors.clone();
+    if grounds {
+        for name in ["bg", "surface", "panel", "deep"] {
+            colors.insert(name.to_owned(), shown.rgb(name));
+        }
+        // Its lines are drawn from this one, about half of it: theirs are their accent, see-through.
+        colors.insert("rule".to_owned(), shown.rgb("panel").mix(theirs.rgb("accent"), 0.55));
+    }
+    let theme = Arc::new(Theme { spec: shown.spec.clone(), tokens: theirs.tokens.clone(), colors });
+    *LAST.write() = Some((theirs.spec.id.clone(), theme.clone()));
+    theme
 }
 
 pub fn choose(id: &str) -> bool {

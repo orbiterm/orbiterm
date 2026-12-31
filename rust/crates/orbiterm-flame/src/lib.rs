@@ -30,10 +30,12 @@ pub fn look(hot: bool) -> &'static Look {
 }
 
 /// How the page lays a flame's canvas out: its opacity, a mask that fades its top (`linear-gradient(180deg, transparent 0, #000
-/// at the given share of the height)`, 0 for none) and its rounded corners in canvas pixels.
+/// at the given share of the height)`, 0 for none), its rounded corners in canvas pixels and the gap between the character cells
+/// it burns in (0: it is whole), a sixth of a cell's width and an eighth of its height.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Dress {
     pub opacity: f32,
     pub mask: f32,
     pub radius: f32,
+    pub gap: f32,
 }

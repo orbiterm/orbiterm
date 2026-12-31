@@ -1,9 +1,9 @@
 //! The slim bar of a terminal in a split (Panes.swift, PaneTitleBar).
 use super::figures::{context, counts};
 use super::signs::{self, Sign};
-use super::{Facts, act, env_facts, keyed};
+use super::{Facts, act, env_facts, keyed, name_field};
 use crate::ui::scope::cpx;
-use crate::ui::{self, c, ca, fmt, one_line};
+use crate::ui::{self, c, ca, fmt, hand, one_line};
 use crate::workspace::{PaneDrag, SLOP, Workspace, dragged};
 use crate::{accounts, marks};
 use gpui::prelude::*;
@@ -17,7 +17,13 @@ use orbiterm_model::streamer;
 /// `rename`: the name being typed. `account`: only while the window's terminals use more than one Claude account.
 pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, account: Option<AcctMark>, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let id = f.id;
-    let ink = c(if f.focused { "accent-soft" } else { "dim" });
+    let own = hand::own();
+    let ink = c(match (own, f.focused) {
+        (false, true) => "accent-soft",
+        (true, true) => "accent",
+        (false, false) => "dim",
+        (true, false) => "txt3",
+    });
     let title = if streamer::on() { streamer::fake(if f.brief.is_some() { "title" } else { "project" }, &f.title) } else { f.title.clone() };
     let drag = PaneDrag(id, title.clone().into());
     let marked = if matches!(f.status(), "busy" | "waiting") { 19.0 } else { 8.0 } + if account.is_some() { 18.0 } else { 0.0 };
@@ -34,8 +40,8 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, account: Option
         .pr(cpx(if cfg!(windows) { 4.0 } else { 3.0 }))
         .rounded(cpx(4.0))
         .border(cpx(1.0))
-        .border_color(ca("accent", if f.focused { 0.6 } else { 0.18 }))
-        .bg(if f.focused { ca("accent", 0.16) } else { black().opacity(0.28) })
+        .border_color(if own && f.focused { c("accent") } else { hand::rim(if f.focused { 0.6 } else { 0.18 }) })
+        .when(!own, |d| d.bg(if f.focused { ca("accent", 0.16) } else { black().opacity(0.28) }))
         .font_family(ui::sysmono())
         .text_size(cpx(10.5))
         .text_color(ink)
@@ -64,11 +70,12 @@ pub fn bar(f: &Facts, starred: bool, rename: Option<AnyElement>, account: Option
 /// The field for its name: over all but its last button on the Mac, in the name's place on Windows.
 fn typed(field: AnyElement) -> Div {
     let d = div().flex().items_center();
-    if cfg!(windows) {
+    let d = if cfg!(windows) {
         d.flex_1().min_w(cpx(40.0)).mr(cpx(4.0)).h(cpx(16.0)).px(cpx(5.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(c("accent")).bg(black().opacity(0.45)).text_color(c("hi")).child(field)
     } else {
         d.absolute().top_0().bottom_0().left(cpx(3.0)).right(cpx(21.0)).px(cpx(2.0)).bg(black().opacity(0.55)).text_color(c("txt")).child(field)
-    }
+    };
+    name_field(d)
 }
 
 /// While its AI works, and going faint and back while it needs the user.
@@ -89,7 +96,7 @@ fn figures(b: &SessionBrief, room: f32) -> Vec<Div> {
     }
     let words = format!("{} {} · {} {} · {} {}", b.tools, t("chat.hud.tools"), b.web, t("chat.hud.web"), b.errors, t("chat.hud.err"));
     let told = (spare >= long(words.chars().count()).min(170.0) + 8.0).then(|| div().flex().flex_none().ml(cpx(8.0)).px(cpx(PAD)).max_w(cpx(170.0)).overflow_hidden().text_size(cpx(10.0)).child(counts(b)));
-    let meter = div().flex_none().ml(cpx(8.0)).child(context(b, 36.0).h(cpx(5.0)));
+    let meter = div().flex_none().ml(cpx(8.0)).child(context(b, (36.0, 5.0)));
     let number = div().flex_none().ml(cpx(6.0 + PAD)).mr(cpx(4.0 + PAD)).text_size(cpx(10.0)).text_color(c("txt")).child(size);
     told.into_iter().chain([meter, number]).collect()
 }
@@ -106,10 +113,12 @@ enum Face {
     Word(String),
 }
 
-/// A button of the bar, with a light ground under the pointer.
+/// A button of the bar, with a light ground under the pointer; in the two themes with a hand of their own only its sign lights up.
 fn small(id: &'static str, wide: Option<f32>, face: Face, help: String, color: Hsla) -> Stateful<Div> {
+    let over = if id == "close" { c("red") } else { hand::on() };
     div()
         .id(id)
+        .group(id)
         .flex()
         .flex_none()
         .items_center()
@@ -124,17 +133,18 @@ fn small(id: &'static str, wide: Option<f32>, face: Face, help: String, color: H
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .cursor_pointer()
-        .hover(|s| s.bg(ca("accent", 0.2)))
+        .hover(|s| if hand::own() { s.text_color(over) } else { s.bg(hand::touch(0.2)) })
         .aria_label(SharedString::from(help.clone()))
         .tooltip(ui::tip(help))
         .map(|d| match face {
+            Face::Sign(sign, _) if hand::own() => d.child(sign.draw(color).group_hover(id, |s| s.text_color(over))),
             Face::Sign(sign, (side, x, y)) => d.child(sign.draw(color).relative().left(cpx(x)).top(cpx(y)).size(cpx(side))),
             Face::Word(word) => d.child(word),
         })
 }
 
 fn buttons(f: &Facts, starred: bool, ink: Hsla, cx: &mut Context<Workspace>) -> Vec<Stateful<Div>> {
-    let (id, soft) = (f.id, c("accent-soft"));
+    let (id, soft) = (f.id, c(hand::either("accent-soft", "txt3")));
     let mut all = Vec::new();
     if f.brief.is_some() {
         all.push(small("read", None, Face::Word(t("tabs.readButton")), keyed("tabs.speedRead", "speedRead"), soft).on_click(act(id, Workspace::speed_read, cx)));
@@ -144,13 +154,13 @@ fn buttons(f: &Facts, starred: bool, ink: Hsla, cx: &mut Context<Workspace>) -> 
         }
     }
     let env = env_facts(f, cx);
-    let (word, wide) = if env.dot { ("env•", 30.0) } else { ("env", 26.0) };
+    let (word, wide) = if env.dot { (hand::either("env•", "env*"), 30.0) } else { ("env", 26.0) };
     let keys = Shortcuts::default();
     let more = if env.unsaved { format!(" {}", t("tabs.envUnsaved")) } else { String::new() };
     let help = format!("{} ({}).{more}", t("tabs.envFiles"), keys.label(&keys.combo("envFiles")));
-    all.push(small("env", Some(wide), Face::Word(word.into()), help, c("amber")).on_click(act(id, Workspace::env_files, cx)));
+    all.push(small("env", Some(wide), Face::Word(word.into()), help, hand::either(c("amber"), hand::on())).on_click(act(id, Workspace::env_files, cx)));
     if f.brief.is_some() {
-        let (sign, help, color) = if starred { (signs::STAR_FILL, "tabs.favorite.remove", ui::mix(c("amber"), white(), 0.2)) } else { (signs::STAR, "tabs.favorite.add", soft) };
+        let (sign, help, color) = if starred { (signs::STAR_FILL, "tabs.favorite.remove", hand::either(ui::mix(c("amber"), white(), 0.2), hand::on())) } else { (signs::STAR, "tabs.favorite.add", soft) };
         all.push(small("star", Some(18.0), Face::Sign(sign, STAR), t(help), color).on_click(act(id, Workspace::star, cx)));
     }
     let help = t(if cfg!(windows) { "chat.help.endSeveral" } else { "tabs.endChat" });

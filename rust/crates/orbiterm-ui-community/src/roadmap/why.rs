@@ -29,7 +29,13 @@ impl Why {
         };
         let by = self.by.as_ref().map(|by| {
             let small = TextStyle { font_size: em(self.by_size / orbiterm_ui::TEXT).into(), color: c("dim"), ..style.clone() };
-            let line = window.text_system().shape_line(by.clone(), small.font_size.to_pixels(rem), &[small.to_run(by.len())], None);
+            let shape = |by: SharedString| window.text_system().shape_line(by.clone(), small.font_size.to_pixels(rem), &[small.to_run(by.len())], None);
+            let mut line = shape(by.clone());
+            // A name wider than the column by itself is cut.
+            if let Some(room) = room.filter(|room| *room > px(0.0) && line.width > *room + px(0.01)) {
+                let end = line.index_for_x((room - shape("\u{2026}".into()).width).max(px(0.0))).unwrap_or(by.len());
+                line = shape(format!("{}\u{2026}", by[..end].trim_end()).into());
+            }
             (line, small.line_height_in_pixels(rem))
         });
         let space = shape("\u{a0}".into(), None).width();

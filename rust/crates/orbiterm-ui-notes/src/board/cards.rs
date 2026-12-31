@@ -1,5 +1,6 @@
 //! What a note looks like on the board: a tile, the new-note square, an invite, and the lines of a page.
 use super::*;
+use crate::ink;
 use crate::pop::tip_at;
 use orbiterm_ui::menu::ButtonPlace;
 use orbiterm_ui::motion::Shine;
@@ -21,7 +22,9 @@ fn page(n: &Tile, side: f32, em: f32, strip: (String, bool), marks: Vec<AnyEleme
     let name = if hidden { t("notes.windowTitle") } else { note.title.clone() };
     let when = if note.changed > 0.0 { tp("notes.edited", &[("when", &state::ago(note.changed))]) } else { t("notes.tile.empty") };
     let place = Some(place).filter(|s| !s.is_empty());
-    let head = div()
+    let own = orbiterm_ui::hand::own();
+    let lit = place.is_some();
+    let head = if own { own_head(note, &name, when.clone(), place.clone(), coming, marks) } else { div()
         .relative()
         .flex()
         .flex_none()
@@ -60,7 +63,7 @@ fn page(n: &Tile, side: f32, em: f32, strip: (String, bool), marks: Vec<AnyEleme
                 )
         })
         .children(marks)
-        .child(orbiterm_ui::motion::sweep());
+        .child(orbiterm_ui::motion::sweep()) };
     let body = div().flex_1().min_h_0().overflow_hidden().px(pt(10.0)).py(pt(8.0)).text_size(px(0.86 * em)).line_height(px((0.86 * 1.55 * em).floor())).text_color(c("txt"));
     let body = if coming {
         {
@@ -81,20 +84,42 @@ fn page(n: &Tile, side: f32, em: f32, strip: (String, bool), marks: Vec<AnyEleme
         .flex_none()
         .size(px(side))
         .border_1()
-        .border_color(shape::frame())
-        .bg(c("panel"))
+        .map(|d| {
+            if !own {
+                return d.border_color(shape::frame()).bg(c("panel"));
+            }
+            // The frame lies over the page; under the pointer it lights up.
+            let over = div().absolute().inset_0().opacity(0.0).group_hover(TILE, |s| s.opacity(1.0)).child(orbiterm_ui::hand::panel_frame(orbiterm_ui::hand::on()));
+            d.border_color(transparent_black()).bg(orbiterm_ui::glass()).child(orbiterm_ui::hand::panel_frame(if lit { c("accent") } else { crate::line() })).child(over)
+        })
         .child(head)
         // `.np-mini`'s mask: all of it to 80 %, then fading out; the frame and the strip stay as they are.
         .child(orbiterm_ui::fade::faded(body).edge(orbiterm_ui::fade::Edge::Bottom, |long| long * 0.2))
-        .children(shape::corner_marks())
+        .when(!own, |d| d.children(shape::corner_marks()))
         .children(over)
+}
+
+/// The strip of a tile where the theme draws its headers itself: the name as it was written, in the frame's top line.
+fn own_head(note: &Card, name: &str, when: String, place: Option<String>, coming: bool, marks: Vec<AnyElement>) -> Div {
+    let tone = c(if place.is_some() { "accent" } else { "amber" });
+    let header = orbiterm_ui::hand::Header::new(if coming { String::new() } else { name.to_owned() }).written().tone(tone);
+    let pin = note.pinned.then(|| glyph::sign(glyph::PINNED, 8.0).mr(pt(4.5)).text_color(c("accent")));
+    let words = match place {
+        Some(place) => div().flex().min_w_0().items_center().children(pin).child(orbiterm_ui::one_line(place).text_color(c("accent")).font_weight(FontWeight::BOLD)).child(orbiterm_ui::one_line(format!(" · {when}")).flex_shrink(1000.0)),
+        None => div().min_w_0().child(orbiterm_ui::one_line(when)),
+    };
+    let header = if coming { header } else { header.meta(words) };
+    header.tools(marks).into_strip(div().w_full())
 }
 
 /// A bar where words will be, a light running through it. (`tall`: css em of the page's text.)
 fn bar(wide: f32, tall: f32, cx: &App) -> Div {
     // `np-shim`: a ground 2.5 times as wide goes behind it, its middle lit.
+    if orbiterm_ui::hand::own() {
+        return div().w(relative(wide)).h(crate::em(tall)).flex().items_center().child(orbiterm_ui::hand::dashes());
+    }
     let light = Shine { color: ca("accent", 0.118), part: 0.75, apart: 2.5, way: (-0.25, 3.5), period: Duration::from_millis(1800), easing: Easing::Linear };
-    light.through(div().w(relative(wide)).h(crate::em(tall)).rounded(px(4.0)).bg(ca("accent", 0.07)), cx)
+    light.through(div().w(relative(wide)).h(crate::em(tall)).rounded(px(4.0)).bg(orbiterm_ui::hand::bone(0.07)), cx)
 }
 
 pub(super) const BULLETS: [&str; 3] = ["•", "◦", "▪"];
@@ -159,15 +184,22 @@ pub(super) fn small_line(l: &Line, m: f32, hidden: bool) -> Div {
                 "h2" => (1.5, 8.0, 1.0),
                 _ => (1.25, 6.0, 0.0),
             };
-            line.pl(px(0.0)).mt(pt(top)).mb(pt(bottom)).child(words.text_size(px(size * m)).line_height(px((size * 1.3 * m).floor())).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+            line.pl(px(0.0)).mt(pt(top)).mb(pt(bottom)).child(words.text_size(px(size * m)).line_height(px((size * 1.3 * m).floor())).font_weight(FontWeight::SEMIBOLD).text_color(ink::heading(&l.kind)))
         }
+        "divider" if orbiterm_ui::hand::own() => line.py(pt(9.0)).child(orbiterm_ui::hand::dashes()),
         "divider" => line.py(pt(9.0)).child(div().flex_1().h(px(1.0)).bg(crate::line())),
-        "quote" => line.child(words.pl(pt(10.0)).border_l_3().border_color(c("accent")).text_color(c("hi"))),
-        "code" => line.my(pt(4.0)).child(words.px(pt(10.0)).py(pt(7.0)).border_1().border_color(crate::hair()).rounded(pt(4.0)).bg(c("code-bg")).text_color(c("code-fg")).text_size(px(0.85 * m)).line_height(px((0.85 * 1.5 * m).floor()))),
+        "quote" if hand::own() => line.child(words.relative().pl(pt(10.0)).text_color(ink::quote().1).children(hand::beside(ink::quote().0))),
+        "quote" => line.child(words.pl(pt(10.0)).border_l_3().border_color(ink::quote().0).text_color(ink::quote().1)),
+        "code" => line.my(pt(4.0)).child(words.px(pt(10.0)).py(pt(7.0)).border_1().border_color(crate::hair()).rounded(pt(4.0)).bg(ink::code().1).text_color(ink::code().0).text_size(px(0.85 * m)).line_height(px((0.85 * 1.5 * m).floor()))),
+        "todo" if orbiterm_ui::hand::own() => {
+            let done = l.done;
+            let tick = canvas(|_, _, _| {}, move |b, _, window, cx| crate::editor::draw::paint_task(b, done, ink::task(done), 1.0, window, cx)).size(pt(12.0));
+            line.child(mark(false).child(tick)).child(words.when(done, |d| d.text_color(c("dim")).line_through()))
+        }
         "todo" => line
             .child(mark(false).child(div().relative().size(pt(12.0)).border_1().border_color(c("accent")).when(l.done, |d| d.bg(c("accent")).child(crate::panel::svg_icon(glyph::TICKED, 12.0, c("ink")).absolute().inset(px(-1.0))))))
             .child(words.when(l.done, |d| d.text_color(c("dim")).line_through())),
-        "bullet" | "num" => line.child(mark(l.kind == "num").child(l.mark.clone())).child(words),
+        "bullet" | "num" => line.child(mark(l.kind == "num").when(l.kind == "num", |d| d.text_color(ink::number())).child(l.mark.clone())).child(words),
         "file" => line.child(div().flex_none().mt(pt(2.0)).child(crate::panel::svg_icon(glyph::FILE, 12.0, c("accent-soft")))).child(words),
         _ => line.child(words),
     }
@@ -186,14 +218,15 @@ fn shared_marks(note: &Card, cx: &App) -> Vec<AnyElement> {
     let others: Vec<String> = members.iter().filter(|m| Some(field(m, "id")) != me).map(|m| field(m, "name")).collect();
     let names = if others.is_empty() { t("notes.tile.noOne") } else { others.join(", ") };
     let in_it = members.iter().filter(|m| m.get("invited") != Some(&Value::Bool(true))).count();
+    let shared = c(if orbiterm_ui::hand::own() { "sky" } else { "accent" });
     let mut marks = vec![
-        small(in_it.to_string(), c("accent"))
+        small(in_it.to_string(), shared)
             .id("shared")
             .flex()
             .flex_row_reverse()
             .items_center()
             .gap(pt(3.0))
-            .child(crate::panel::svg_icon(glyph::ONE, 11.0, c("accent")))
+            .child(crate::panel::svg_icon(glyph::ONE, if orbiterm_ui::hand::own() { 16.0 } else { 11.0 }, shared))
             .tooltip(orbiterm_ui::tip(tp("notes.tile.sharedWith", &[("names", &names)])))
             .into_any_element(),
     ];
@@ -209,7 +242,7 @@ fn shared_marks(note: &Card, cx: &App) -> Vec<AnyElement> {
     if !here.is_empty() {
         let more = if here.len() > 2 { format!(" +{}", here.len() - 2) } else { String::new() };
         let names = format!("{}{more}", here.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
-        marks.push(small(tp("notes.tile.here", &[("names", &names)]), rgb(0x6fdc8c).into()).id("here").tooltip(orbiterm_ui::tip(t("notes.tile.inNote"))).into_any_element());
+        marks.push(small(tp("notes.tile.here", &[("names", &names)]), if orbiterm_ui::hand::own() { c("green") } else { rgb(0x6fdc8c).into() }).id("here").tooltip(orbiterm_ui::tip(t("notes.tile.inNote"))).into_any_element());
     }
     marks
 }
@@ -231,7 +264,7 @@ fn trash(id: String) -> AnyElement {
         .h(pt(19.0))
         .ml(pt(8.0))
         .mr(pt(1.0))
-        .text_color(c("dim"))
+        .text_color(c(if orbiterm_ui::hand::own() { "txt3" } else { "dim" }))
         .opacity(0.7)
         .group_hover(TILE, |s| s.opacity(1.0))
         .cursor(shape::pointer())
@@ -283,7 +316,7 @@ impl NotesBoard {
         let lit = !whose.is_empty();
         let label = note.project.as_ref().filter(|_| !coming).map(|(dir, name)| self.project_label(dir, name, side));
         page(n, side, em, (whose.join(" · "), coming), marks, label.into_iter().collect(), cx)
-            .when(lit, |d| d.border_color(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.25), offset: Point::default(), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
+            .when(lit && !orbiterm_ui::hand::own(), |d| d.border_color(c("accent")).shadow(vec![BoxShadow { color: ca("accent", 0.25), offset: Point::default(), blur_radius: px(14.0), spread_radius: px(0.0), inset: false }]))
     }
 
     /// What a note does under the pointer: a click opens it, a drag takes it along.
@@ -301,7 +334,7 @@ impl NotesBoard {
             .cursor(shape::pointer())
             .when(picked, |d| d.child(div().absolute().inset(px(-4.0)).border_1().border_color(c("accent"))))
             .transition(orbiterm_ui::motion::ms(200).only(&[Fading::Border, Fading::Shadow]))
-            .hover(|s| s.border_color(c("accent-soft")))
+            .when(!orbiterm_ui::hand::own(), |d| d.hover(|s| s.border_color(c("accent-soft"))))
             .on_click(move |_, _, cx| window::show(&open, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(move |b, ev: &MouseDownEvent, window, cx| b.context_menu(&menu, ev.position, window, cx)))
             .when(self.scope.is_none() && self.found.is_none(), |d| {
@@ -318,11 +351,18 @@ impl NotesBoard {
             let kind = if a.kind.is_empty() { "edit" } else { &a.kind };
             Some(tp(&format!("notes.ai.mark.{kind}"), &[("by", &a.by), ("when", &state::ago(a.at))]))
         })?;
-        Some(icon("ai", glyph::sign(glyph::SPARKLE, 13.0).mb(pt(2.5)), c("accent-soft"), tip))
+        Some(icon("ai", glyph::sign(glyph::SPARKLE, 13.0).mb(pt(2.5)), c(if orbiterm_ui::hand::own() { "amber" } else { "accent-soft" }), tip))
     }
 
     fn project_label(&self, dir: &str, name: &str, side: f32) -> AnyElement {
         let gone = self.lost.contains(dir);
+        if orbiterm_ui::hand::own() {
+            // A line of its own at the foot, as a folder is written.
+            let label = div().id("project").absolute().left_0().bottom_0().flex().items_center().gap(pt(5.0)).w(px(side)).h(pt(20.0)).px(pt(8.0)).bg(orbiterm_ui::hand::over_page(c("bg"))).text_size(crate::em(0.9)).text_color(c("sky"));
+            let words = orbiterm_ui::one_line(name.to_owned()).when(gone, |d| d.line_through());
+            let slash = div().flex_none().text_color(c("txt3")).child("/");
+            return label.child(crate::panel::svg_icon(glyph::FOLDER, 16.0, c("sky"))).child(div().flex().min_w_0().child(words).child(slash)).tooltip(orbiterm_ui::tip(self.folder(dir))).into_any_element();
+        }
         div()
             .id("project")
             .absolute()
@@ -349,6 +389,7 @@ impl NotesBoard {
     pub(super) fn new_square(&self, side: f32, cx: &mut Context<Self>) -> AnyElement {
         let project = self.projects.iter().find(|p| Some(&p.dir) == self.scope.as_ref());
         let short = t("notes.board.newShort");
+        let own = orbiterm_ui::hand::own();
         div()
             .id("new-note")
             .size(px(side))
@@ -360,16 +401,16 @@ impl NotesBoard {
             .border_1()
             .border_dashed()
             .border_color(crate::line())
-            .text_color(c("dim"))
+            .text_color(c(if own { "txt2" } else { "dim" }))
             .cursor(shape::pointer())
             .transition(orbiterm_ui::motion::ms(200).only(&[Fading::Border, Fading::Background]))
-            .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.05)).text_color(c("hi")))
+            .hover(move |s| if own { s.border_color(orbiterm_ui::hand::on()).bg(orbiterm_ui::hand::touch(0.05)).text_color(orbiterm_ui::hand::on()) } else { s.border_color(c("accent")).bg(ca("accent", 0.05)).text_color(c("hi")) })
             .role(Role::Button)
             .aria_label(short.clone())
             .on_click(cx.listener(|b, _, _, cx| b.new_note(cx)))
-            .child(div().text_size(pt(30.0)).line_height(pt(30.0)).text_color(c("accent")).child("+"))
+            .child(div().text_size(pt(if own { 24.0 } else { 30.0 })).line_height(pt(30.0)).when(own, |d| d.font_weight(FontWeight::BOLD)).text_color(c("accent")).child("+"))
             .child(short)
-            .children(project.map(|p| div().text_size(crate::em(0.9)).text_color(c("accent-soft")).child(tp("notes.board.inProject", &[("name", &p.label)]))))
+            .children(project.map(|p| div().text_size(crate::em(0.9)).text_color(c(if own { "sky" } else { "accent-soft" })).child(tp("notes.board.inProject", &[("name", &p.label)]))))
             .into_any_element()
     }
 
@@ -396,9 +437,9 @@ impl NotesBoard {
             .p(pt(12.0))
             .border_1()
             .border_dashed()
-            .border_color(c("accent"))
+            .border_color(c(if orbiterm_ui::hand::own() { "warn" } else { "accent" }))
             .rounded(pt(8.0))
-            .bg(ca("accent", 0.05))
+            .bg(orbiterm_ui::hand::wash(0.05))
             .text_color(c("txt"))
             .text_size(pt(12.0))
             .role(Role::ListItem)

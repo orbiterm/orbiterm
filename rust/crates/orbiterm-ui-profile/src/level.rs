@@ -15,6 +15,7 @@ use orbiterm_ui::glow::glow as lit;
 use orbiterm_ui::gradient::{Far, radial};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{Online, OnlineEvent};
+use orbiterm_ui::hand;
 use orbiterm_ui::shape::{self, pointer};
 use orbiterm_ui::{c, ca, tip};
 use orbiterm_ui_messages::store::Messages;
@@ -115,6 +116,10 @@ impl LevelChip {
         // The rank's ring, and a dark one inside it.
         let ring = div().absolute().inset_0().rounded(u(7.0)).border(u(1.5)).border_color(color.opacity(0.95));
         let dark = div().absolute().inset(u(1.5)).rounded(u(5.5)).border(u(1.0)).border_color(black().opacity(0.35));
+        if hand::own() {
+            let line = div().absolute().inset(u(-2.0)).border_1().border_color(color);
+            return div().relative().flex_none().size(u(32.0)).child(inside).child(line).children(hole);
+        }
         div().relative().flex_none().size(u(32.0)).child(inside).child(dark).child(ring).children(hole)
     }
 
@@ -149,7 +154,7 @@ impl LevelChip {
         let landing = badges::store(cx).read(cx).landing(&id);
         let q = badge_art::glow(&id, tier);
         let light = radial((0.5, 0.5), Far::Parts(0.5, 0.5), vec![(0.0, q.opacity(0.34)), (0.62, q.opacity(0.08)), (1.0, q.opacity(0.0))], 21.0);
-        let slot = div().relative().flex_none().size(u(28.0)).child(div().absolute().inset(u(-7.0)).child(light));
+        let slot = div().relative().flex_none().size(u(28.0)).when(!hand::own(), |d| d.child(div().absolute().inset(u(-7.0)).child(light)));
         let art = badges::mini(&id, tier, 28.0 / 12.5, None, cx).cursor(pointer()).on_click(|_, window, cx| profile::open("me", window, cx));
         let popping = landing.filter(|_| !cx.reduce_motion()).and_then(|at| Some((at, badge_art::art(&id, tier, 112, false, cx).0?)));
         let Some((at, picture)) = popping else { return Some(slot.child(art).into_any_element()) };
@@ -220,6 +225,9 @@ impl LevelChip {
             let level = tp("cloud.id.lv", &[("level", &x.level.to_string())]);
             let text = upper(&if wide { format!("{} · {level}", xp::rank(x.level).name()) } else { level });
             let far = orbiterm_ui::motion::toward("id-xp", (xp::pct(x) / 100.0) as f32, Duration::from_millis(600), move |k| {
+                if let Some(bar) = hand::bar(k, color, hand::Rail(4.0, 6.0)) {
+                    return bar;
+                }
                 div().h_full().w(relative(k)).rounded_full().bg(color).shadow(vec![light(color.opacity(0.7), 6.0)]).into_any_element()
             });
             div()
@@ -230,7 +238,10 @@ impl LevelChip {
                 .font_weight(FontWeight::BOLD)
                 .text_size(u(11.0))
                 .child(shape::spaced(&text, 0.09))
-                .child(div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(far.curve(orbiterm_ui::ease::rest).calm()))
+                .child(match shape::hand() {
+                    shape::Hand::Usual => div().flex_none().w(u(44.0)).h(u(3.0)).rounded_full().overflow_hidden().bg(rgba(0xfff4e61f)).child(far.curve(orbiterm_ui::ease::rest).calm()),
+                    look => div().flex_none().w(u(44.0)).h(u(if look == shape::Hand::Characters { 6.0 } else { 7.0 })).child(far.curve(orbiterm_ui::ease::rest).calm()),
+                })
         });
         let name = div()
             .flex()
@@ -279,8 +290,8 @@ impl Render for LevelChip {
             .aria_label(said)
             .aria_expanded(account::menu_open(cx))
             .transition(orbiterm_ui::motion::ms_out(120).calm())
-            .hover(|s| s.bg(ca("accent", 0.09)))
-            .active(|s| s.bg(ca("accent", 0.15)))
+            .hover(|s| s.bg(hand::touch(0.09)))
+            .active(|s| s.bg(hand::touch(0.15)))
             .focus_visible(|s| s.shadow(common::outline(1.0, c("accent-soft"), c("panel")).to_vec()))
             .tooltip(tip(title))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.closes = account::menu_just_shut(cx)))

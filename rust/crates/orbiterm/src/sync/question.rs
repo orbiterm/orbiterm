@@ -3,7 +3,8 @@
 use super::{ESC, KEYS, MAC, RING};
 use crate::ui::askbox::{self, Tone};
 use crate::ui::scope::cpx;
-use crate::ui::{c, ca, fmt, layer, one_line, shape};
+use crate::ui::hand::{self, Looks};
+use crate::ui::{c, ca, fmt, hair, layer, one_line, shape};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, themes, tp};
@@ -73,9 +74,8 @@ impl Question {
             .justify_between()
             .gap(cpx(12.0))
             .min_h(cpx(28.0))
-            .border_b_1()
-            .border_color(ca("accent", 0.1))
-            .child(div().min_w_0().text_color(c("dim")).child(t(&format!("sync.cat.{cat}"))).child(div().text_color(c("dim2")).text_size(cpx(size * 0.86)).child(names)))
+            .when(!hand::own(), |d| d.border_b_1().border_color(ca("accent", 0.1)))
+            .child(div().min_w_0().text_color(c(hand::either("dim", "hi"))).child(t(&format!("sync.cat.{cat}"))).child(div().text_color(c(hand::either("dim2", "txt3"))).text_size(cpx(size * 0.86)).child(names)))
             .child(self.sides(cat, cx));
         let summary = div()
             .id(cat)
@@ -85,7 +85,12 @@ impl Question {
             .aria_label(t("sync.ask.details"))
             .aria_expanded(open)
             .tab_index(0)
-            .child(if open { "\u{25bc}\u{fe0e}" } else { "\u{25b6}\u{fe0e}" })
+            .map(|d| {
+                if hand::own() {
+                    return d.min_h(cpx(24.0)).items_center().cursor(shape::pointer()).text_color(c("sky")).hover(|s| s.text_color(hand::on())).child(hand::fold_sign(open).text_color(c("amber")));
+                }
+                d.child(if open { "\u{25bc}\u{fe0e}" } else { "\u{25b6}\u{fe0e}" })
+            })
             .child(t("sync.ask.details"))
             .on_click(cx.listener(move |q, _, _, cx| {
                 if !q.open.remove(cat) {
@@ -93,13 +98,15 @@ impl Question {
                 }
                 cx.notify();
             }));
-        Some(div().child(row).child(summary).children(open.then(|| differs(&list, size))))
+        let last = CATS.iter().rev().find(|x| self.all.iter().any(|a| a.cat == **x)) == Some(&cat);
+        let whole = div().when(hand::own(), |d| d.relative().pt(cpx(6.0)).pb(cpx(4.0)).children((!last).then(|| hand::dashes().absolute().left_0().bottom_0())));
+        Some(whole.child(row).child(summary).children(open.then(|| differs(&list, size))))
     }
 
     /// The account's or this computer's (`.ui-seg`).
     fn sides(&self, cat: &'static str, cx: &mut Context<Self>) -> Div {
         let now = self.device.contains(cat);
-        div().flex().flex_none().rounded(cpx(6.0)).border_1().border_color(ca("accent", 0.45)).children([(false, "sync.ask.account"), (true, "sync.ask.device")].map(|(device, key)| {
+        div().flex().flex_none().rounded(cpx(6.0)).border_1().border_color(if hand::own() { hair() } else { ca("accent", 0.45) }).children([(false, "sync.ask.account"), (true, "sync.ask.device")].map(|(device, key)| {
             let (on, text) = (now == device, t(key));
             div()
                 .id((cat, usize::from(device)))
@@ -114,7 +121,13 @@ impl Question {
                 .aria_label(text.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .tab_index(0)
-                .map(|d| if on { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))) })
+                .when(device && hand::own(), |d| d.border_l_1().border_color(hair()))
+                .map(|d| match (on, hand::own()) {
+                    (true, true) => d.text_color(hand::on()).as_chosen_word(),
+                    (false, true) => d.text_color(c("txt3")).hover(|s| s.bg(hand::touch(0.16)).text_color(hand::on())),
+                    (true, _) => d.bg(c("accent")).text_color(c("ink")),
+                    _ => d.text_color(c("dim")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))),
+                })
                 .child(shape::spaced(&text, 0.06))
                 .on_click(cx.listener(move |q, _, _, cx| {
                     if device { q.device.insert(cat) } else { q.device.remove(cat) };
@@ -129,10 +142,10 @@ fn differs(list: &[&Conflict], size: f32) -> Div {
     let line = |text: String| one_line(text).line_height(relative(1.35));
     let head = |text: String| {
         let small = cpx(size * 0.8);
-        shape::spaced(&shape::upper(&text), 0.08).text_color(c("dim")).text_size(small)
+        shape::spaced(&shape::upper(&text), 0.08).text_color(c(hand::either("dim", "amber"))).text_size(small)
     };
     let column = |grows: bool, first: Div, rows: Vec<Div>| div().flex().flex_col().gap(cpx(6.0)).map(|d| if grows { d.flex_1().min_w_0() } else { d.flex_none() }).child(first).children(rows);
-    let values = |of: fn(&Conflict) -> &Value| list.iter().map(|x| line(said(&x.key, of(x))).text_color(c("hi")).font_weight(FontWeight::BOLD)).collect();
+    let values = |of: fn(&Conflict) -> &Value| list.iter().map(|x| line(said(&x.key, of(x))).map(|d| if hand::own() { d.text_color(c("sky")) } else { d.text_color(c("hi")).font_weight(FontWeight::BOLD) })).collect();
     div()
         .flex()
         .gap(cpx(14.0))

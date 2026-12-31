@@ -186,7 +186,7 @@ fn lend_to_messages(messages: &Entity<Messages>, cx: &mut App) {
     let friends = messages.downgrade();
     orbiterm_ui_messages::set_hooks(
         orbiterm_ui_messages::Hooks {
-            tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::flame(("friend-fire", place as usize), fire >= 2, 13.0, 7.0).rounded(10.0).into_any_element())),
+            tongues: Some(Rc::new(|fire, place| orbiterm_ui_profile::flame::flame(("friend-fire", place as usize), fire >= 2, 13.0, 7.0).rounded(10.0).in_cells(orbiterm_ui::hand::own()).into_any_element())),
             badge: Some(Rc::new(|id, tier, side, cx| badge_art::view(id, tier, side, cx).into_any_element())),
             badge_name: Some(Rc::new(|id, cx| badge_art::name(id, "", cx))),
             tier_name: Some(Rc::new(|id, tier, cx| badge_art::tier_name(id, tier, None, cx))),

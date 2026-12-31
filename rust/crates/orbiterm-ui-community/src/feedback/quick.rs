@@ -10,6 +10,7 @@ use gpui_base::FocusTrapElement;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::feedback::Kind;
 use orbiterm_ui::gradient::{Far, spot};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::{self, cpx};
 use orbiterm_ui::{self as ui, c, ca, layer};
@@ -122,8 +123,9 @@ impl Render for QuickLook {
                 .px(rem(0.5))
                 .rounded(rem(0.375))
                 .border_1()
-                .border_color(ca("accent", 0.3))
+                .border_color(hand::rim(0.3))
                 .text_color(c("txt"))
+                .when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("txt2")).as_key())
                 .cursor(ui::shape::pointer())
                 .role(Role::Button)
                 .aria_label(label)
@@ -179,7 +181,8 @@ impl Render for QuickLook {
             }
         };
         let rm = button("ql-rm", t("cloud.feedback.remove")).border_color(ca("red", 0.38)).text_color(c("red-soft")).child(parts::glyph(parts::X, 12.0, c("red-soft"))).child(t("cloud.feedback.remove"));
-        let rm = if locked { rm.cursor_default() } else { rm.hover(|s| s.bg(ca("red", 0.08))).on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))) };
+        let rm = rm.when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("red")).as_key());
+        let rm = if locked { rm.cursor_default() } else { rm.hover(|s| s.bg(ca("red", hand::either(0.08, 0.12)))).on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))) };
         let done = button("ql-done", t("cloud.feedback.done")).border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).child(t("cloud.feedback.done")).on_click(|_, window, cx| layer::close_sheet(window, cx));
 
         let panel = div()
@@ -218,6 +221,7 @@ impl Render for QuickLook {
                 BoxShadow { spread_radius: cpx(1.0), ..light(ca("accent", 0.28), 0.0) },
                 BoxShadow { offset: point(px(0.0), cpx(1.0)), inset: true, ..light(white().opacity(0.12), 0.0) },
             ])
+            .when(hand::own(), |d| d.shadow(Vec::new()).border_1().as_float())
             .text_color(c("txt"))
             .line_height(relative(1.4))
             .child(
@@ -229,12 +233,12 @@ impl Render for QuickLook {
                     .pl(rem(1.0))
                     .pr(rem(0.625))
                     .border_b_1()
-                    .border_color(ca("accent", 0.16))
-                    .child(ui::one_line(f.name.clone()).flex_1().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD))
+                    .border_color(hand::rim(0.16))
+                    .child(ui::one_line(f.name.clone()).flex_1().text_color(hand::heading(c("hi"))).font_weight(FontWeight::SEMIBOLD))
                     .child(div().text_color(c("txt3")).child(tp("cloud.feedback.of", &[("i", &(i + 1).to_string()), ("n", &n.to_string())])))
                     .child(div().flex().gap(rem(0.25)).child(nav("ql-prev", parts::LEFT, t("cloud.feedback.prev"), -1, cx)).child(nav("ql-next", parts::RIGHT, t("cloud.feedback.next"), 1, cx))),
             )
-            .child(div().flex().items_center().justify_center().relative().h(high).p(rem(1.0)).bg(c("deep")).child(div().absolute().inset_0().child(spot(ca("accent", 0.06), (0.5, 0.4), Far::Parts(0.707, 0.849), 0.7))).child(media))
+            .child(div().flex().items_center().justify_center().relative().h(high).p(rem(1.0)).when(!hand::own(), |d| d.bg(c("deep")).child(div().absolute().inset_0().child(spot(ca("accent", 0.06), (0.5, 0.4), Far::Parts(0.707, 0.849), 0.7)))).child(media))
             .child(
                 div()
                     .flex()
@@ -244,7 +248,7 @@ impl Render for QuickLook {
                     .pl(rem(1.0))
                     .pr(rem(0.625))
                     .border_t_1()
-                    .border_color(ca("accent", 0.16))
+                    .border_color(hand::rim(0.16))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().flex().items_center().gap(cpx(19.44)).text_size(cpx(10.8)).child(meta).child(div().text_color(c("dim")).child(t("cloud.feedback.keys"))))
                     .child(rm)
                     .child(done),

@@ -6,6 +6,7 @@ mod card;
 mod composer;
 mod keys;
 mod lines;
+mod log;
 mod select;
 mod tabs;
 
@@ -25,6 +26,7 @@ use orbiterm_base::text::cut_utf16 as cut;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::messages::Quote;
 use orbiterm_cloud::{orbs, xp};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::pages::Page;
 use orbiterm_ui::person::{self, Mark, admin_mark, dot, presence_color, rank_color};
@@ -357,6 +359,7 @@ impl ChatPage {
                                 .text_size(u(12.0))
                                 .text_center()
                                 .text_color(c("red"))
+                                .when(hand::own(), |d| d.relative().py_0().line_height(u(18.0)).border_0().bg(transparent_black()).text_left().children(hand::beside(c("red"))))
                                 .child(t("messages.chat.notFriends")),
                         )
                     })
@@ -375,11 +378,12 @@ impl ChatPage {
                     .py(u(3.0))
                     .rounded(u(10.0))
                     .border_1()
-                    .border_color(ca("accent", 0.4))
+                    .border_color(orbiterm_ui::hand::rim(0.4))
                     .bg(ca("bg", 0.95))
                     .text_size(u(12.0))
                     .line_height(u(18.0))
                     .text_color(c("hi"))
+                    .when(hand::own(), |d| d.as_float().text_color(hand::heading(c("amber"))))
                     .child(text.clone()),
             )
         })

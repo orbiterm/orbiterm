@@ -15,7 +15,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_git::diff::{self, DiffToggles, Mark, Row, Text, ViewMode};
-use orbiterm_ui::{c, ca, hair};
+use orbiterm_ui::{c, ca, hair, hand};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -314,7 +314,10 @@ impl Render for DiffPane {
         }
         let body = match &self.state {
             State::Loading => div().into_any_element(),
-            State::Note { note, .. } => div().p(u(20.0)).text_color(c("dim")).child(note.clone()).into_any_element(),
+            State::Note { note, .. } => div().p(u(20.0)).text_color(c("dim")).map(|d| match hand::waits(note, true) {
+                Some(words) => d.child(words),
+                None => d.child(note.clone()),
+            }).into_any_element(),
             State::Ready(r) => div().size_full().when(self.unknown(), |d| d.opacity(0.0)).child(self.sides(r.model.mode, r.model.single, cx)).into_any_element(),
         };
         div()

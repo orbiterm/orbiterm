@@ -1,5 +1,6 @@
 //! Buttons, the choice of one of many, and the other controls the screens are made of.
 
+use super::hand::{self, Looks};
 use super::{c, ca, em, icon, icons, menu, one_line};
 use gpui::prelude::*;
 use gpui::*;
@@ -38,7 +39,13 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, look: Lo
             Look::Plain => d.border_color(ca("accent", 0.4)).text_color(c("txt")).hover(|s| s.border_color(c("accent-soft")).text_color(c("hi"))),
             Look::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).hover(|s| s.bg(c("accent-soft"))),
             Look::Danger => d.border_color(ca("red", 0.7)).text_color(c("red")).hover(|s| s.border_color(c("red")).bg(ca("red", 0.12))),
-            Look::Quiet => d.border_color(transparent_black()).text_color(c("accent-soft")).hover(|s| s.bg(ca("accent", 0.1)).text_color(c("hi"))),
+            Look::Quiet => d.border_color(transparent_black()).text_color(c("accent-soft")).hover(|s| s.bg(hand::touch(0.1)).text_color(c("hi"))),
+        })
+        .when(hand::own(), |d| match look {
+            Look::Plain => d.text_color(c("txt2")).as_key().hover(|s| s.as_key_over()),
+            Look::Main => d.as_main_key().hover(|s| s.as_main_key_over()),
+            Look::Danger => d.as_key().hover(|s| s.bg(ca("red", 0.12))),
+            Look::Quiet => d,
         })
         .child(label)
 }
@@ -131,7 +138,8 @@ impl Select {
             .font_weight(FontWeight::MEDIUM)
             .text_size(super::pt(13.0))
             .line_height(relative(1.0))
-            .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+            .when(hand::own(), |d| d.border_color(super::line()).as_field())
+            .hover(|s| s.border_color(hand::on()).text_color(c("hi")))
             // Clipped where it is too long, not shortened with dots.
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(shown))
             .child(svg().data(arrows.as_bytes()).absolute().right(super::pt(5.0)).size(super::pt(9.0)).text_color(c("txt")))
@@ -169,7 +177,8 @@ impl Render for Select {
                     .rounded(em(0.4))
                     .border_color(ca("accent", 0.35))
                     .bg(black().opacity(0.22))
-                    .hover(|s| s.border_color(c("accent-soft")))
+                    .as_field()
+                    .hover(|s| s.border_color(if hand::own() { hand::on() } else { c("accent-soft") }))
                     .child(one_line(shown).flex_1().text_color(c("hi")))
                     .child(icon(icons::CHEVRON_DOWN, 0.85, c("txt3")))
             })
@@ -198,13 +207,16 @@ pub fn empty(svg_text: &'static str, title: impl Into<SharedString>, text: impl 
         .p(em(2.0))
         .text_center()
         .child(icon(svg_text, 2.6, ca("accent", 0.8)))
-        .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.2)).child(title.into()))
+        .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(em(1.2)).child(title.into()))
         .child(div().max_w(em(34.0)).text_color(c("txt3")).child(text.into()))
 }
 
 /// The tick box a page has from its browser (`accent-color: var(--accent)`): WebKit's on the Mac, Chromium's on Windows, each with
 /// its own way to keep the tick seen on a light accent. `u` makes a length of css pixels.
 pub fn page_check(on: bool, u: impl Fn(f32) -> Pixels) -> Div {
+    if let Some(check) = hand::check(on) {
+        return check;
+    }
     const WEBKIT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.400 5.250 8.900 9 3.500"/></svg>"##;
     const CHROMIUM: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 13 13" fill="none" stroke="#000" stroke-width="1.9"><path d="M2.700 6.900 5.250 9.300 10.400 2.700"/></svg>"##;
     let win = cfg!(windows);
@@ -232,7 +244,7 @@ pub fn page_check(on: bool, u: impl Fn(f32) -> Pixels) -> Div {
 pub fn search_clear(field: &Entity<InputState>, cx: &App) -> Option<Stateful<Div>> {
     const ROUND: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><mask id="x"><path fill="#fff" d="M0 0h14v14H0z"/><path stroke="#000" stroke-width="1.1" stroke-linecap="round" d="m4.500 4.500 5 5M9.500 4.500l-5 5"/></mask><circle cx="7" cy="7" r="7" mask="url(#x)"/></svg>"##;
     const PLAIN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path stroke="#000" stroke-width="1.6" d="m3 3 8 8M11 3l-8 8"/></svg>"##;
-    let (svg_text, color) = if cfg!(windows) { (PLAIN, c("txt3")) } else { (ROUND, rgb(0x434343).into()) };
+    let (svg_text, color) = if hand::own() { (PLAIN, c("red")) } else if cfg!(windows) { (PLAIN, c("txt3")) } else { (ROUND, rgb(0x434343).into()) };
     let (field, side) = (field.clone(), super::scope::cpx(14.0));
     (!field.read(cx).value().is_empty()).then(|| {
         div()

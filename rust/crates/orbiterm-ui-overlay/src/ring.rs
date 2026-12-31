@@ -5,11 +5,12 @@ use crate::behind::{self, unzoomed};
 use crate::host::host;
 use crate::motion::{bezier, into, mix, out, part, slowly};
 use crate::picker::{self, shade};
+use crate::ring_look::{Look, Slice, look, veil};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_model::slots::{self, Set, Shown, Slot};
-use orbiterm_ui::gradient::{Far, radial};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::{c, ca, icon, layer, line, mono};
 use std::f32::consts::TAU;
@@ -318,9 +319,7 @@ struct Piece {
     a0: f32,
     a1: f32,
     away: Away,
-    fill: Hsla,
-    stroke: Hsla,
-    dashed: bool,
+    paint: Slice,
     /// An empty slice's plus: its middle, how far its ring is turned, how much it shows.
     plus: Option<(Point<Pixels>, f32, f32, bool)>,
 }
@@ -388,21 +387,27 @@ fn write(word: &Word, window: &mut Window, cx: &mut App) {
     }
 }
 
+/// `filter: drop-shadow` of 40 and 22 px round the wheel: its blur is twice as wide as a box-shadow's, and it is as dense as what
+/// throws it (the slices are a little clear, and nine tenths of the wheel).
+fn shadows(wheel: Wheel, pieces: &[Piece], window: &mut Window) {
+    let r = px(R1 * wheel.scale);
+    let around = Bounds::from_corners(wheel.center - point(r, r), wheel.center + point(r, r));
+    let glow = |color: Hsla, dy: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
+    let dense = 0.91 * pieces.iter().map(|p| p.paint.fill.a).sum::<f32>() / SLICES as f32;
+    window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * dense), 18.0, 80.0), glow(ca("accent", 0.35 * dense), 0.0, 44.0)]);
+}
+
 /// The wheel's own drawing: the shadow, the dotted ring, the slices and the hub's circle.
-fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: Option<f32>) -> impl IntoElement {
+fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: Option<f32>, look: Look) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |_, _, window, _| {
             let (s, center) = (wheel.scale, wheel.center);
-            let r = px(R1 * s);
-            let around = Bounds::from_corners(center - point(r, r), center + point(r, r));
-            let glow = |color: Hsla, dy: f32, blur: f32| BoxShadow { color, offset: point(px(0.0), px(dy)), blur_radius: px(blur), spread_radius: px(0.0), inset: false };
-            // `filter: drop-shadow` of 40 and 22 px: its blur is twice as wide as a box-shadow's, and it is as dense as what
-            // throws it (the slices are a little clear, and nine tenths of the wheel).
-            let dense = 0.91 * pieces.iter().map(|p| p.fill.a).sum::<f32>() / SLICES as f32;
-            window.paint_drop_shadows(around, Corners::all(r), &[glow(black().opacity(0.6 * dense), 18.0, 80.0), glow(ca("accent", 0.35 * dense), 0.0, 44.0)]);
+            if look.rich {
+                shadows(wheel, &pieces, window);
+            }
             // The dotted ring round the wheel.
-            stroke(window, s, Some([3.0 * s, 7.0 * s]), ca("accent", 0.25 * shown), |b| circle(b, center, (R1 + 12.0) * s, dots));
+            stroke(window, s, Some([3.0 * s, 7.0 * s]), look.round.opacity(shown), |b| circle(b, center, (R1 + 12.0) * s, dots));
             for p in &pieces {
                 let edge = |b: &mut PathBuilder| {
                     let on = |r: f32, deg: f32| p.away.of(wheel.at(r, deg));
@@ -413,11 +418,13 @@ fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: O
                     b.arc_to(arc(R0), px(0.0), false, false, on(R0, p.a0));
                     b.close();
                 };
-                filled(window, p.fill, edge);
-                stroke(window, 1.2 * s, p.dashed.then_some([5.0 * s, 4.0 * s]), p.stroke, edge);
+                filled(window, p.paint.fill, edge);
+                stroke(window, look.edge * s, p.paint.dashed.then_some([5.0 * s, 4.0 * s]), p.paint.edge, edge);
                 if let Some((at, turn, alpha, hot)) = p.plus {
-                    filled(window, ca("accent", 0.08 * alpha), |b| circle(b, at, 11.0, 0.0));
-                    stroke(window, 1.2, Some([3.0, 3.0]), if hot { c("accent-soft").opacity(alpha) } else { ca("accent", 0.6 * alpha) }, |b| circle(b, at, 11.0, turn));
+                    if look.rich {
+                        filled(window, ca("accent", 0.08 * alpha), |b| circle(b, at, 11.0, 0.0));
+                        stroke(window, 1.2, Some([3.0, 3.0]), if hot { c("accent-soft").opacity(alpha) } else { ca("accent", 0.6 * alpha) }, |b| circle(b, at, 11.0, turn));
+                    }
                     stroke(window, 2.0, None, ca("accent", alpha), |b| {
                         b.move_to(at - point(px(5.0), px(0.0)));
                         b.line_to(at + point(px(5.0), px(0.0)));
@@ -430,8 +437,8 @@ fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: O
             if let Some(x) = beat {
                 stroke(window, mix(1.0, 1.9, x) * s, None, ca("accent", 0.6 * 0.9 * (1.0 - x) * shown), |b| circle(b, center, r * mix(1.0, 1.9, x), 0.0));
             }
-            filled(window, ca("bg", 0.96 * shown), |b| circle(b, center, r, 0.0));
-            stroke(window, 1.5 * s, None, ca("accent", shown), |b| circle(b, center, r, 0.0));
+            filled(window, look.hub.opacity(shown), |b| circle(b, center, r, 0.0));
+            stroke(window, look.hub_line * s, None, look.hub_edge.opacity(shown), |b| circle(b, center, r, 0.0));
         },
     )
     .absolute()
@@ -440,7 +447,7 @@ fn wheel_canvas(wheel: Wheel, pieces: Vec<Piece>, shown: f32, dots: f32, beat: O
 
 impl Ring {
     /// The slices: what the canvas paints of each, and the icons, names and numbers over them. `spin`: how far an empty one's plus ring is turned when under the pointer.
-    fn slices(&self, wheel: Wheel, shown: f32, calm: bool, spin: f32) -> (Vec<Piece>, Vec<AnyElement>, Vec<Word>) {
+    fn slices(&self, wheel: Wheel, shown: f32, calm: bool, spin: f32, look: Look) -> (Vec<Piece>, Vec<AnyElement>, Vec<Word>) {
         let step = 360.0 / SLICES as f32;
         let mut pieces = Vec::new();
         let mut parts: Vec<AnyElement> = Vec::new();
@@ -456,21 +463,18 @@ impl Ring {
             let away = Away { by: point(px(cos * reach), px(sin * reach)), round: wheel.at((R0 + R1) / 2.0, m), scale: mix(0.8, 1.0, x) };
             let alpha = x.min(1.0) * shown;
             let empty = slot.is_none();
-            let (mut fill, mut line) = if empty { (ca("panel", 0.72), ca("accent", 0.45)) } else { (ca("panel", 0.94), ca("accent", 0.55)) };
-            if hot {
-                (fill, line) = (ca("accent", if empty { 0.16 } else { 0.24 }), c("accent-soft"));
-            }
+            let mut paint = Slice::of(empty, hot);
             if self.flash == Some(i) {
-                let k = 1.0 - out(part(self.opened, 350.0, FLASH));
-                (fill, line) = (fill.blend(ca("accent", 0.9 * k)), line.blend(c("hi").opacity(k)));
+                paint.lit(1.0 - out(part(self.opened, 350.0, FLASH)));
             }
             if self.picked == Some(i) {
-                fill = ca("accent", 0.75);
+                paint.picked();
             }
+            (paint.fill, paint.edge) = (paint.fill.opacity(alpha), paint.edge.opacity(alpha));
             let icon_at = away.of(wheel.at((R0 + R1) / 2.0 - 4.0, m));
             let num_at = away.of(wheel.at(R1 - 11.0, m));
             let plus = empty.then(|| (icon_at - point(px(0.0), px(6.0)), if hot { spin } else { 0.0 }, alpha, hot));
-            pieces.push(Piece { a0: m - step / 2.0 + GAP, a1: m + step / 2.0 - GAP, away, fill: fill.opacity(alpha), stroke: line.opacity(alpha), dashed: empty && !hot, plus });
+            pieces.push(Piece { a0: m - step / 2.0 + GAP, a1: m + step / 2.0 - GAP, away, paint, plus });
 
             let size = in_steps(wheel.scale * away.scale);
             let down = |p: Point<Pixels>, dy: f32| p + point(px(0.0), px(dy * size));
@@ -478,7 +482,7 @@ impl Ring {
             // A screen reader finds a slice where its name stands.
             let (name, sub) = match &slot {
                 Some(sl) => {
-                    let dim = if sl.missing { 0.4 } else { 1.0 };
+                    let dim = if sl.missing { look.missing } else { 1.0 };
                     let side = 28.08 * size;
                     let layer = |d: Svg| div().absolute().inset_0().child(d.size(px(side)));
                     parts.push(
@@ -488,21 +492,23 @@ impl Ring {
                             .top(icon_at.y - px(20.0 * size))
                             .size(px(side))
                             .opacity(alpha * dim)
-                            .child(layer(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.18))))
-                            .child(layer(icon(crate::icons::FOLDER_LINE_BOLD, 0.0, c(if hot { "hi" } else { "accent" }))))
+                            .when(look.rich, |d| d.child(layer(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.18)))))
+                            .child(layer(icon(crate::icons::FOLDER_LINE_BOLD, 0.0, if hot { look.folder_hot } else { look.folder })))
                             .into_any_element(),
                     );
-                    word(down(icon_at, -1.05), ">_".into(), 7.02 * size, FontWeight::SEMIBOLD, c("accent-soft").opacity(dim));
+                    if look.rich {
+                        word(down(icon_at, -1.05), ">_".into(), 7.02 * size, FontWeight::SEMIBOLD, c("accent-soft").opacity(dim));
+                    }
                     let name: String = if sl.name.chars().count() > 13 { sl.name.chars().take(12).collect::<String>() + "…" } else { sl.name.clone() };
-                    word(down(icon_at, 18.0), name, 10.5 * size, FontWeight::SEMIBOLD, c("txt").opacity(dim));
+                    word(down(icon_at, 18.0), name, look.name * size, FontWeight::SEMIBOLD, if hot { look.name_hot } else { c("txt") }.opacity(dim));
                     (sl.name.clone(), if sl.missing { "shortcutsUi.slot.missing" } else { "shortcutsUi.slot.terminal" })
                 }
                 None => {
-                    word(down(icon_at, 18.0), t("shortcutsUi.add"), 10.5 * size, FontWeight::SEMIBOLD, c(if hot { "hi" } else { "dim" }));
+                    word(down(icon_at, 18.0), t("shortcutsUi.add"), look.name * size, FontWeight::SEMIBOLD, if hot { look.add_hot } else { look.add });
                     (t("shortcutsUi.add"), "shortcutsUi.slot.choose")
                 }
             };
-            word(down(num_at, 3.0), (i + 1).to_string(), 8.5 * size, FontWeight::BOLD, c("dim"));
+            word(down(num_at, 3.0), (i + 1).to_string(), look.number * size, FontWeight::BOLD, if hot && !look.rich { look.folder_hot } else { look.number_ink });
             parts.push(div().id(("slice", i)).role(Role::Button).aria_label(format!("{}: {name}, {}", i + 1, t(sub))).absolute().left(icon_at.x - px(40.0)).top(icon_at.y - px(20.0)).w(px(80.0)).h(px(44.0)).into_any_element());
         }
         (pieces, parts, words)
@@ -576,17 +582,22 @@ impl Ring {
             .child(
                 div()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .px(px(10.0))
-                    .py(px(3.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(ca("accent", 0.35))
-                    .bg(ca("bg", 0.8))
-                    .text_color(c("txt3"))
-                    .text_size(px(9.5))
-                    .line_height(line::tall(&mono(), px(9.5)))
                     .whitespace_nowrap()
-                    .shadow(vec![shade(ca("accent", 0.3), 0.0, 22.0), shade(black().opacity(0.5), 18.0, 40.0)])
+                    .map(|d| {
+                        if hand::own() {
+                            return d.px(px(8.0)).py(px(4.0)).border_1().as_float().text_color(c("txt2")).text_size(px(10.0)).line_height(line::tall(&mono(), px(10.0)));
+                        }
+                        d.px(px(10.0))
+                            .py(px(3.0))
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(ca("accent", 0.35))
+                            .bg(ca("bg", 0.8))
+                            .text_color(c("txt3"))
+                            .text_size(px(9.5))
+                            .line_height(line::tall(&mono(), px(9.5)))
+                            .shadow(vec![shade(ca("accent", 0.3), 0.0, 22.0), shade(black().opacity(0.5), 18.0, 40.0)])
+                    })
                     .child(tp("shortcutsUi.hint", &[("how", &self.how.0)])),
             )
     }
@@ -601,7 +612,9 @@ impl Render for Ring {
         let shown = came.min(1.0) * (1.0 - gone);
         let away = if calm { 0.0 } else { gone };
         let wheel = Wheel { center: self.center, scale: mix(0.35, 1.0, came) * mix(1.0, 0.6, away), turn: mix(-40.0, 0.0, came) + 25.0 * away };
-        let lively = !calm && self.closing.is_none() && window.is_window_active() && self.moved.elapsed() < LIVELY;
+        let look = look();
+        // Where nothing on it turns or beats, a still one rests.
+        let lively = look.rich && !calm && self.closing.is_none() && window.is_window_active() && self.moved.elapsed() < LIVELY;
         let quick = since < OPENING + SLICE || self.closing.is_some() || (self.flash.is_some() && since < 350.0 + FLASH) || self.pops.iter().any(|p| part(p.1, 0.0, HOT) < 1.0);
         if quick {
             window.request_animation_frame();
@@ -612,25 +625,26 @@ impl Render for Ring {
         let center = self.center;
         let any = self.slots.iter().any(Option::is_some);
 
-        let (pieces, parts, mut words) = self.slices(wheel, shown, calm, turned(2.4));
+        let (pieces, parts, mut words) = self.slices(wheel, shown, calm, turned(2.4), look);
 
         let (title, sub) = self.hub_words(any);
-        let mut hub = |dy: f32, text: String, size: f32, weight: FontWeight, by: f32, color: &str| {
-            words.push(Word { at: center + point(px(0.0), px(dy * wheel.scale)), text, size: size * in_steps(wheel.scale), weight, by, color: c(color).opacity(shown) });
+        let mut hub = |dy: f32, text: String, size: f32, weight: FontWeight, by: f32, color: Hsla| {
+            words.push(Word { at: center + point(px(0.0), px(dy * wheel.scale)), text, size: size * in_steps(wheel.scale), weight, by, color: color.opacity(shown) });
         };
-        hub(-12.0, "ORBITERM".into(), 7.5, FontWeight::BOLD, 0.32, "accent");
-        hub(3.0, title, 11.0, FontWeight::BOLD, 0.0, "hi");
-        hub(16.0, sub, 8.5, FontWeight::SEMIBOLD, 0.06, "accent-soft");
+        hub(-12.0, "ORBITERM".into(), 7.5, FontWeight::BOLD, look.brand, c("accent"));
+        hub(3.0, title, 11.0, FontWeight::BOLD, 0.0, look.title);
+        // The two themes' letters are wider, and the circle isn't.
+        let (small, by) = hand::either((8.5, 0.06), (7.0, 0.0));
+        hub(16.0, sub, small, FontWeight::SEMIBOLD, by, look.sub);
         if self.how.1 != orbiterm_base::i18n::lang() {
             self.how = (host(cx).ring_hint().into(), orbiterm_base::i18n::lang());
         }
         let (wide, tall) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let middle = (f32::from(center.x) / wide, f32::from(center.y) / tall);
-        let veil = radial(middle, Far::Parts(420.0 / wide, 420.0 / tall), vec![(0.0, black().opacity(0.12)), (1.0, black().opacity(0.32))], 0.0);
-        let dimmed = div().absolute().inset_0().opacity(out(part(self.opened, 0.0, 250.0)) * (1.0 - gone)).child(veil);
-        let (dots, beat) = (turned(12.0), if calm { None } else { Some(out((since / 1800.0).fract())) });
+        let dimmed = div().absolute().inset_0().opacity(out(part(self.opened, 0.0, 250.0)) * (1.0 - gone)).child(veil(middle, wide, tall));
+        let (dots, beat) = (if look.rich { turned(12.0) } else { 0.0 }, if calm || !look.rich { None } else { Some(out((since / 1800.0).fract())) });
 
-        let drawing = wheel_canvas(wheel, pieces, shown, dots, beat);
+        let drawing = wheel_canvas(wheel, pieces, shown, dots, beat, look);
 
         let ring = div()
             .id("ring")
@@ -643,7 +657,7 @@ impl Render for Ring {
             .key_context("Ring")
             .font_family(mono())
             .map(|d| Self::pressed(d, cx))
-            .children(behind::material(behind::come(self.opened) * (1.0 - gone)))
+            .children(look.rich.then(|| behind::material(behind::come(self.opened) * (1.0 - gone))).flatten())
             .child(dimmed)
             .child(drawing)
             .children(parts)

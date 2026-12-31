@@ -106,14 +106,14 @@ impl Weeks {
             div()
                 .absolute()
                 .inset_0()
-                .children(self.lines().iter().map(|s| rule(self.high(*s)).h(px(1.0)).child(dashes(ca("accent", 0.24)))))
-                .child(rule(0.0).h(px(1.0)).bg(self.rc.opacity(0.35)))
+                .children(self.lines().iter().map(|s| rule(self.high(*s)).map(|d| if hand::own() { d.child(hand::dashes()) } else { d.h(px(1.0)).child(dashes(ca("accent", 0.24))) })))
+                .child(rule(0.0).h(px(1.0)).bg(if hand::own() { orbiterm_ui::line() } else { self.rc.opacity(0.35) }))
         });
         let letters = div().flex().gap(u(4.0)).mt(u(4.0)).text_size(u(11.0)).line_height(u(14.0)).children((0..7).map(|i| {
             let today = self.is_today(w, i);
-            div().flex_1().min_w_0().flex().justify_center().text_color(c(if today { "hi" } else { "txt3" })).when(today, |d| d.font_weight(FontWeight::BOLD)).child(letter(i))
+            div().flex_1().min_w_0().flex().justify_center().text_color(if today { hand::heading(c("hi")) } else { c("txt3") }).when(today, |d| d.font_weight(FontWeight::BOLD)).child(letter(i))
         }));
-        let now = div().flex().gap(u(4.0)).h(u(14.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(u(14.0)).children((0..7).map(|i| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().when(self.is_today(w, i), |d| d.child(t("xp.today")))));
+        let now = div().flex().gap(u(4.0)).h(u(14.0)).text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(10.0)).line_height(u(14.0)).children((0..7).map(|i| div().flex_1().min_w_0().flex().justify_center().whitespace_nowrap().when(self.is_today(w, i), |d| d.child(t("xp.today")))));
         let (name, sum) = self.words(w, &monday, &week);
         let words = div()
             .flex()
@@ -123,7 +123,8 @@ impl Weeks {
             .text_size(u(12.0))
             .line_height(u(16.0))
             .child(orbiterm_ui::one_line(name).text_color(c("txt2")).font_weight(FontWeight::SEMIBOLD))
-            .child(div().h(u(16.0)).overflow_hidden().font_features(common::tabular()).whitespace_nowrap().text_ellipsis().text_color(c("txt3")).child(common::rich_in(&sum, FontWeight::SEMIBOLD, c("txt2"))));
+            // The two themes' letters are wider: without room they go on in a second line.
+            .child(div().map(|d| if hand::own() { d.min_h(u(16.0)) } else { d.h(u(16.0)).overflow_hidden().whitespace_nowrap().text_ellipsis() }).font_features(common::tabular()).text_color(c("txt3")).child(common::rich_in(&sum, FontWeight::SEMIBOLD, c("txt2"))));
         let days = (0..7).map(|i| self.day(w, i, &week, pre, &add_days(&monday, i as i64)));
         div().id(("ps-wk", w)).flex().flex_col().flex_1().min_w_0().child(div().relative().flex().gap(u(4.0)).h(u(124.0)).children(rules).children(days)).child(letters).child(now).child(words)
     }
@@ -145,17 +146,20 @@ impl Weeks {
             return slot;
         }
         let numbered = self.room || today || Some(sec) == week.iter().flatten().copied().max();
-        let flame = || div().id("five").flex_none().h(u(12.0)).aria_label(t("profile.stats.fiveHours")).child(svg().data(crate::flame::GLYPH.as_bytes()).w(u(9.0)).h(u(11.0)).text_color(c("accent-soft")));
+        let flame = || div().id("five").flex_none().h(u(12.0)).aria_label(t("profile.stats.fiveHours")).map(|d| {
+            if hand::own() { d.child(orbiterm_ui::picture(crate::flame::GLYPH).size(u(8.0)).text_color(c("warn"))) } else { d.child(svg().data(crate::flame::GLYPH.as_bytes()).w(u(9.0)).h(u(11.0)).text_color(c("accent-soft"))) }
+        });
         let number = div().flex_none().mb(u(2.0)).text_size(u(11.0)).line_height(u(14.0)).font_features(common::tabular()).whitespace_nowrap().font_weight(if today { FontWeight::BOLD } else { FontWeight::MEDIUM }).text_color(c(if today { "hi" } else { "txt2" })).when(!numbered, |d| d.opacity(0.0)).child(bar_text(sec));
         let (rc, (a, b)) = (self.rc, if today { (1.0, 0.55) } else { (0.85, 0.35) });
-        let bar = div()
+        let bar = if hand::own() { div().flex_none().w_full().max_w(u(22.0)).h(u(self.high(sec).max(3.0))).child(hand::high_column(if today { rc } else { rc.opacity(0.75) })) } else { div()
             .flex_none()
             .w_full()
             .max_w(u(22.0))
             .h(u(self.high(sec).max(3.0)))
             .rounded_t(u(3.0))
             .bg(linear_gradient(180.0, linear_color_stop(rc.opacity(a), 0.0), linear_color_stop(rc.opacity(b), 1.0)))
-            .when(today, |d| d.shadow(vec![BoxShadow { color: rc.opacity(0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]));
+            .when(today, |d| d.shadow(vec![BoxShadow { color: rc.opacity(0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]))
+        };
         slot.when(sec >= FIRE && (self.flames || numbered), |d| d.child(flame())).child(number).child(bar)
     }
 

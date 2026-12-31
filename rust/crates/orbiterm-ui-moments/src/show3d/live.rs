@@ -444,7 +444,7 @@ impl Live {
             tg.ups[k].to_target(&mut self.renderer, enc, &tg.up[i], &lin);
         }
         tg.comp.material.set_uniforms(&bu([fr.bloom as f32, fr.gain as f32, 0.0, 0.0], 3));
-        let out = Settings { tone_mapping: ToneMapping::Aces, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1 };
+        let out = Settings { tone_mapping: ToneMapping::Aces, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1, layer: None };
         tg.comp.to_target(&mut self.renderer, enc, &tg.layer, &out);
     }
 

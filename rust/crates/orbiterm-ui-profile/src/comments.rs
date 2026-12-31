@@ -18,6 +18,7 @@ use gpui_base::input::{InputEditorStyle, InputEvent, TextareaState, Textarea};
 use orbiterm_base::{i18n, now_ms, t, tp};
 use orbiterm_cloud::client::{ApiError, ApiResult, Client};
 use orbiterm_cloud::comments::{self as api, Comment, HEAD, MAX, PAGE, Page};
+use orbiterm_ui::hand::{self, Column, Looks};
 use orbiterm_ui::{c, ca, em, icon, layer, menu, mono, online};
 use orbiterm_ui_messages::emoji::{Closed, Picked, Picker};
 use serde_json::Value;
@@ -334,6 +335,10 @@ fn error_msg(e: &ApiError) -> String {
 /// A line in place of the box, with the way to the setting when it is yours to change.
 /// A small button of the comments (`.cm-more`), `quiet` without its edge.
 fn small(id: &'static str, label: String, quiet: bool) -> Stateful<Div> {
+    if hand::own() {
+        let key = div().id(id).flex().flex_none().items_center().h(p(28.0)).px(p(12.0)).text_color(c("txt2")).text_size(p(12.5)).font_weight(FontWeight::BOLD).as_key();
+        return key.cursor(orbiterm_ui::shape::pointer()).role(Role::Button).tab_index(0).aria_label(label.clone()).hover(|s| s.as_key_over()).child(label);
+    }
     div()
         .id(id)
         .flex()
@@ -356,14 +361,15 @@ fn small(id: &'static str, label: String, quiet: bool) -> Stateful<Div> {
 }
 
 fn note(text: String, link: Option<&str>) -> Div {
-    let base = div().px(p(12.0)).py(p(10.0)).rounded(p(4.0)).border_1().border_dashed().border_color(ca("accent", 0.28)).text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(text);
+    let text = if hand::characters() { StyledText::new(format!("\u{2502}  {text}")).with_highlights([(0..3, HighlightStyle::color(c("amber")))]) } else { StyledText::new(text) };
+    let base = div().px(p(12.0)).py(p(10.0)).rounded(p(4.0)).border_1().border_dashed().border_color(if hand::own() { orbiterm_ui::hair() } else { hand::rim(0.28) }).text_color(c(hand::either("dim", "txt2"))).text_size(p(13.0)).line_height(p(18.0)).child(text);
     base.children(link.map(|l| {
         div()
             .id("cm-setting")
             .mt(p(2.0))
             .cursor_pointer()
-            .text_color(c("accent"))
-            .hover(|s| s.text_color(c("hi")))
+            .text_color(c(hand::either("accent", "sky")))
+            .hover(|s| s.text_color(if hand::own() { hand::on() } else { c("hi") }))
             .child(t(l))
             .on_click(|_, window, cx| orbiterm_ui_settings::open_settings(Some("privacy"), window, cx))
     }))
@@ -381,23 +387,29 @@ impl Render for Comments {
         // Yours, shown to nobody: nobody would read what you write here.
         let self_hidden = self.is_self && m.loaded && !m.comments_visible();
         let total = self.data.total;
-        let title = div()
+        let column = Column::of_page(c("lime"));
+        let title = |view_all: Option<AnyElement>| {
+            if hand::own() {
+                let count = (ok && total > 0).then(|| div().child(i18n::grouped(total)).into_any_element());
+                return column.head_with(&t("comments.title"), count, view_all);
+            }
+            div()
             .flex()
             .items_baseline()
             .line_height(p(18.0))
             .child(crate::stats::heading(t("comments.title"), None))
-            .when(ok && total > 0, |d| d.child(div().ml(p(8.0)).text_color(c("txt3")).text_size(p(13.0)).font_features(common::tabular()).child(i18n::grouped(total))));
+            .when(ok && total > 0, |d| d.child(div().ml(p(8.0)).text_color(c("txt3")).text_size(p(13.0)).font_features(common::tabular()).child(i18n::grouped(total))))
+        };
         let view_all = (ok && total > 0).then(|| {
             div()
                 .id("cm-viewall")
-                .absolute()
-                .top(p(12.0))
-                .right(p(20.0))
+                .when(!hand::own(), |d| d.absolute().top(p(12.0)).right(p(20.0)))
                 .cursor_pointer()
-                .text_color(c("accent-soft"))
+                .text_color(c(hand::either("accent-soft", "sky")))
+                .when(hand::own(), |d| d.flex_none().font_weight(FontWeight::NORMAL))
                 .text_size(p(12.0))
                 .line_height(p(18.0))
-                .hover(|s| s.text_color(c("hi")).underline())
+                .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.text_color(c("hi")).underline() })
                 .child(tp("comments.viewAll", &[("count", &total.to_string())]))
                 .on_click(cx.listener(|this, _, window, cx| this.open_all(window, cx)))
         });
@@ -430,24 +442,18 @@ impl Render for Comments {
                 .child(div().text_color(c("dim")).text_size(p(13.0)).line_height(p(18.0)).child(t("comments.loadFailed")))
                 .child(small("cm-retry", t("common.retry"), false).on_click(cx.listener(|this, _, _, cx| this.fetch(None, cx))))
         });
-        div()
+        let whole = if hand::own() { column.boxed() } else { crate::stats::boxed(self.color).relative().pt(p(14.0)) };
+        let view_all = view_all.map(IntoElement::into_any_element);
+        let (in_line, over) = if hand::own() { (view_all, None) } else { (None, view_all) };
+        whole
             .id("cm-box")
-            .relative()
-            .flex()
-            .flex_col()
             .gap(p(14.0))
-            .min_w_0()
             .px(p(20.0))
-            .pt(p(14.0))
             .pb(p(16.0))
-            .rounded(p(4.0))
-            .border_1()
-            .border_color(self.color.opacity(0.2))
-            .bg(black().opacity(0.28))
             .font_family(common::sans())
             .aria_label(t("comments.title"))
-            .child(title)
-            .children(view_all)
+            .child(title(in_line))
+            .children(over)
             .children(top)
             .child(div().flex().flex_col().children(rows))
             .child(div().flex().flex_wrap().items_center().gap_x(p(16.0)).gap_y(p(8.0)).children(empty).children(failed).children(pager.filter(|_| ok)))

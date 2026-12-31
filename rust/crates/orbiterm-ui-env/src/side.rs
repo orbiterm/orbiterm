@@ -8,6 +8,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_env::EnvSync;
 use orbiterm_env::hub::{Feed, feed};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{c, ca, em, icon, mono, one_line, shape};
 use std::time::{Duration, Instant};
 
@@ -74,7 +75,7 @@ pub fn side_row(cx: &mut App) -> Option<AnyElement> {
         strikethrough: None,
     };
     let (title, n) = (t("env.hub.title"), if d.projects > 0 { format!(" \u{b7} {}", d.projects) } else { String::new() });
-    let runs = vec![run(&title, FontWeight::BOLD, c("accent-pale")), run(&n, FontWeight::NORMAL, c("txt3"))];
+    let runs = vec![run(&title, FontWeight::BOLD, c(if hand::own() { "violet" } else { "accent-pale" })), run(&n, FontWeight::NORMAL, c("txt3"))];
     let title = StyledText::new(title + &n).with_runs(runs.into_iter().filter(|r| r.len > 0).collect());
     let row = div()
         .id("chats-env")
@@ -93,16 +94,20 @@ pub fn side_row(cx: &mut App) -> Option<AnyElement> {
         .pr(e(0.55))
         .rounded(e(0.5))
         .border_1()
-        .border_color(ca("accent", 0.42))
+        .border_color(hand::rim(0.42))
         .bg(wash(0.18, 0.04))
         .text_size(e(1.0))
         .line_height(relative(1.3))
         .cursor(shape::pointer())
         .tab_index(0)
         .focus_visible(|s| s.border_color(c("accent-soft")))
-        .hover(|s| s.border_color(c("accent")).bg(wash(0.3, 0.08)).shadow(vec![halo(0.28, 18.0)]))
         .on_click(|_, window, cx| crate::open_hub(window, cx))
-        .child(
+        .when(hand::own(), |d| d.bg(transparent_black()).text_color(c("violet")).as_key().hover(|s| s.as_key_over()))
+        .when(!hand::own(), |d| d.hover(|s| s.border_color(c("accent")).bg(wash(0.3, 0.08)).shadow(vec![halo(0.28, 18.0)])))
+        .child(if hand::own() {
+            // Its picture stands alone.
+            div().flex().flex_none().justify_center().w(e(1.4)).child(orbiterm_ui::picture(icons::SHARED).flex_none().size(orbiterm_ui::scope::cpx(16.0)).text_color(c("violet")))
+        } else {
             div()
                 .flex()
                 .flex_none()
@@ -111,11 +116,11 @@ pub fn side_row(cx: &mut App) -> Option<AnyElement> {
                 .size(e(2.2))
                 .rounded_full()
                 .border_1()
-                .border_color(ca("accent", 0.75))
-                .bg(ca("accent", 0.18))
-                .group_hover("chats-env", |s| s.bg(ca("accent", 0.5)))
-                .child(icon(icons::SHARED, 1.2 * 1.1, c("accent-pale"))),
-        )
+                .border_color(hand::rim(0.75))
+                .bg(hand::rim(0.18))
+                .group_hover("chats-env", |s| s.bg(hand::touch(0.5)))
+                .child(icon(icons::SHARED, 1.2 * 1.1, c("accent-pale")))
+        })
         .child(
             div()
                 .flex()

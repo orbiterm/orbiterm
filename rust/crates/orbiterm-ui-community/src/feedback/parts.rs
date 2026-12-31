@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::ease;
+use orbiterm_ui::hand;
 use orbiterm_ui::scope::{base, cpx};
 use orbiterm_ui::{self as ui, c, ca};
 use std::time::Duration;
@@ -22,6 +23,11 @@ pub fn cream(a: f32) -> Hsla {
 pub fn shining(svg: &'static str, size: f32, soft: f32, strength: f32, cx: &mut App) -> impl IntoElement {
     let accent = u32::from(Rgba::from(c("accent"))) >> 8;
     base(ui::pictures::shining(svg, (size, size), accent, soft, accent, strength, cx))
+}
+
+/// Before the words of a large field: `>`, or a caret. None in the other themes.
+pub fn prompt(top: Pixels) -> Option<Div> {
+    hand::prompt(false).map(|sign| sign.absolute().top(top).left(rem(0.25)).mr_0().text_size(cpx(13.0)).line_height(relative(1.5)))
 }
 
 /// What comes in, in so many milliseconds.
@@ -136,6 +142,11 @@ pub fn with_piece(key: &str, name: &str, params: &[(&str, &str)], piece: impl In
 
 /// The window's title bar: the three lights (only the red one does anything), the icon and the name.
 pub fn title_bar(icon: &'static str, name: String, close: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) -> Div {
+    if hand::own() {
+        let close = hand::window_close("light-close").aria_label(t("common.close")).tooltip(ui::tip(t("common.close"))).on_click(move |_, window, cx| close(window, cx));
+        let icon = ui::picture(icon).size(cpx(16.0)).text_color(hand::on()).into_any_element();
+        return hand::window_title(Some(close), Some(icon), &name, None);
+    }
     // Their signs show while the pointer is over any of them.
     let light = |color: u32, sign: &'static str| {
         div()

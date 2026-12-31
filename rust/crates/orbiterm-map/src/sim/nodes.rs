@@ -2,7 +2,9 @@
 //! facts (`Env`); what it needs of other things is handed in, so nothing here reaches into the world.
 use super::base::*;
 use super::cam::Cam;
+use super::colors::Colors;
 use super::data::{AgentIn, RunawayIn, SessIn, TermIn};
+use super::plan::{Plan, View0};
 use orbiterm_gpu::glam::{Mat3, Quat, Vec3};
 use orbiterm_gpu::scene::Color;
 
@@ -12,37 +14,6 @@ pub struct Env<'a> {
     pub view0: &'a View0,
     pub now: f64,
 }
-
-/// The default view's axes: orbit planes are laid out against it.
-pub struct View0 {
-    pub fwd: Vec3,
-    pub right: Vec3,
-    pub up: Vec3,
-}
-
-impl View0 {
-    pub fn new() -> View0 {
-        let fwd = -spherical(1.0, k::POLAR, 0.0);
-        let right = fwd.cross(Vec3::Y).normalize();
-        let up = right.cross(fwd).normalize();
-        View0 { fwd, right, up }
-    }
-    /// Plane `phi` turned in the screen plane, leaning `tilt` out of it.
-    pub fn atom_quat(&self, phi: f32, tilt: f32) -> Quat {
-        let u = self.right * phi.cos() + self.up * phi.sin();
-        let w = (-self.right * phi.sin() + self.up * phi.cos()) * tilt.cos() + self.fwd * tilt.sin();
-        let w = w.normalize();
-        let n = u.cross(w).normalize();
-        Quat::from_mat3(&Mat3::from_cols(u, w, n))
-    }
-}
-
-pub const STATUS_COLORS: [(&str, u32); 4] = [("busy", 0xf88008), ("waiting", 0xff2e63), ("idle", 0x00e5ff), ("ended", 0x5c4d40)];
-pub fn status_color(st: &str) -> Color {
-    color(STATUS_COLORS.iter().find(|(k, _)| *k == st).map_or(0xf88008, |x| x.1))
-}
-/// The hues sessions are told apart by.
-pub const HUES: [u32; 10] = [0xffb057, 0x00e5ff, 0x9d6bff, 0x3dffa8, 0xff5c8a, 0x5b8cff, 0xffd23f, 0xb8ff3d, 0xe879f9, 0xf5ebe0];
 
 /// Where a parking spot is on the screen, in -1..1.
 pub fn slot_ndc(i: usize, w: f32) -> (f32, f32) {
@@ -90,8 +61,8 @@ pub struct Fly {
 /// What a frame leaves for drawing a session's planet.
 #[derive(Clone, Debug, Default)]
 pub struct Look {
-    /// The glow sprite's colour (already scaled).
-    pub glow: Color,
+    /// The glow sprite's colour (already scaled); a badge has none.
+    pub glow: Option<Color>,
     pub icon_opacity: f32,
     pub halo_radius: f32,
     pub halo_width: f32,
@@ -131,6 +102,8 @@ pub struct Session {
     pub phi: f32,
     pub phi_target: f32,
     pub fresh: bool,
+    /// Its place on the disc's circle, 0..1.
+    pub share: f32,
     pub scale: f32,
     pub home_scale: f32,
     pub home_kind: Option<HomeKind>,
@@ -163,14 +136,14 @@ pub struct Float {
 }
 
 impl Session {
-    pub fn new(s: &SessIn, ci: usize, now: f64, delay: f64) -> Session {
+    pub fn new(s: &SessIn, ci: usize, colors: &Colors, now: f64, delay: f64) -> Session {
         Session {
             sid: s.id.clone(),
             s: s.clone(),
             ci,
-            hue: color(HUES[ci % HUES.len()]),
+            hue: colors.session(ci),
             status: s.status.clone(),
-            color: status_color(&s.status),
+            color: colors.state_color(&s.status),
             quat: Quat::IDENTITY,
             orbit_alpha: 0.0,
             pos: Vec3::ZERO,
@@ -187,6 +160,7 @@ impl Session {
             phi: 0.0,
             phi_target: 0.0,
             fresh: true,
+            share: 0.0,
             scale: 0.04,
             home_scale: 1.0,
             home_kind: Some(home_kind_of(&s.status)),
@@ -250,11 +224,11 @@ impl Session {
     }
 
     /// A new state of the session: its colour follows its status and its home follows its colour. True when it must fly.
-    pub fn set_session(&mut self, s: &SessIn, now: f64) -> bool {
+    pub fn set_session(&mut self, s: &SessIn, colors: &Colors, now: f64) -> bool {
         self.s = s.clone();
         if s.status != self.status {
             self.status = s.status.clone();
-            self.color = status_color(&s.status);
+            self.color = colors.state_color(&s.status);
         }
         let kind = home_kind_of(&s.status);
         if Some(kind) != self.home_kind {
@@ -272,11 +246,17 @@ impl Session {
         let now = env.now;
         self.r += (self.r_target - self.r) * damp(1.6, dt);
         self.phi += (self.phi_target - self.phi) * damp(1.4, dt);
-        self.quat = env.view0.atom_quat(self.phi, k::TILT);
+        self.quat = env.view0.quat(self.phi);
         self.kick = (self.kick - dt * 1.6).max(0.0);
         let ended = self.status == "ended";
-        let omega = 0.42 * (k::ATOM_R / self.r).sqrt() * (if ended { 0.3 } else { 1.0 }) * (1.0 + self.kick * 1.2);
-        self.theta = (self.theta + omega * dt) % TAU;
+        let plan = env.view0.plan;
+        let on = if let Some(place) = plan.place(now, self.share) {
+            // the nearer way round, so the badges stay as far apart as they can
+            (((place - self.theta) % TAU + TAU * 1.5) % TAU - PI) * damp(1.6, dt)
+        } else {
+            0.42 * (k::ATOM_R / self.r).sqrt() * (if ended { 0.3 } else { 1.0 }) * (1.0 + self.kick * 1.2) * dt
+        };
+        self.theta = (self.theta + on) % TAU;
         let h = self.home(env);
         self.home_pos = h;
         self.prev = self.pos;
@@ -316,14 +296,14 @@ impl Session {
             self.vel = lerp3(self.vel, (self.pos - self.prev) / dt, damp(12.0, dt));
         }
         self.visible = !(self.mode == Mode::Fly && now < self.fly.t0);
-        self.update_look(now, hovered);
+        self.update_look(now, hovered, plan);
         self.update_orbit_ring(dt);
         let me = (self.pos, self.scale, self.visible);
         self.drones.retain_mut(|d| d.update(now, me, env.cam, hovered_drone == Some(d.ag.id.as_str())));
         true
     }
 
-    fn update_look(&mut self, now: f64, hovered: bool) {
+    fn update_look(&mut self, now: f64, hovered: bool, plan: Plan) {
         let st = self.status.as_str();
         let mut g = match st {
             "busy" => 0.6 + 0.2 * wave(now, 280.0, 0.0),
@@ -334,14 +314,14 @@ impl Session {
         g += self.kick * 0.6 + if hovered { 0.4 } else { 0.0 };
         let busy = st == "busy";
         self.look_out = Look {
-            glow: self.color.scale(1.7 * g),
+            glow: (plan == Plan::Atom).then(|| self.color.scale(1.7 * g)),
             icon_opacity: if st == "ended" { 0.5 } else { 1.0 },
             halo_radius: k::HEX * if busy { 1.62 } else { 1.8 },
             halo_width: if busy { 1.1 } else { 1.3 },
             halo_color: self.color.scale(1.4),
             halo_dashes: if busy { 16.0 } else { 0.0 },
             halo_opacity: if busy {
-                0.5
+                if plan == Plan::Atom { 0.5 } else { 0.0 }
             } else if st == "idle" {
                 0.2 + 0.3 * (0.5 + 0.5 * wave(now, 900.0, 0.0))
             } else if st == "waiting" {

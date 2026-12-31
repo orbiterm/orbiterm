@@ -5,6 +5,7 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::ease::frames;
+use orbiterm_ui::hand;
 use orbiterm_ui::pictures::{soften, stain};
 use smallvec::SmallVec;
 use std::collections::HashMap;
@@ -366,7 +367,12 @@ impl Shelf {
         {
             return words.clone();
         }
-        let words = Rc::new(Words::new(runs, &look(), window));
+        let mut look = look();
+        // A theme that draws in its own hand has no light round its letters.
+        if hand::own() {
+            (look.shades, look.blur) = (Vec::new(), 0.0);
+        }
+        let words = Rc::new(Words::new(runs, &look, window));
         self.words.insert(place, (text, size, words.clone()));
         words
     }

@@ -21,6 +21,7 @@ use orbiterm_cloud::social;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::ease;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::cpx;
@@ -402,6 +403,9 @@ fn iso_now() -> String {
 // ---------- drawing ----------
 
 fn heading(s: String) -> Div {
+    if let Some(own) = hand::section(&upper(&s)) {
+        return own.mb(rem(0.625)).text_size(fs(12.0)).line_height(fs(14.0));
+    }
     div().mb(rem(0.625)).text_color(orange()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(11.0)).line_height(fs(14.0)).child(shape::spaced(&upper(&s), 0.16))
 }
 
@@ -426,6 +430,10 @@ fn small_button(id: impl Into<ElementId>, label: String, disabled: bool) -> Stat
         .role(Role::Button)
         .aria_label(label.clone())
         .child(label);
+    if hand::own() {
+        let b = b.shadow(Vec::new()).font_weight(FontWeight::BOLD);
+        return if disabled { hand::resting(b).cursor_default() } else { b.text_color(txt2()).as_key().cursor(shape::pointer()).hover(|s| s.as_key_over()) };
+    }
     let b = b.transition(ms(120).only(&[Fading::Background, Fading::Shadow]).calm());
     if disabled { b.opacity(0.4).cursor_default() } else { b.cursor(shape::pointer()).hover(|s| s.bg(cream(0.13)).shadow(vec![ring(cream(0.4))])) }
 }
@@ -444,8 +452,8 @@ impl Console {
             .min_w_0()
             .overflow_hidden()
             .whitespace_nowrap()
-            .text_color(cream(1.0))
-            .font_weight(FontWeight(650.0))
+            .text_color(if hand::own() { hand::heading(orange()) } else { cream(1.0) })
+            .font_weight(if hand::own() { FontWeight::BOLD } else { FontWeight(650.0) })
             .text_size(fs(15.0))
             .line_height(fs(20.0))
             .child(text("admin.mode"))
@@ -480,6 +488,7 @@ impl Render for Console {
         } else {
             self.full(self.reason.focus_handle(cx).is_focused(window), cx)
         };
+        let own = hand::own();
         let corner = || div().absolute().size(rem(0.625)).border_color(orange());
         let console = div()
             .id("moderation-console")
@@ -521,13 +530,12 @@ impl Render for Console {
                 .absolute()
                 .size_full(),
             )
-            // Lit from above, inside its hairline.
-            .child(div().absolute().top_0().left_0().right_0().h(rem(3.25)).rounded_t(cpx(4.0)).bg(down(rgb(0x1c110a).into(), bg())))
-            .child(div().absolute().inset_0().rounded(cpx(4.0)).shadow(vec![ring(line())]))
+            // Lit from above, inside its hairline; in the two themes only a frame in the admin's orange.
+            .when(!own, |d| d.child(div().absolute().top_0().left_0().right_0().h(rem(3.25)).rounded_t(cpx(4.0)).bg(down(rgb(0x1c110a).into(), bg()))))
+            .child(div().absolute().inset_0().rounded(cpx(4.0)).shadow(vec![ring(if own { orbiterm_ui::ca("warn", 0.7) } else { line() })]))
             .child(self.head())
             .child(body)
-            .child(corner().top_0().left_0().border_t(cpx(2.0)).border_l(cpx(2.0)))
-            .child(corner().bottom_0().right_0().border_b(cpx(2.0)).border_r(cpx(2.0)));
+            .when(!own, |d| d.child(corner().top_0().left_0().border_t(cpx(2.0)).border_l(cpx(2.0))).child(corner().bottom_0().right_0().border_b(cpx(2.0)).border_r(cpx(2.0))));
         let whole = div().w_full().child(console);
         if self.entering { drop_in("md-in", 8.0, whole).into_any_element() } else { whole.into_any_element() }
     }

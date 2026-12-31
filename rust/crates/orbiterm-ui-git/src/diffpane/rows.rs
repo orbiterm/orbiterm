@@ -39,12 +39,32 @@ pub(super) fn picked(sel: &Option<(char, Spot, Spot)>, side: char, n: u32, len: 
 const MINUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="20"><rect x="0" y="9.5" width="7" height="1.2"/></svg>"#;
 const PLUS: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="20"><rect x="0" y="9.5" width="7" height="1.2"/><rect x="2.9" y="6.5" width="1.2" height="7.2"/></svg>"#;
 
+/// The same as letters in their own colour, as the two themes with a hand of their own have them.
+fn paint_letter(plus: bool, row: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    let style = window.text_style();
+    let run = TextRun { len: 1, font: Font { weight: FontWeight::BOLD, ..style.font() }, color: sign_color(plus), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(if plus { "+" } else { "-" }.into(), style.font_size.to_pixels(window.rem_size()), &[run], None);
+    let _ = line.paint(row.origin + point(cpx(3.0), px(0.0)), row.size.height, TextAlign::Left, None, window, cx);
+}
+
+fn sign_color(plus: bool) -> Hsla {
+    c(if plus { "green" } else { "red" })
+}
+
 /// The column of the signs: one on each line a text wraps over.
 fn signs(sign: Option<bool>, line_h: f32) -> Div {
     div().relative().flex_none().w(cpx(16.0)).children(sign.map(|plus| {
         canvas(
             |_, _, _| {},
             move |b, _, window, cx| {
+                if hand::own() {
+                    let mut y = b.top();
+                    while y + px(1.0) < b.bottom() {
+                        paint_letter(plus, Bounds::new(point(b.left(), y), size(b.size.width, px(line_h))), window, cx);
+                        y += px(line_h);
+                    }
+                    return;
+                }
                 let (name, svg) = if plus { ("git-diff-plus", PLUS) } else { ("git-diff-minus", MINUS) };
                 let (high, mut y) = (cpx(20.0), b.top());
                 while y + px(1.0) < b.bottom() {
@@ -59,14 +79,20 @@ fn signs(sign: Option<bool>, line_h: f32) -> Div {
     }))
 }
 
+/// What is told of lines that are left out.
+fn gap_words(hidden: usize) -> String {
+    if hidden > 0 { tp("git.ed.hidden", &[("count", &hidden.to_string())]) } else { "\u{22EF}".to_string() }
+}
+
 /// Where the changes are, down the strip. Painted, not laid out: a big diff has thousands of them. Those that touch are one.
 fn paint_marks(marks: Arc<[Block]>, tops: Rc<[f32]>, view: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |b, _, window, _| {
             let mut quad = |side: char, y: f32, end: f32| {
-                let (x, color) = if side == 'a' { (px(0.0), "a1") } else { (cpx(15.0), "a2") };
-                window.paint_quad(fill(Bounds::new(b.origin + point(x, px(y)), gpui::size(cpx(15.0), px(end - y))), ca(color, 0.65)));
+                let (x, color) = if side == 'a' { (0.0, "a1") } else { (15.0, "a2") };
+                let (inset, color) = if hand::own() { (1.5, sign_color(side != 'a')) } else { (0.0, ca(color, 0.65)) };
+                window.paint_quad(fill(Bounds::new(b.origin + point(cpx(x + inset), px(y)), gpui::size(cpx(15.0 - 2.0 * inset), px(end - y))), color));
             };
             let part = f32::from(b.size.height) / tops.last().copied().unwrap_or(0.0).max(view).max(1.0);
             // The last row goes on to the end of the view.
@@ -140,7 +166,11 @@ impl DiffPane {
                     .flex_none()
                     .w(px(ch * digits) + cpx(3.0))
                     .text_right()
-                    .text_color(if cur { look::code_fg() } else { look::ln() })
+                    .text_color(match changed {
+                        true if hand::own() => sign_color(!deleted),
+                        _ if cur => look::code_fg(),
+                        _ => look::ln(),
+                    })
                     .children(s.nums[i].map(|n| n.to_string()))
             }))
             .child(signs(changed.then_some(!deleted), self.line_h))
@@ -198,25 +228,42 @@ impl DiffPane {
         };
         let (words, whole) = (Look::Changed { whole: false }, Look::Changed { whole: true });
         // Stripes of 2 with 6 between them, the first a pixel before the edge.
-        let hatch = || div().relative().flex_1().min_w_0().overflow_hidden().child(div().absolute().top_0().bottom_0().right_0().left(-cpx(1.0)).bg(pattern_slash(look::fill(), 2.0 * self.dots, 6.0 * self.dots)));
+        let ground = if hand::own() { checkerboard(ca("rule", 0.16), f32::from(cpx(4.0))) } else { pattern_slash(look::fill(), 2.0 * self.dots, 6.0 * self.dots) };
+        let hatch = || div().relative().flex_1().min_w_0().overflow_hidden().child(div().absolute().top_0().bottom_0().right_0().left(-cpx(1.0)).bg(ground));
         // A side of the two: the line, and the hatch under it when the other one wraps over more lines.
         let half = |cell: Div| div().flex().flex_col().flex_1().min_w_0().child(cell).child(hatch());
-        let mid = || div().flex_none().w(cpx(35.0)).border_l_1().border_r_1().border_color(hair());
+        let mid = || {
+            let mid = div().flex_none().w(cpx(35.0));
+            if hand::own() { mid.flex().justify_between().child(hand::upright()).child(hand::upright()) } else { mid.border_l_1().border_r_1().border_color(hair()) }
+        };
         let both = |a: Div, b: Div| div().w_full().flex().child(a).child(mid()).child(b);
         match (row, r.model.mode) {
             // In the middle only between two sides, as the page's css has it.
+            (Row::Gap { n }, _) if hand::own() => div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(u(10.0))
+                .h(cpx(20.0))
+                .text_color(c("dim"))
+                .text_size(u(12.0))
+                .line_height(cpx(20.0))
+                .child(hand::dashes().flex_1().w_auto())
+                .child(gap_words(*n))
+                .child(hand::dashes().flex_1().w_auto())
+                .into_any_element(),
             (Row::Gap { n }, mode) => div()
                 .w_full()
                 .flex()
                 .items_center()
                 .when(mode == ViewMode::Split, |d| d.justify_center())
                 .h(cpx(20.0))
-                .bg(black().opacity(0.25))
+                .bg(hand::well(0.25))
                 .text_color(c("dim"))
-                .font_family(orbiterm_ui::shape::family_of("system"))
+                .font_family(look::font())
                 .text_size(u(12.0))
                 .line_height(cpx(20.0))
-                .child(if *n > 0 { tp("git.ed.hidden", &[("count", &n.to_string())]) } else { "\u{22EF}".to_string() })
+                .child(gap_words(*n))
                 .into_any_element(),
             (_, ViewMode::Single) => make(r.model.single, Look::Same, [None, None], cx).into_any_element(),
             (Row::Eq { a, b, .. }, ViewMode::Inline) => make('b', Look::Same, [Some(*a), Some(*b)], cx).into_any_element(),
@@ -248,7 +295,11 @@ impl DiffPane {
             .h_full()
             // 13 and its line.
             .w(cpx(if changes { 30.0 } else { 14.0 }))
-            .map(|d| if changes { d.bg(look::code_bg()) } else { d.border_l_1().border_color(black().opacity(0.35)) })
+            .map(|d| match changes {
+                _ if hand::own() => d.child(div().absolute().left_0().top_0().bottom_0().child(hand::upright())),
+                true => d.bg(look::code_bg()),
+                false => d.border_l_1().border_color(black().opacity(0.35)),
+            })
             .children(marks)
             .children(mine.map(|at| div().absolute().left_0().right_0().h(cpx(2.0)).top(px(at / total * view)).bg(c("code-cursor"))))
             .when(changes || total > view + 1.0, |d| {
@@ -260,8 +311,8 @@ impl DiffPane {
                         .right_0()
                         .top(px(y))
                         .h(px(size))
-                        .bg(ca("a7", if on { strong } else { rest }))
-                        .hover(|s| s.bg(ca("a7", if changes { 0.26 } else { 0.30 }))),
+                        .map(|d| if hand::own() { d.child(hand::slider(on)) } else { d.bg(ca("a7", if on { strong } else { rest })) })
+                        .hover(|s| if hand::own() { s } else { s.bg(ca("a7", if changes { 0.26 } else { 0.30 })) }),
                 )
             })
             .on_mouse_down(
@@ -296,7 +347,8 @@ impl DiffPane {
             return None;
         }
         let shadow = BoxShadow { color: black(), offset: point(px(0.0), px(3.0)), blur_radius: px(4.0), spread_radius: px(-2.0), inset: false };
-        Some(div().bg(look::code_bg()).shadow(vec![shadow]).occlude().children(heads.into_iter().map(|n| {
+        let under = |d: Div| if hand::own() { d.relative().child(div().absolute().left_0().right_0().bottom_0().child(hand::dashes())) } else { d.shadow(vec![shadow]) };
+        Some(under(div().bg(look::code_bg()).occlude()).children(heads.into_iter().map(|n| {
             let text = r.line(side, n);
             let runs = if side == 'a' { &r.runs_a } else { &r.runs_b }.get(n as usize - 1);
             let shown = lay(text, runs, &[], None, None, None, highlight::is_css(&self.spec.path));

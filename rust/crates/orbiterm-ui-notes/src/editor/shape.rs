@@ -120,8 +120,8 @@ pub fn key_of(b: &Block, look: &Look, geom: &Geom) -> u64 {
     for v in [look.width, look.font_px, geom.x] {
         ((v * 4.0) as i64).hash(&mut h);
     }
-    let accent = crate::c("accent");
-    for c in [look.color, accent] {
+    let link = crate::ink::link();
+    for c in [look.color, link] {
         for v in [c.h, c.s, c.l, c.a] {
             v.to_bits().hash(&mut h);
         }
@@ -232,7 +232,7 @@ fn patches_of(real: &str, masks: &[Run], links: &[Link], open_link: Option<usize
             }
         }
         if e > s {
-            patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(crate::c("accent")), line: Some(Kind::Link) });
+            patches.push(Patch { s: shown_at(s), e: shown_at(e), color: Some(crate::ink::link()), line: Some(Kind::Link) });
         }
     }
     patches.extend(masks.iter().filter(|m| m.man).map(|m| Patch { s: shown_at(m.s), e: shown_at(m.e), color: None, line: Some(Kind::Hidden) }));
@@ -295,7 +295,7 @@ impl Shaped {
             font.weight = FontWeight::SEMIBOLD;
         }
         let cuts = cuts_of(real, &masks, &links, open_link, look, breaks, |address| fits(window, address, &font, look));
-        let (shown, map) = shown_of(real, &cuts, look.mono);
+        let (shown, map) = shown_of(real, &cuts, look.mono || family.as_ref() != crate::ink::SYSTEM);
         let patches = patches_of(real, &masks, &links, open_link, &map);
         let runs = runs_of(shown.len(), &patches, &font, look);
         let shown: SharedString = shown.into();

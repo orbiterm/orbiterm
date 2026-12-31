@@ -2,7 +2,7 @@
 
 use super::Workspace;
 use crate::ui::scope::cpx;
-use crate::ui::{c, ca};
+use crate::ui::{self, c, ca, hand};
 use gpui::prelude::*;
 use gpui::*;
 
@@ -226,17 +226,21 @@ impl Workspace {
 
     pub(super) fn divider(&self, before: &Node, after: &Node, axis: Axis) -> impl IntoElement + use<> {
         let (before, after) = (before.ids()[0], after.ids()[0]);
-        let across = axis == Axis::Horizontal;
+        let (across, dragged) = (axis == Axis::Horizontal, self.dividing == Some((before, after)));
         // Windows' lights up under the pointer and while it is dragged.
-        let (color, thick) = match (cfg!(windows), self.dividing == Some((before, after))) {
+        let lit = hand::either(c("accent"), hand::on());
+        let pipes = hand::characters() && across && !dragged;
+        let (color, thick) = match (cfg!(windows), dragged) {
+            (true, true) => (lit, 2.0),
+            _ if pipes => (transparent_black(), 1.0),
+            _ if hand::own() => (ui::line(), 1.0),
             (true, false) => (ca("accent", 0.2), 1.0),
-            (true, true) => (c("accent"), 2.0),
             (false, _) => (ca("accent", 0.45), 1.5),
         };
         let line = div().bg(color).when(across, |d| d.w(cpx(thick)).h_full()).when(!across, |d| d.h(cpx(thick)).w_full());
         let line = line.when(cfg!(windows), |d| {
             d.group_hover("divider", move |s| {
-                let s = s.bg(c("accent"));
+                let s = s.bg(lit);
                 if across { s.w(cpx(2.0)) } else { s.h(cpx(2.0)) }
             })
         });
@@ -251,6 +255,7 @@ impl Workspace {
             .when(axis == Axis::Vertical, |d| d.h(cpx(GAP)).w_full().cursor_row_resize())
             .on_drag(DividerDrag { before, after, axis }, |d, _, _, cx| cx.new(|_| *d))
             .child(line)
+            .when(pipes, |d| d.relative().child(hand::pipes(ui::line()).absolute()))
     }
 
     /// The split of the front tab where `after` starts right behind the part `before` starts, and where its parts are.

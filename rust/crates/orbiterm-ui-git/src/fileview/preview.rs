@@ -1,5 +1,7 @@
 //! The Markdown preview: its text view, links, pictures and code colours.
 use super::*;
+use gpui_base::text::Typed;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::scope::cpx;
 
 pub(super) type CodeColors = Arc<dyn Fn(&CodeBlock) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync>;
@@ -103,27 +105,33 @@ pub(super) fn code_runs(code: &str, lang: Option<&str>) -> Vec<(Range<usize>, Hi
 
 /// The original's `.fe-md`: `below` is the empty space the page ends in.
 pub(super) fn markdown_style(below: Pixels) -> TextViewStyle {
-    let hi = c("txt");
-    let height = 14.0 * 1.6;
+    let (hi, size) = (c("txt"), text_size());
+    let height = size * 1.6;
     let page = PageStyle {
         width: cpx(880.0 + 2.0 * 26.0),
         padding: Edges { top: cpx(18.0), right: cpx(26.0), bottom: below, left: cpx(26.0) },
         line_height: if cfg!(target_os = "macos") { cpx(height).floor() } else { cpx(height) },
         strong: hi,
         stripe: ca("accent", 0.04),
-        key: StyleRefinement::default().font_family(look::code_font()).text_size(u(14.0 * 0.85)).px(u(5.0)).py(u(1.0)).border_1().border_color(ca("accent", 0.32)).rounded(u(4.0)),
+        key: StyleRefinement::default().font_family(look::code_font()).text_size(u(size * 0.85)).px(u(5.0)).py(u(1.0)).border_1().border_color(hand::rim(0.32)).rounded(u(4.0)),
+        typed: None,
     };
-    let code = 14.0 * 0.9;
-    TextViewStyle::default()
-        .with_page(page)
+    let code = size * 0.9;
+    let style = TextViewStyle::default()
         .with_foreground(look::code_fg())
         .with_muted_foreground(c("dim"))
         .with_link(c("accent"))
         .with_selection(ca("selection", 0.45))
         .with_code_background(ca("bg", 0.45))
         .with_border(hair())
+        .with_table_cell(StyleRefinement::default().px(u(12.0)).py(u(5.0)));
+    if hand::own() {
+        return typed_style(page, style, size);
+    }
+    style
+        .with_page(page)
         .with_heading(move |level| {
-            let size = 14.0 * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(level as usize).clamp(1, 6) - 1];
+            let size = size * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(level as usize).clamp(1, 6) - 1];
             let s = StyleRefinement::default().text_size(u(size));
             match level {
                 1 | 2 => s.pb(u(size * 0.3)).border_b_1().border_color(hair()),
@@ -134,9 +142,46 @@ pub(super) fn markdown_style(below: Pixels) -> TextViewStyle {
         .with_code_block(StyleRefinement::default().px(u(14.0)).py(u(12.0)).rounded(u(6.0)).font_family(look::code_font()).text_size(px(look::code_size())))
         .with_inline_code(HighlightStyle { background_color: Some(ca("accent", 0.1)), ..Default::default() })
         .with_inline_code_style(StyleRefinement::default().font_family(look::code_font()).text_size(u(code)).px(u(code * 0.35)).py(u(code * 0.15)).rounded(u(4.0)))
-        .with_blockquote_style(StyleRefinement::default().border_l(u(3.0)).border_color(ca("accent", 0.32)).px(u(14.0)))
-        .with_table_cell(StyleRefinement::default().px(u(12.0)).py(u(5.0)))
+        .with_blockquote_style(StyleRefinement::default().border_l(u(3.0)).border_color(hand::rim(0.32)).px(u(14.0)))
         .with_table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD).text_color(hi))
+}
+
+fn text_size() -> f32 {
+    hand::either(14.0, 13.0)
+}
+
+/// Markdown as a terminal shows it: titles no larger than the text, the signs typed. `size`: the text's.
+fn typed_style(page: PageStyle, style: TextViewStyle, size: f32) -> TextViewStyle {
+    let page = PageStyle {
+        stripe: transparent_black(),
+        key: StyleRefinement::default().text_size(u(size)).px(u(7.0)).py(u(1.0)).text_color(c("amber")).border_color(transparent_black()).as_key(),
+        typed: Some(Typed {
+            titles: hand::characters().then(|| c("dim")),
+            items: c("orange"),
+            open: c("dim"),
+            done: c("accent"),
+            dashes: hand::characters().then(|| (cpx(5.0), cpx(8.0))),
+        }),
+        ..page
+    };
+    style
+        .with_page(page)
+        .with_link(c("sky"))
+        .with_heading(move |level| {
+            let color = match (hand::blocks(), level) {
+                (true, 2) => "magenta",
+                (true, _) => "hi",
+                (_, 1) => "accent",
+                _ => "amber",
+            };
+            let title = StyleRefinement::default().font_weight(FontWeight::BOLD).text_color(c(color));
+            if level == 1 { title.text_size(u(size * 1.15)).pb(u(size * 0.5)) } else { title.text_size(u(size)) }
+        })
+        .with_code_block(StyleRefinement::default().px(u(14.0)).py(u(10.0)).font_family(look::code_font()).text_size(px(look::code_size())).border_color(orbiterm_ui::line()).as_field())
+        .with_inline_code(HighlightStyle { color: Some(c("amber")), ..Default::default() })
+        .with_inline_code_style(StyleRefinement::default().font_family(look::code_font()).text_size(u(size)))
+        .with_blockquote_style(StyleRefinement::default().border_l(cpx(1.0)).border_color(c("amber")).px(u(14.0)))
+        .with_table_head(StyleRefinement::default().font_weight(FontWeight::BOLD).text_color(c("amber")))
 }
 
 /// A Markdown text's headings: the name GitHub links them by, and where each is in the source.
@@ -228,8 +273,8 @@ impl FileView {
             .flex()
             .justify_center()
             .overflow_hidden()
-            .font_family(shape::family_of("system"))
-            .text_size(u(14.0))
+            .font_family(look::font())
+            .text_size(u(text_size()))
             .line_height(relative(1.6))
             .text_color(look::code_fg())
             .child(body)

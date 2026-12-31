@@ -12,7 +12,9 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::glyphs;
 use orbiterm_ui::gradient::{self, Far};
+use orbiterm_ui::hand::{self, Pieces, either};
 use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::tagged::quoted;
 use orbiterm_ui::{c, ca, em, icon};
@@ -45,6 +47,9 @@ fn next_box() -> Div {
 }
 
 fn bar(share: f32, k: Hsla) -> Div {
+    if let Some(bar) = hand::bar(share, k, hand::RAIL) {
+        return div().mt(em(0.5)).h(u(8.0)).child(bar);
+    }
     let fill = div().h_full().w(relative(share.clamp(0.0, 1.0))).rounded_full().shadow(vec![shade(k.opacity(0.7), 0.0, 8.0)]).bg(linear_gradient(90.0, linear_color_stop(k.opacity(0.7), 0.0), linear_color_stop(k, 1.0)));
     div().mt(em(0.5)).h(em(0.375)).rounded_full().bg(warm_white(0.08)).overflow_hidden().child(fill)
 }
@@ -59,7 +64,9 @@ fn moments(id: &str, cards: Vec<Div>) -> Div {
 fn tile(i: usize, l: &notes::Line) -> Div {
     let (topic, rest) = notes::parts(&l.text);
     let amber = c("amber");
-    let base = if l.voted {
+    let base = if hand::own() {
+        div().border_1().border_color(if l.voted { amber } else { orbiterm_ui::hair() })
+    } else if l.voted {
         let light = vec![(0.0, amber.opacity(0.16)), (0.6, warm_white(0.03)), (1.0, warm_white(0.03))];
         div()
             .rounded(em(1.0))
@@ -83,8 +90,9 @@ fn tile(i: usize, l: &notes::Line) -> Div {
             .text_size(em(0.625))
             .line_height(relative(1.0))
             .font_weight(FontWeight::BOLD)
-            .child(icon(STAR, 0.625, c("ink")))
-            .child(orbiterm_ui::shape::spaced(&t("inbox.votedCaps"), 0.1));
+            .when(hand::own(), |d| d.text_size(u(11.0)).as_word(amber))
+            .child(icon(STAR, either(0.625, 8.0 / orbiterm_ui::TEXT), either(c("ink"), amber)))
+            .child(orbiterm_ui::shape::spaced(&t("inbox.votedCaps"), either(0.1, 0.04)));
         div().relative().flex().mb(em(0.625)).child(tag)
     });
     base.relative()
@@ -92,7 +100,7 @@ fn tile(i: usize, l: &notes::Line) -> Div {
         .p(em(1.0))
         .pb(em(1.125))
         .children(voted)
-        .when(!topic.is_empty(), |d| d.child(div().relative().mb(em(0.375)).text_color(c("accent-soft")).text_size(em(0.8125)).font_weight(FontWeight::BOLD).child(topic.to_owned())))
+        .when(!topic.is_empty(), |d| d.child(div().relative().mb(em(0.375)).text_color(c(either("accent-soft", "sky"))).text_size(em(0.8125)).font_weight(FontWeight::BOLD).child(topic.to_owned())))
         .child(div().relative().text_color(c("txt")).text_size(em(0.875)).line_height(relative(1.5)).child(rich::text(("nf-tile", i), &cap(rest))))
 }
 
@@ -100,15 +108,19 @@ fn tile(i: usize, l: &notes::Line) -> Div {
 fn step(first: bool, now: bool, k: Hsla, name: String, need: String) -> Div {
     let shine = vec![(0.0, k.blend(white().opacity(0.53))), (0.45, k), (1.0, k)];
     let round = div().absolute().top(px(-5.0)).left(px(-5.0)).right(px(-5.0)).bottom(px(-5.0)).rounded_full().border_2().border_color(k);
+    let own = hand::own();
     let coin = div()
         .relative()
-        .size(em(1.75))
+        .size(em(either(1.75, 1.5)))
+        .when(own, |d| d.my(em(0.125)).border_1().border_color(k).bg(if now { k.into() } else { checkerboard(k, 1.0) }))
         .rounded_full()
-        .bg(k)
-        .shadow(vec![shade(k.opacity(0.45), 0.0, 12.0)])
-        .child(gradient::radial((0.35, 0.3), Far::Corner, shine, 14.0 * orbiterm_ui::TEXT / 16.0))
-        .child(div().absolute().inset_0().rounded_full().shadow(vec![line_in(black().opacity(0.25), -2.0)]))
-        .when(now, |d| d.child(round));
+        .when(!own, |d| {
+            d.bg(k)
+                .shadow(vec![shade(k.opacity(0.45), 0.0, 12.0)])
+                .child(gradient::radial((0.35, 0.3), Far::Corner, shine, 14.0 * orbiterm_ui::TEXT / 16.0))
+                .child(div().absolute().inset_0().rounded_full().shadow(vec![line_in(black().opacity(0.25), -2.0)]))
+                .when(now, |d| d.child(round))
+        });
     div()
         .relative()
         .flex()
@@ -118,10 +130,10 @@ fn step(first: bool, now: bool, k: Hsla, name: String, need: String) -> Div {
         .min_w_0()
         .items_center()
         .gap(em(0.375))
-        .when(!first, |d| d.child(div().absolute().top(em(0.875)).left(relative(-0.5)).right(relative(0.5)).mx(em(0.875)).h(px(2.0)).bg(linear_gradient(90.0, linear_color_stop(k.opacity(0.5), 0.0), linear_color_stop(k.opacity(0.9), 1.0)))))
+        .when(!first, |d| d.child(div().absolute().top(em(0.875)).left(relative(-0.5)).right(relative(0.5)).mx(em(0.875)).map(|d| if own { d.h(px(1.0)).bg(k) } else { d.h(px(2.0)).bg(linear_gradient(90.0, linear_color_stop(k.opacity(0.5), 0.0), linear_color_stop(k.opacity(0.9), 1.0))) })))
         .text_size(em(0.75))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(c(if now { "hi" } else { "txt" }))
+        .text_color(if now { either(c("hi"), hand::on()) } else { c("txt") })
         .child(coin)
         .child(name)
         .when(!need.is_empty(), |d| d.child(div().text_color(c("txt3")).text_size(u(10.0)).font_weight(FontWeight::MEDIUM).child(need)))
@@ -172,8 +184,7 @@ impl InboxPage {
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .bg(ca("glass-top", 0.1))
-            .child(gradient::spot(k.opacity(0.15), (0.5, -0.08), Far::Parts(1.1, 0.55), 0.62))
+            .when(!hand::own(), |d| d.bg(ca("glass-top", 0.1)).child(gradient::spot(k.opacity(0.15), (0.5, -0.08), Far::Parts(1.1, 0.55), 0.62)))
             .child(
                 div()
                     .id("nf-detail")
@@ -228,11 +239,11 @@ impl InboxPage {
                 .relative()
                 .pl(em(1.25))
                 .py(em(0.5))
-                .when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.14)))
+                .when(i > 0, |d| if hand::own() { d.child(hand::dashes().absolute().top_0().left_0()) } else { d.border_t_1().border_color(ca("accent", 0.14)) })
                 .text_color(c("txt"))
                 .text_size(em(0.875))
                 .line_height(relative(1.5))
-                .child(div().absolute().top(em(1.05)).left(em(0.375)).size(em(0.3125)).rounded_full().bg(amber))
+                .child(if hand::own() { div().absolute().top(em(0.5)).left(em(0.125)).text_color(c("accent")).child("-") } else { div().absolute().top(em(1.05)).left(em(0.375)).size(em(0.3125)).rounded_full().bg(amber) })
                 .child(rich::led(("nf-rest", i), topic, rest))
         });
         let busy = upd && self.st.updating.is_some();
@@ -284,11 +295,11 @@ impl InboxPage {
             (art_lit(id, tier, 3.5, Some((8.0, 0.5)), cx), earned(&w, b, cx), small)
         } else {
             let glyph = match it.what.as_str() {
-                "fire" => "\u{1F525}",
-                "top" => "\u{1F3C6}",
-                _ => "\u{1F91D}",
+                "fire" => ("emoji-flame", "\u{1F525}"),
+                "top" => ("emoji-trophy", "\u{1F3C6}"),
+                _ => ("emoji-hands", "\u{1F91D}"),
             };
-            (div().text_size(em(2.5)).line_height(relative(1.0)).text_center().child(glyph).into_any_element(), div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(title).into_any_element(), prev)
+            (div().text_size(em(2.5)).line_height(relative(1.0)).text_center().when(hand::own(), |d| d.flex().justify_center().text_color(c("amber"))).child(glyphs::sign(glyph.0, glyph.1, 32.0)).into_any_element(), div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(title).into_any_element(), prev)
         };
         let said = div()
             .flex_1()
@@ -305,7 +316,7 @@ impl InboxPage {
         let lvl = w.level.map(|l| tp("inbox.person.level", &[("level", &l.to_string()), ("rank", &w.rank)]));
         let lvl = word.into_iter().chain(lvl).collect::<Vec<_>>().join(" \u{b7} ");
         let ring = BoxShadow { spread_radius: px(3.0 * orbiterm_ui::scope::zoom()), ..shade(c("panel"), 0.0, 0.0) };
-        let there = div().absolute().right(em(-0.25)).bottom(em(-0.25)).size(em(0.875)).rounded_full().bg(c("green")).shadow(vec![ring]);
+        let there = div().absolute().right(em(-0.25)).bottom(em(-0.25)).size(em(0.875)).rounded_full().bg(c("green")).map(|d| if hand::own() { d.border_2().border_color(c("bg")) } else { d.shadow(vec![ring]) });
         // On the name's own line of writing.
         let tag = w.tag.map(|n| div().relative().top(u(2.0)).line_height(u(22.0 * 1.35)).font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::NORMAL).text_color(c("txt3")).text_size(em(0.9375)).child(format!("#{n:04}")));
         let name = div().flex().child(div().text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight(750.0)).child(w.name.clone())).children(tag);
@@ -354,7 +365,7 @@ impl InboxPage {
             let w = items::comment_who(self.model.read(cx), &n.v);
             let said = items::comment_text(&n.v);
             let name = div().flex().items_center().text_color(c("hi")).font_weight(FontWeight::BOLD).child(w.name.clone()).when(w.admin, |d| d.child(orbiterm_ui::scope::base(admin_mark(Mark::Small))));
-            card(ca("accent", if n.unread { 0.42 } else { 0.14 })).items_start().child(av_tile(&w, 48.0, 8.0, 16.0, cx)).child(
+            card(ca("accent", if n.unread { 0.42 } else { 0.14 })).when(hand::own() && n.unread, |d| d.border_color(c("amber"))).items_start().child(av_tile(&w, 48.0, 8.0, 16.0, cx)).child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -529,8 +540,8 @@ impl InboxPage {
             .items_center()
             .gap(em(0.5))
             .text_size(em(0.75))
-            .child(icon(SHARE, 0.875, c("accent-soft")))
-            .child(div().text_color(c("accent-soft")).font_weight(FontWeight(650.0)).child(t("inbox.envInvite.eyebrow")))
+            .child(icon(SHARE, either(0.875, 16.0 / orbiterm_ui::TEXT), c(either("accent-soft", "amber"))))
+            .child(div().text_color(c(either("accent-soft", "amber"))).font_weight(FontWeight(either(650.0, 700.0))).child(t("inbox.envInvite.eyebrow")))
             .when(it.at > 0.0, |d| d.child(time(it.at)));
         let hand = div()
             .relative()
@@ -542,9 +553,8 @@ impl InboxPage {
             .mb(em(1.75))
             .rounded(em(1.25))
             .overflow_hidden()
-            .bg(ca("deep", 0.45))
-            .shadow(vec![edge(ca("accent", 0.28))])
-            .child(div().absolute().top(em(6.25 - 10.0)).left_0().right_0().h(em(20.0)).flex().justify_center().child(div().relative().w(em(44.0)).h_full().child(gradient::spot(ca("accent", 0.2), (0.5, 0.5), Far::Parts(0.5, 0.5), 0.7))))
+            .map(|d| if hand::own() { d.border_1().border_color(orbiterm_ui::hair()) } else { d.bg(ca("deep", 0.45)).shadow(vec![edge(ca("accent", 0.28))]) })
+            .when(!hand::own(), |d| d.child(div().absolute().top(em(6.25 - 10.0)).left_0().right_0().h(em(20.0)).flex().justify_center().child(div().relative().w(em(44.0)).h_full().child(gradient::spot(ca("accent", 0.2), (0.5, 0.5), Far::Parts(0.5, 0.5), 0.7)))))
             .child(div().relative().child(env_face(&p, 4.25, cx)))
             .child(bow())
             .child(div().relative().child(env_tile(&id, &title, 4.25, true, cx)));
@@ -557,14 +567,15 @@ impl InboxPage {
                 .px(em(0.5))
                 .rounded(u(7.0))
                 .border_1()
-                .border_color(ca("accent", 0.28))
+                .border_color(orbiterm_ui::hand::rim(0.28))
                 .bg(ca("deep", 0.3))
                 .text_color(c("txt2"))
                 .text_size(em(0.75))
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(orbiterm_ui::sysmono())
-                .child(icon(PAPER, 0.75, c("txt3")))
-                .child(orbiterm_ui::shape::spaced(f, -0.01))
+                .when(hand::own(), |d| d.gap(em(0.5)).mr(em(0.75)).p_0().border_0().bg(transparent_black()).text_color(c("sky")).font_weight(FontWeight::NORMAL))
+                .child(icon(PAPER, either(0.75, 16.0 / orbiterm_ui::TEXT), c(either("txt3", "sky"))))
+                .child(orbiterm_ui::shape::spaced(f, either(-0.01, 0.0)))
         };
         let yes = if items::guest(cx) {
             self.button("nf-e-in", t("inbox.envInvite.signIn"), Pill::Main, Act::EnvSignIn(id.clone()), cx)
@@ -573,7 +584,7 @@ impl InboxPage {
         };
         let no = self.button("nf-e-no", t("inbox.envInvite.decline"), Pill::Glass, Act::EnvDecline(id.clone()), cx);
         let pieces = orbiterm_ui::tagged::pieces(&t("inbox.envInvite.heading"), &[("name", &p.name), ("title", &title)]);
-        let pieces: Vec<(&str, Hsla)> = pieces.iter().map(|(s, tone)| (s.as_str(), c(if *tone == orbiterm_ui::tagged::Tone::Plain { "hi" } else { "accent-pale" }))).collect();
+        let pieces: Vec<(&str, Hsla)> = pieces.iter().map(|(s, tone)| (s.as_str(), c(if *tone == orbiterm_ui::tagged::Tone::Plain { "hi" } else { either("accent-pale", "amber") }))).collect();
         div()
             .max_w(em(40.0))
             .mx_auto()
@@ -593,7 +604,7 @@ impl InboxPage {
                     .text_color(c("txt3"))
                     .text_size(em(0.75))
                     .line_height(relative(1.45))
-                    .child(icon(LOCK, 0.8125, c("txt3")).mt(u(1.0)).flex_none())
+                    .child(icon(LOCK, either(0.8125, 16.0 / orbiterm_ui::TEXT), c("txt3")).mt(u(1.0)).flex_none())
                     .child(div().flex_1().min_w_0().child(t("inbox.envInvite.stored"))),
             )
     }

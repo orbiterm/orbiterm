@@ -105,8 +105,8 @@ impl Render for Leave {
         let options = self.reasons.clone().into_iter().chain([("other".to_owned(), t("account.reason.other"))]).enumerate().map(|(i, (id, label))| self.reason(i, id, label, cx)).collect::<Vec<_>>();
         let words = (self.picked.as_deref() == Some("other")).then(|| {
             let typing = self.words.focus_handle(cx).is_focused(window);
-            let field = div().h(u(size * 4.5 + 18.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().bg(black().opacity(0.35)).text_color(c("hi"));
-            let field = if typing { field.border_color(c("accent")).shadow(vec![BoxShadow { spread_radius: px(3.0), ..light(ca("accent", 0.22), 0.0) }]) } else { field.border_color(ca("accent", 0.45)) };
+            let field = div().h(u(size * 4.5 + 18.0)).px(u(10.0)).py(u(8.0)).rounded(u(6.0)).border_1().bg(hand::well(0.35)).text_color(c("hi"));
+            let field = if hand::own() { field.border_color(if typing { hand::on() } else { line() }).as_field() } else if typing { field.border_color(c("accent")).shadow(vec![BoxShadow { spread_radius: px(3.0), ..light(ca("accent", 0.22), 0.0) }]) } else { field.border_color(ca("accent", 0.45)) };
             div()
                 .flex()
                 .flex_col()
@@ -121,8 +121,13 @@ impl Render for Leave {
             .items_center()
             .gap(u(6.0 + size * 0.28))
             .px(u(6.0))
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(t("account.leave.why")))
-            .child(div().px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("accent", 0.15)).text_color(c("accent-soft")).text_size(u(size * 0.82)).font_weight(FontWeight::SEMIBOLD).child(t("account.leave.optional")));
+            .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).child(t("account.leave.why")))
+            .child(
+                div()
+                    .text_size(u(size * 0.82))
+                    .map(|d| if hand::own() { d.text_color(c("txt3")) } else { d.px(u(8.0)).py(u(1.0)).rounded_full().bg(ca("accent", 0.15)).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD) })
+                    .child(t("account.leave.optional")),
+            );
         let why = framed(legend)
             .child(div().id("reasons").role(Role::RadioGroup).aria_label(t("account.leave.why")).children(options))
             .children(words)
@@ -132,14 +137,15 @@ impl Render for Leave {
         go = if self.busy { controls::off(go) } else { go.on_click(cx.listener(|this, _, window, cx| this.go(window, cx))) };
         let buttons = askbox::buttons().child(answer("no", "common.cancel", Tone::Plain).track_focus(&self.focus).on_click(|_, window, cx| layer::close_sheet(window, cx))).child(go);
         askbox::shell(500.0, ca("red", 0.6), ca("red", 0.18), size)
+            .when(hand::own(), |d| d.border_color(ca("red", 0.75)))
             .id("leave")
             .max_h(window.viewport_size().height - px(48.0))
             .overflow_y_scroll()
             .font_family(sans())
             .line_height(relative(1.5))
             .on_action(|_: &Escape, window, cx| layer::close_sheet(window, cx))
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(size * 1.3)).child(t(if all { "account.leave.titleAccount" } else { "account.leave.titleData" })))
-            .child(div().flex().flex_col().gap(u(8.0)).mt(u(12.0)).mb(u(16.0)).children(facts))
+            .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(size * 1.3)).child(t(if all { "account.leave.titleAccount" } else { "account.leave.titleData" })))
+            .child(div().flex().flex_col().gap(u(hand::either(8.0, 0.0))).mt(u(12.0)).mb(u(16.0)).children(facts))
             .child(why)
             .child(div().mt(u(12.0)).mb(u(14.0)).text_color(c("txt3")).child(t("account.leave.keep")))
             .child(buttons)
@@ -195,7 +201,7 @@ impl Render for Merge {
             .track_focus(&self.focus)
             .child(askbox::text(text))
             .child(div().id("sides").role(Role::RadioGroup).aria_label(t(title)).flex().gap(u(10.0)).mb(u(10.0)).children(sides))
-            .child(div().flex().flex_col().mb(u(14.0)).text_color(c("txt2")).line_height(relative(1.6)).children(facts.map(|f| div().relative().pl(u(18.0)).child(div().absolute().left(u(5.0)).top(u(7.0)).size(u(3.5)).rounded_full().bg(c("txt2"))).child(t(f)))))
+            .child(div().flex().flex_col().mb(u(14.0)).text_color(c("txt2")).line_height(relative(1.6)).children(facts.map(|f| div().relative().pl(u(18.0)).child(point_of_list()).child(t(f)))))
             .child(askbox::buttons().child(askbox::button("notnow", t("account.notNow"), Tone::Plain).on_click(cx.listener(|this, _, window, cx| this.answer(false, window, cx)))).child(go));
         askbox::veiled(frame)
     }
@@ -262,6 +268,12 @@ impl Leave {
     }
 
     pub(super) fn fact(head: String, text: String, end: bool) -> Div {
+        if hand::own() {
+            let (sign, tone, words) = if end { ("! ", c("red-soft"), c("red-soft")) } else { ("- ", c("txt3"), c("sky")) };
+            let head = div().flex().text_color(words).font_weight(FontWeight::BOLD).child(div().flex_none().text_color(tone).child(sign)).child(head);
+            let line = (!end).then(|| hand::dashes().absolute().left_0().bottom_0());
+            return div().relative().pt(u(7.0)).pb(u(8.0)).children(line).child(head).child(div().pl(u(15.0)).text_color(c("txt")).child(text));
+        }
         let (edge, words) = if end { ("red", "red-soft") } else { ("accent", "accent-soft") };
         div()
             .pt(u(8.0))
@@ -278,7 +290,7 @@ impl Leave {
 
     pub(super) fn reason(&self, i: usize, id: String, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = self.picked.as_deref() == Some(id.as_str());
-        let dot = div().size(u(16.0)).flex_none().flex().items_center().justify_center().rounded_full().border(px(1.5)).border_color(if on { c("accent") } else { ca("accent", 0.6) }).when(on, |d| d.child(div().size(u(8.0)).rounded_full().bg(c("accent"))));
+        let dot = if hand::own() { hand::one_of(on) } else { div().size(u(16.0)).flex_none().flex().items_center().justify_center().rounded_full().border(px(1.5)).border_color(if on { c("accent") } else { ca("accent", 0.6) }).when(on, |d| d.child(div().size(u(8.0)).rounded_full().bg(c("accent")))) };
         div()
             .id(("reason", i))
             .flex()
@@ -294,7 +306,11 @@ impl Leave {
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .aria_label(label.clone())
             .tab_index(0)
-            .map(|d| if on { d.border_color(ca("accent", 0.75)).bg(ca("accent", 0.14)).text_color(c("hi")) } else { d.border_color(transparent_black()).hover(|s| s.bg(ca("accent", 0.09))) })
+            .map(|d| match (on, hand::own()) {
+                (true, true) => d.border_color(transparent_black()).as_picked().text_color(hand::on()),
+                (true, _) => d.border_color(ca("accent", 0.75)).bg(ca("accent", 0.14)).text_color(c("hi")),
+                _ => d.border_color(transparent_black()).hover(|s| s.bg(hand::touch(0.09))),
+            })
             .focus_visible(|s| s.border_color(c("accent-soft")))
             .child(dot)
             .child(div().flex_1().min_w_0().child(label))
@@ -302,11 +318,17 @@ impl Leave {
     }
 }
 
+/// What stands before a line of a list.
+fn point_of_list() -> Div {
+    let at = div().absolute();
+    if hand::own() { at.left_0().top_0().text_color(c("txt3")).child("-") } else { at.left(u(5.0)).top(u(7.0)).size(u(3.5)).rounded_full().bg(c("txt2")) }
+}
+
 /// A box with its title in its upper line (`<fieldset>` with its `<legend>`), which stops for it.
 fn framed(legend: Div) -> Div {
     let title = Rc::new(Cell::new(Bounds::<Pixels>::default()));
     let found = title.clone();
-    let (edge, ground) = (ca("accent", 0.25), black().opacity(0.22));
+    let (edge, ground) = if hand::own() { (hair(), transparent_black()) } else { (ca("accent", 0.25), black().opacity(0.22)) };
     let line = canvas(
         |_, _, _| (),
         move |all, _, window, _| {
@@ -354,11 +376,24 @@ impl Merge {
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .aria_label(format!("{label}: {}", s(who, "name")))
             .tab_index(0)
-            .map(|d| if on { d.border_color(c("accent")).bg(ca("accent", 0.14)).shadow(vec![common::inner(2.0, 0.0, c("accent"))]) } else { d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))) })
+            .map(|d| match (on, hand::own()) {
+                (true, true) => d.border_color(hand::on()).bg(hand::pick(0.0)),
+                (false, true) => d.border_color(hair()).hover(|s| s.border_color(hand::on()).bg(hand::touch(0.0))),
+                (true, _) => d.border_color(c("accent")).bg(ca("accent", 0.14)).shadow(vec![common::inner(2.0, 0.0, c("accent"))]),
+                _ => d.border_color(ca("accent", 0.25)).bg(black().opacity(0.25)).hover(|s| s.border_color(ca("accent", 0.6))),
+            })
             .focus_visible(|s| s.border_color(c("accent-pale")))
-            .child(ui::shape::spaced(&common::upper(&label), 0.08).text_color(c("dim")).text_size(u(size * 0.8)))
+            .child(
+                div()
+                    .flex()
+                    .gap(u(6.0))
+                    .text_size(u(size * 0.8))
+                    .text_color(if !hand::own() { c("dim") } else if on { hand::on() } else { c("txt3") })
+                    .children(hand::own().then(|| hand::one_of(on)))
+                    .child(ui::shape::spaced(&common::upper(&label), 0.08)),
+            )
             .child(div().flex().items_baseline().min_w_0().text_size(u(size * 1.15)).child(one_line(s(who, "name")).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(common::tag(int(who, "tag")))))
-            .child(div().text_color(c("accent-soft")).child(format!("{} · {}", tp("account.merge.level", &[("level", &int(who, "level").to_string())]), s(who, "rank"))))
+            .child(div().text_color(c(hand::either("accent-soft", "violet"))).child(format!("{} · {}", tp("account.merge.level", &[("level", &int(who, "level").to_string())]), s(who, "rank"))))
             .child(div().text_color(c("dim")).child(format!("{hours} · {} · {}", count("account.merge.friends", "friends"), count("account.merge.computers", "devices"))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.keep = Some(mine);

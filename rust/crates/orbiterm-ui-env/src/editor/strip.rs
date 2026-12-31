@@ -35,8 +35,8 @@ impl EnvEditor {
                     .text_size(r(0.8125))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(dim()).child(t("env.editor.strip.env")))
                     .child(div().flex_none().text_color(dim()).child("\u{b7}"))
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().map(|d| if cfg!(windows) { d.text_ellipsis() } else { d.text_ellipsis_middle() }).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(title))
-                    .when(st.dirty, |d| d.child(div().id("env-dot").flex_none().size(r(0.4375)).rounded_full().bg(c("amber")).role(Role::Image).aria_label(t("env.unsaved")).tooltip(tip(t("env.unsaved"))))),
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().map(|d| if cfg!(windows) { d.text_ellipsis() } else { d.text_ellipsis_middle() }).font_weight(FontWeight::SEMIBOLD).text_color(hand::heading(c("hi"))).child(title))
+                    .when(st.dirty, |d| d.child(div().id("env-dot").flex_none().map(|d| if hand::own() { d.font_weight(FontWeight::BOLD).text_color(c("orange")).child("*") } else { d.size(r(0.4375)).rounded_full().bg(c("amber")) }).role(Role::Image).aria_label(t("env.unsaved")).tooltip(tip(t("env.unsaved"))))),
             )
             .when(st.masked, |d| {
                 d.child(word("env-hidden", icons::EYE_OFF, t("env.hidden"), dim(), dim()).tooltip(tip(t("env.hidden.help"))))
@@ -44,8 +44,8 @@ impl EnvEditor {
             .when_some(st.sync.filter(|_| editing), |d, w| {
                 let (svg, icon) = match w {
                     SyncWord::Offline => (icons::OFFLINE, c("amber")),
-                    SyncWord::Syncing => (icons::SYNC, c("accent-soft")),
-                    SyncWord::Synced => (icons::CHECK, c("accent-soft")),
+                    SyncWord::Syncing => (icons::SYNC, c(hand::either("accent-soft", "accent"))),
+                    SyncWord::Synced => (icons::CHECK, c(hand::either("accent-soft", "accent"))),
                 };
                 d.child(word("env-sync", svg, t(w.key()), icon, if w == SyncWord::Offline { c("amber") } else { dim() }))
             })
@@ -61,7 +61,7 @@ impl EnvEditor {
             return share_first(open).into_any_element();
         }
         let names: Vec<String> = share.people.iter().map(|p| p.name.clone()).collect();
-        let faces = kit::faces(&share.faces, 1.375, 3, if cfg!(windows) { mix(c("code-bg"), c("accent"), 0.2) } else { c("code-bg") }, cx);
+        let faces = kit::faces(&share.faces, 1.375, 3, if cfg!(windows) && !hand::own() { mix(c("code-bg"), c("accent"), 0.2) } else { ground() }, cx);
         div()
             .id("env-share")
             .role(Role::Button)
@@ -75,16 +75,18 @@ impl EnvEditor {
             .pr(kit::less_px(0.75, 1.0))
             .rounded_full()
             .border_1()
-            .border_color(ca("accent", 0.4))
-            .bg(ca("accent", 0.12))
             .font_family(kit::sans())
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(r(0.8125))
-            .text_color(c("accent-pale"))
+            .map(|d| if hand::own() { d.text_color(c("accent")).as_key() } else { d.border_color(hand::rim(0.4)).bg(hand::wash(0.12)).text_color(c("accent-pale")) })
             .cursor(shape::pointer())
             .tab_index(0)
             .focus_visible(|s| s.border_color(c("hi")))
-            .map(|d| if cfg!(windows) { d.hover(|s| s.bg(ca("accent", 0.22)).border_color(ca("accent", 0.7))) } else { d.active(|s| s.bg(ca("accent", 0.22))) })
+            .map(|d| match () {
+                () if hand::own() => d.hover(|s| s.as_key_over()),
+                () if cfg!(windows) => d.hover(|s| s.bg(hand::touch(0.22)).border_color(hand::rim(0.7))),
+                () => d.active(|s| s.bg(hand::touch(0.22))),
+            })
             .tooltip(tip(tp("env.share.button.shared.help", &[("names", &names.join(", "))])))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| open(window, cx))
@@ -97,12 +99,13 @@ impl EnvEditor {
     pub(super) fn status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let st = &self.st;
         let (line, col) = self.pane.as_ref().map_or((1, 1), |p| p.0.read(cx).place());
+        let lit = c(hand::either("accent-pale", "accent"));
         let (svg, text, color) = match &st.notice {
             Some(Notice::Saved) => (Some(icons::CHECK), t("env.status.saved"), c("green")),
-            Some(Notice::Reloaded) => (Some(icons::AGAIN), t("env.status.reloaded"), c("accent-pale")),
+            Some(Notice::Reloaded) => (Some(icons::AGAIN), t("env.status.reloaded"), lit),
             Some(Notice::Error(msg)) => (Some(icons::BAD), msg.render(), c("red")),
             _ => match (&st.applied, st.sync) {
-                (Some(line), _) => (None, line.render(), c("accent-pale")),
+                (Some(line), _) => (None, line.render(), lit),
                 (None, Some(SyncWord::Offline)) => (None, t("env.share.offline"), c("amber")),
                 (None, Some(SyncWord::Syncing)) => (None, t("env.share.syncing"), c("txt3")),
                 _ => (None, t(&os_key("env.status.hint")), c("txt3")),
@@ -136,6 +139,7 @@ impl EnvEditor {
 /// Share while nobody has it yet: the molten capsule.
 fn share_first(open: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let ink = c("ink");
+    let own = hand::own();
     div()
         .id("env-share")
         .role(Role::Button)
@@ -149,19 +153,18 @@ fn share_first(open: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> 
         .pl(r(0.75))
         .pr(r(0.875))
         .rounded_full()
-        .bg(kit::down(c("accent-soft"), c("accent")))
         .font_family(kit::sans())
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(r(0.8125))
-        .text_color(ink)
+        .map(|d| if own { d.border_1().as_main_key().hover(|s| s.as_main_key_over()) } else { d.bg(kit::down(c("accent-soft"), c("accent"))).text_color(ink) })
         .cursor(shape::pointer())
         .tab_index(0)
         .focus_visible(|s| s.border_1().border_color(c("hi")))
         .tooltip(tip(t("env.share.button.help")))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .on_click(move |_, window, cx| open(window, cx))
-        .map(|d| if cfg!(windows) { d.shadow([kit::edges(white().opacity(0.35), 0.0), vec![kit::shade(ca("accent", 0.3), 0.25, 1.0)]].concat()) } else { d.child(kit::molten_accent().rounded_full()) })
-        .child(div().relative().child(ic(icons::PERSON_ADD, 1.0, ink)))
+        .map(|d| if own { d } else if cfg!(windows) { d.shadow([kit::edges(white().opacity(0.35), 0.0), vec![kit::shade(ca("accent", 0.3), 0.25, 1.0)]].concat()) } else { d.child(kit::molten_accent().rounded_full()) })
+        .child(div().relative().child(if own { orbiterm_ui::picture(icons::PERSON_ADD).size(r(0.75)) } else { ic(icons::PERSON_ADD, 1.0, ink) }))
         .child(div().relative().child(t("env.share.button")))
 }
 

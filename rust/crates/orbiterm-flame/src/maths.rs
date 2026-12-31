@@ -115,6 +115,9 @@ impl crate::Dress {
         if self.mask > 0.0 {
             keep *= (y / h / self.mask).clamp(0.0, 1.0);
         }
+        if self.gap > 0.0 && ((x / self.gap / 6.0).fract() > 5.0 / 6.0 || (y / self.gap / 8.0).fract() > 7.0 / 8.0) {
+            return 0.0;
+        }
         if self.radius > 0.0 {
             let (ex, ey) = ((x - w / 2.0).abs() - (w / 2.0 - self.radius), (y - h / 2.0).abs() - (h / 2.0 - self.radius));
             let outside = ex.max(0.0).hypot(ey.max(0.0)) + ex.max(ey).min(0.0) - self.radius;

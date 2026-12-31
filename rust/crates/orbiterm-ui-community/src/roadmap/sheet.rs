@@ -5,10 +5,12 @@ use super::art::*;
 use super::model::*;
 use super::view::{ago, count, day, full, size};
 use super::{MAX, Roadmap, Ups};
+use crate::common::upper;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{InputEditorStyle, Textarea};
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand::{self, Looks, either};
 use orbiterm_ui::line::CssFont;
 use orbiterm_ui::{c, ca, icon};
 use std::time::Duration;
@@ -26,17 +28,35 @@ fn days_of(size: i64) -> i64 {
 }
 
 fn h4(text: impl Into<SharedString>) -> Div {
-    div().mt(p(20.0)).mb(p(6.0)).ml(p(12.0)).text_color(c("txt3")).text_size(p(12.0)).font_weight(FontWeight::SEMIBOLD).child(text.into())
+    let text: SharedString = text.into();
+    if let Some(own) = hand::section(&upper(&text)) {
+        return own.mt(p(20.0)).mb(p(6.0)).text_size(p(12.0));
+    }
+    div().mt(p(20.0)).mb(p(6.0)).ml(p(12.0)).text_color(c("txt3")).text_size(p(12.0)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// The sheet's rounded box.
 fn card() -> Div {
-    div().rounded(p(10.0)).bg(ca("accent", 0.035)).shadow(edge(ca("accent", 0.13)))
+    div().rounded(p(10.0)).when(!hand::own(), |d| d.bg(ca("accent", 0.035))).shadow(edge(hand::rim(0.13)))
+}
+
+/// The line between two rows of a box.
+fn parted(row: Div, first: bool) -> Div {
+    match hand::parting() {
+        _ if first => row,
+        Some(line) => row.relative().child(line),
+        None => row.border_t_1().border_color(ca("accent", 0.13)),
+    }
 }
 
 /// A step of "how to hand it in", its number on the left.
 fn step(n: usize, body: Div) -> Div {
-    div()
+    let number = if hand::own() {
+        div().absolute().left_0().top(p(9.0)).text_color(hand::heading(c("violet"))).child(format!("{n}."))
+    } else {
+        div().absolute().left_0().top(p(10.0)).size(p(19.0)).rounded_full().flex().items_center().justify_center().bg(ca("accent", 0.14)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(n.to_string())
+    };
+    let row = div()
         .relative()
         .ml(p(12.0))
         .pl(p(28.0))
@@ -44,16 +64,14 @@ fn step(n: usize, body: Div) -> Div {
         .py(p(9.0))
         .text_color(c("hi"))
         .text_size(p(13.0))
-        .line_height(relative(1.5))
-        .when(n > 1, |d| d.border_t_1().border_color(ca("accent", 0.13)))
-        .child(div().absolute().left_0().top(p(10.0)).size(p(19.0)).rounded_full().flex().items_center().justify_center().bg(ca("accent", 0.14)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(n.to_string()))
-        .child(body)
+        .line_height(relative(1.5));
+    parted(row, n == 1).child(number).child(body)
 }
 
 /// The words of a text with its `<code>` at the end in a chip.
 fn with_code(text: &str, code: &str) -> Div {
     let words = text.split("<code>").next().unwrap_or(text).trim_end().to_owned();
-    div().flex().flex_wrap().items_baseline().gap_x(p(4.0)).child(words).child(div().px(p(6.0)).py(p(1.0)).rounded(p(5.0)).bg(black().opacity(0.35)).text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(code.to_owned()))
+    div().flex().flex_wrap().items_baseline().gap_x(p(4.0)).child(words).child(div().when(!hand::own(), |d| d.px(p(6.0)).py(p(1.0))).rounded(p(5.0)).bg(hand::well(0.35)).text_color(either(c("txt2"), c("sky"))).css_font(orbiterm_ui::mono(), 12.0).child(code.to_owned()))
 }
 
 /// A sheet coming up (`bld-rise`).
@@ -71,7 +89,8 @@ fn rise(id: impl Into<ElementId>, ms: u64, sheet: impl IntoElement) -> AnyElemen
 /// Rows in one rounded box, a hairline between them.
 fn group(rows: Vec<Div>) -> Div {
     card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| {
-        r.ml(p(12.0)).pr(p(12.0)).py(p(9.0)).min_h(p(40.0)).flex().items_center().text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.45)).when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.13)))
+        let row = r.ml(p(12.0)).map(|d| if hand::own() { d.mr(p(12.0)) } else { d.pr(p(12.0)) }).py(p(9.0)).min_h(p(40.0)).flex().items_center().text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.45));
+        parted(row, i == 0)
     }))
 }
 
@@ -86,7 +105,7 @@ fn two_lines(name: String, sub: String) -> Div {
 }
 
 fn bullet(text: &str) -> Div {
-    div().gap(p(10.0)).child(div().flex_none().size(p(5.0)).rounded_full().bg(c("txt3"))).child(div().flex_1().min_w_0().child(text.to_owned()))
+    div().gap(p(10.0)).child(if hand::own() { div().flex_none().text_color(c("accent")).child("-") } else { div().flex_none().size(p(5.0)).rounded_full().bg(c("txt3")) }).child(div().flex_1().min_w_0().child(text.to_owned()))
 }
 
 fn note(ic: &'static str, html: &str) -> Div {
@@ -131,7 +150,7 @@ impl Roadmap {
                 .items_center()
                 .justify_center()
                 .p(p(if width <= 900.0 { 12.0 } else { 24.0 }))
-                .bg(rgba(0x08090999))
+                .bg(hand::scrim(rgba(0x08090999).into()))
                 .font_family(read_font())
                 .text_size(p(14.0))
                 .when(!reward, |d| d.on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))))
@@ -168,7 +187,10 @@ impl Roadmap {
             .css_font(orbiterm_ui::mono(), 12.0)
             .font_weight(FontWeight::SEMIBOLD)
             .when(kind != Col::Shipped, |d| d.child(div().child(format!("TASK-{id}"))).child("·"))
-            .child(div().flex().items_center().gap(p(6.0)).child(status_icon(kname, 14.0, status_color(kname))).child(t(&format!("build.st.{kname}"))))
+            .child({
+                let color = if hand::own() && kind == Col::Open { c("txt2") } else { status_color(kname) };
+                div().flex().items_center().gap(p(6.0)).when(hand::own(), |d| d.text_color(color)).child(status_icon(kname, 14.0, color)).child(t(&format!("build.st.{kname}")))
+            })
             .when(it.mine, |d| d.child(format!("· {}", t("build.sheet.yours"))))
             .child(div().flex_1())
             .child(
@@ -179,11 +201,12 @@ impl Roadmap {
                     .justify_center()
                     .size(p(28.0))
                     .rounded_full()
-                    .bg(ca("accent", 0.08))
+                    .when(!hand::own(), |d| d.bg(ca("accent", 0.08)))
                     .text_color(c("txt2"))
                     .cursor_pointer()
+                    .group("close")
                     .aria_label(t("common.close"))
-                    .child(icon(X, 13.0 / orbiterm_ui::TEXT, c("txt2")))
+                    .child(icon(X, either(13.0, 16.0) / orbiterm_ui::TEXT, c("txt2")).when(hand::own(), |i| i.group_hover("close", |s| s.text_color(hand::on()))))
                     .on_click(cx.listener(|this, _, window, cx| this.pick(0, window, cx))),
             );
         div()
@@ -194,8 +217,7 @@ impl Roadmap {
             .flex()
             .flex_col()
             .rounded(p(14.0))
-            .bg(c("panel"))
-            .shadow(sheet_shadow(orbiterm_ui::line(), 1.0))
+            .map(|d| if hand::own() { d.border_1().as_sheet(orbiterm_ui::line()) } else { d.bg(c("panel")).shadow(sheet_shadow(orbiterm_ui::line(), 1.0)) })
             .child(top)
             .child(
                 div()
@@ -207,11 +229,11 @@ impl Roadmap {
                     .px(p(side))
                     .pt(p(6.0))
                     .pb(p(22.0))
-                    .child(div().text_color(c("hi")).text_size(p(22.0)).font_weight(FontWeight::BOLD).line_height(relative(1.25)).child(it.title.clone()))
+                    .child(div().text_color(c("hi")).text_size(p(either(22.0, 20.0))).font_weight(FontWeight::BOLD).line_height(relative(1.25)).child(it.title.clone()))
                     .when(!it.why.is_empty(), |d| d.child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(it.why.clone())))
                     .child(inner),
             )
-            .children(foot.map(|f| div().flex_none().px(p(side)).pt(p(14.0)).pb(p(18.0)).border_t_1().border_color(ca("accent", 0.13)).child(f)))
+            .children(foot.map(|f| div().flex_none().px(p(side)).pt(p(14.0)).pb(p(18.0)).border_t_1().border_color(orbiterm_ui::hand::rim(0.13)).child(f)))
     }
 
     fn person(&mut self, it: &Job, name: String, sub: String, cx: &mut Context<Self>) -> Div {
@@ -237,6 +259,16 @@ impl Roadmap {
                 return bullet(x);
             }
             let checked = on.contains(&k);
+            let tick = match hand::check(checked) {
+                Some(sign) => div().w(p(25.0)).flex_none().child(sign),
+                None => div()
+                    .relative()
+                    .flex_none()
+                    .mt(p(2.0))
+                    .size(p(16.0))
+                    .child(div().size_full().rounded(p(5.0)).border(px(1.5)).map(|d| if checked { d.border_color(c("accent")).bg(c("accent")) } else { d.border_color(c("txt3")) }))
+                    .when(checked, |d| d.child(icon(TICK, 16.0 / orbiterm_ui::TEXT, c("ink")).absolute().inset_0())),
+            };
             div().child(
                 div()
                     .id(("tick", k))
@@ -246,15 +278,8 @@ impl Roadmap {
                     .w_full()
                     .cursor_pointer()
                     .aria_label(x.clone())
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .mt(p(2.0))
-                            .size(p(16.0))
-                            .child(div().size_full().rounded(p(5.0)).border(px(1.5)).map(|d| if checked { d.border_color(c("accent")).bg(c("accent")) } else { d.border_color(c("txt3")) }))
-                            .when(checked, |d| d.child(icon(TICK, 16.0 / orbiterm_ui::TEXT, c("ink")).absolute().inset_0())),
-                    )
+                    .when(hand::own(), |d| d.hover(|s| s.text_color(hand::on())))
+                    .child(tick)
                     .child(div().flex_1().min_w_0().text_color(if checked { c("txt3") } else { c("hi") }).when(checked, |d| d.line_through()).child(x.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| this.tick(id, k, cx))),
             )
@@ -266,7 +291,7 @@ impl Roadmap {
         match it.start.as_deref().filter(|s| !s.is_empty()) {
             Some(s) => div().child(h4(t("build.sheet.start"))).child(
                 // Paths keep their lines: a long one scrolls sideways.
-                div().id("paths").overflow_x_scroll().whitespace_nowrap().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).bg(black().opacity(0.35)).text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).children(s.lines().map(|l| div().flex_none().child(l.to_owned()))),
+                div().id("paths").overflow_x_scroll().whitespace_nowrap().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).map(|d| if hand::own() { d.shadow(edge(hand::rim(0.13))).text_color(c("sky")) } else { d.bg(black().opacity(0.35)).text_color(c("txt2")) }).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).children(s.lines().map(|l| div().flex_none().child(l.to_owned()))),
             ),
             None => div(),
         }
@@ -354,7 +379,7 @@ impl Roadmap {
             .pr(p(6.0))
             .py(p(6.0))
             .rounded(p(10.0))
-            .bg(black().opacity(0.35))
+            .map(|d| if hand::own() { d.border_1().border_color(orbiterm_ui::line()).as_field() } else { d.bg(black().opacity(0.35)) })
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(text))
             .child(bld_icon("copy-row", COPY, t("common.copy"), false).on_click(cx.listener(move |this, _, _, cx| this.copy(copy_text.clone(), cx))));
         let inner = div().child(self.updates_block(it, ups, cx)).child(self.done_block(it, true, cx)).child(self.start_block(it)).child(how).child(copyrow);
@@ -400,7 +425,7 @@ impl Roadmap {
             .iter()
             .enumerate()
             .map(|(k, w)| {
-                let ring = div().flex_none().size(p(18.0)).rounded_full().border(px(1.5)).flex().items_center().justify_center().map(|d| {
+                let ring = if hand::own() { own_step(k, at) } else { div().flex_none().size(p(18.0)).rounded_full().border(px(1.5)).flex().items_center().justify_center().map(|d| {
                     if k < at {
                         d.border_color(c("txt2")).bg(c("txt2")).child(icon(CHECK, 11.0 / orbiterm_ui::TEXT, c("panel")))
                     } else if k == at {
@@ -408,8 +433,8 @@ impl Roadmap {
                     } else {
                         d.border_color(c("txt3"))
                     }
-                });
-                div().gap(p(10.0)).child(ring).child(div().text_color(if k < at { c("txt2") } else if k == at { c("hi") } else { c("txt3") }).when(k == at, |d| d.font_weight(FontWeight::SEMIBOLD)).child(w.clone())).child(div().flex_1()).child(div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::NORMAL).child(if k <= at { notes[k].clone() } else { String::new() }))
+                }) };
+                div().gap(p(10.0)).child(ring).child(div().text_color(if k < at { c("txt2") } else if k == at { either(c("hi"), hand::on()) } else { c("txt3") }).when(k == at, |d| d.font_weight(either(FontWeight::SEMIBOLD, FontWeight::BOLD))).child(w.clone())).child(div().flex_1()).child(div().text_color(c("txt3")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::NORMAL).child(if k <= at { notes[k].clone() } else { String::new() }))
             })
             .collect();
         let merged = it.by.as_ref().map(|b| b.merges).unwrap_or(0);
@@ -447,11 +472,11 @@ impl Roadmap {
                     ups_note(t("build.ups.empty"), None::<Div>).into_any_element()
                 } else {
                     let rows = list.iter().map(|u| self.update_item(u, cx)).collect::<Vec<_>>();
-                    card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.13)))).collect::<Vec<_>>()).into_any_element()
+                    card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| parted(r, i == 0)).collect::<Vec<_>>()).into_any_element()
                 }
             }
             (id, Ups::Failed) if *id == it.id => {
-                let retry = div().id("ups-retry").cursor_pointer().px(p(6.0)).py(p(2.0)).rounded(p(6.0)).text_color(c("txt3")).text_size(p(12.0)).aria_label(t("common.retry")).hover(|s| s.text_color(c("hi"))).child(t("common.retry")).on_click(cx.listener(|this, _, _, cx| {
+                let retry = div().id("ups-retry").cursor_pointer().px(p(6.0)).py(p(2.0)).rounded(p(6.0)).text_color(c("txt3")).text_size(p(12.0)).aria_label(t("common.retry")).hover(|s| s.text_color(either(c("hi"), hand::on()))).child(t("common.retry")).on_click(cx.listener(|this, _, _, cx| {
                     let id = this.sel;
                     this.load_updates(id, false, cx)
                 }));
@@ -476,11 +501,15 @@ impl Roadmap {
                 .rounded(p(6.0))
                 .text_size(p(12.0))
                 .aria_label(t("common.delete"))
-                .map(|d| if sure { d.bg(ca("accent", 0.08)).text_color(c("hi")) } else { d.text_color(c("txt3")) })
-                .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(c("hi"))).on_click(cx.listener(move |this, ev, _, cx| this.delete_update(uid, ev, cx))))
+                .map(|d| match sure {
+                    true if hand::own() => d.text_color(hand::letters(c("red"))).as_key(),
+                    true => d.bg(ca("accent", 0.08)).text_color(c("hi")),
+                    false => d.text_color(c("txt3")),
+                })
+                .when(!busy, |d| d.cursor_pointer().hover(|s| s.text_color(either(c("hi"), hand::on()))).on_click(cx.listener(move |this, ev, _, cx| this.delete_update(uid, ev, cx))))
                 .child(t(if busy { "build.ups.deleting" } else if sure { "build.ups.sureDelete" } else { "common.delete" }))
         });
-        div().ml(p(12.0)).pr(p(12.0)).pt(p(10.0)).pb(p(11.0)).child(
+        div().ml(p(12.0)).map(|d| if hand::own() { d.mr(p(12.0)) } else { d.pr(p(12.0)) }).pt(p(10.0)).pb(p(11.0)).child(
             div()
                 .flex()
                 .flex_wrap()
@@ -489,7 +518,7 @@ impl Roadmap {
                 .gap_y(p(4.0))
                 .text_color(c("txt3"))
                 .text_size(p(12.0))
-                .child(div().flex().items_center().gap(p(6.0)).text_color(health_color(k)).font_weight(FontWeight::SEMIBOLD).child(health_icon(k, 14.0, health_color(k))).child(t(&format!("build.hp.{k}"))))
+                .child(div().flex().items_center().gap(p(6.0)).text_color(health_color(k)).font_weight(either(FontWeight::SEMIBOLD, FontWeight::BOLD)).child(health_icon(k, 14.0, health_color(k))).child(t(&format!("build.hp.{k}"))))
                 .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(u.by.as_ref().map(|b| b.handle()).unwrap_or_else(|| t("build.someone"))))
                 .child(div().id(("up-at", uid as usize)).css_font(orbiterm_ui::mono(), 12.0).tooltip(orbiterm_ui::tip(full(&u.at))).child(ago(&u.at)))
                 .children(del),
@@ -497,7 +526,7 @@ impl Roadmap {
     }
 
     fn composer_box(&mut self, cx: &mut Context<Self>) -> Div {
-        self.composer.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c(if self.posting { "txt2" } else { "hi" }), muted_foreground: c("txt3"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("hi"), ..InputEditorStyle::default() }));
+        self.composer.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c(if self.posting { "txt2" } else { "hi" }), muted_foreground: c("txt3"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("hi"), ..InputEditorStyle::default() })));
         let text = self.composer.read(cx).value().to_string();
         let n = text.encode_utf16().count();
         let empty = text.trim().is_empty();
@@ -522,8 +551,13 @@ impl Roadmap {
                 .when(phone, |d| d.flex_col().gap(p(3.0)).px(p(4.0)).py(p(5.0)).text_center())
                 .font_weight(FontWeight::SEMIBOLD)
                 .aria_label(t(&format!("build.hp.{k}")))
-                .map(|d| if on { d.bg(ca("accent", 0.14)).shadow(edge(hc)).text_color(c("hi")) } else { d.group("seg").text_color(c("txt2")).hover(|s| s.text_color(c("hi"))) })
-                .child(health_icon(k, 14.0, if on { hc } else { c("txt2") }))
+                .map(|d| match on {
+                    true if hand::own() => d.text_color(hc).font_weight(FontWeight::BOLD).as_chosen_word(),
+                    true => d.bg(ca("accent", 0.14)).shadow(edge(hc)).text_color(c("hi")),
+                    false => d.group("seg").text_color(c("txt2")).hover(|s| if hand::own() { s.bg(hand::touch(0.0)).text_color(hand::on()) } else { s.text_color(c("hi")) }),
+                })
+                .when(hand::own() && k != "on_track", |d| d.border_l_1().border_color(orbiterm_ui::hair()))
+                .child(health_icon(k, 14.0, if on && hand::blocks() { c("ink") } else if on { hc } else { c("txt2") }))
                 .child(t(&format!("build.hp.{k}")))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_status(k, cx)))
         };
@@ -538,7 +572,7 @@ impl Roadmap {
             let all = ["on_track", "at_risk", "off_track"];
             let at = all.iter().position(|k| *k == this.draft_status).unwrap_or(0);
             this.set_status(all[(at + step) % 3], cx);
-        })).flex().gap(p(2.0)).mt(p(10.0)).p(p(2.0)).rounded(p(9.0)).bg(black().opacity(0.35)).children(["on_track", "at_risk", "off_track"].map(|k| seg(k, self, cx)));
+        })).flex().mt(p(10.0)).when(!hand::own(), |d| d.gap(p(2.0)).p(p(2.0))).rounded(p(9.0)).bg(hand::well(0.35)).children(["on_track", "at_risk", "off_track"].map(|k| seg(k, self, cx)));
         let post = {
             let off = self.posting || empty;
             let b = bld_btn("post-update", t(if self.posting { "build.ups.posting" } else { "build.ups.post" }), if off { Btn::FilledOff } else { Btn::Filled });
@@ -558,15 +592,21 @@ impl Roadmap {
                     .py(p(9.0))
                     .rounded(p(8.0))
                     .border_1()
-                    .border_color(if self.writing { c("accent") } else { ca("accent", 0.13) })
-                    .bg(black().opacity(0.35))
+                    .border_color(match self.writing {
+                        true => either(c("accent"), hand::on()),
+                        false => either(ca("accent", 0.13), orbiterm_ui::line()),
+                    })
+                    .bg(hand::well(0.35))
+                    .as_field()
+                    .flex()
+                    .children(hand::prompt(false))
                     .text_size(p(13.0))
                     .line_height(relative(1.5))
                     // What is being posted stays as it is.
                     .relative()
                     .id("ups-compose")
                     .aria_label(t("build.ups.aria"))
-                    .child(Textarea::new(&self.composer))
+                    .child(div().flex_1().min_w_0().child(Textarea::new(&self.composer)))
                     .when(self.posting, |d| d.child(div().absolute().inset_0().occlude())),
             )
             .child(segs)
@@ -577,7 +617,7 @@ impl Roadmap {
                     .justify_end()
                     .gap(p(10.0))
                     .mt(p(10.0))
-                    .child(div().mr_auto().text_color(if n >= MAX { c("accent") } else { c("txt3") }).css_font(orbiterm_ui::mono(), 12.0).child(if n + 100 >= MAX { format!("{n}/{MAX}") } else { String::new() }))
+                    .child(div().mr_auto().text_color(if n >= MAX { either(c("accent"), c("warn")) } else { c("txt3") }).css_font(orbiterm_ui::mono(), 12.0).child(if n + 100 >= MAX { format!("{n}/{MAX}") } else { String::new() }))
                     .child(post),
             )
     }
@@ -598,8 +638,7 @@ impl Roadmap {
             .pt(p(28.0))
             .pb(p(24.0))
             .rounded(p(18.0))
-            .bg(c("panel"))
-            .shadow(sheet_shadow(c("accent"), 1.5))
+            .map(|d| if hand::own() { d.border_1().as_sheet(c("accent")) } else { d.bg(c("panel")).shadow(sheet_shadow(c("accent"), 1.5)) })
             .flex()
             .flex_col()
             .items_center()
@@ -621,7 +660,7 @@ impl Roadmap {
             })
             .aria_label(t(if pr { "build.reward.aria" } else { "build.reward.shippedAria" }))
             .child(label(&tp(if pr { "build.reward.label" } else { "build.reward.shippedLabel" }, &[("id", &it.id.to_string())])))
-            .child(div().mt(p(5.0)).text_color(c("hi")).text_size(p(20.0)).font_weight(FontWeight::BOLD).child(it.title.clone()))
+            .child(div().mt(p(5.0)).text_color(hand::heading(c("hi"))).text_size(p(20.0)).font_weight(FontWeight::BOLD).child(it.title.clone()))
             .when(pr, |d| {
                 let shark = crate::inbox::art("shark", tier as i64, 6.0, cx);
                 d.child(div().mt(p(16.0)).mb(p(9.0)).text_size(p(16.0)).child(shark))
@@ -638,6 +677,12 @@ impl Roadmap {
                     .child(bld_btn("reward-ok", t("build.reward.nice"), Btn::Filled).on_click(cx.listener(|this, _, _, cx| this.close_reward(cx)))),
             )
     }
+}
+
+/// How far a task is, as a sign in the two themes: done, on it now, still to come.
+fn own_step(k: usize, at: usize) -> Div {
+    let sign = if k == at { Some(div().text_color(hand::on()).font_weight(FontWeight::BOLD).child("[>]")) } else { hand::check(k < at) };
+    div().flex_none().w(p(25.0)).flex().when(hand::blocks(), |d| d.justify_center()).children(sign)
 }
 
 fn ups_note(text: String, tail: Option<impl IntoElement>) -> Div {

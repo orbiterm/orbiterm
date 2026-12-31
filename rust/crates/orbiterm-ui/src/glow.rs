@@ -4,8 +4,18 @@ use gpui::*;
 use gpui_base::input::paint_glow;
 use std::ops::Range;
 
-/// `text` in the current text style with a glow of `blur` px (CSS blur radius) in `glow`, whose alpha is the shadow's.
+/// `text` in the current text style with a glow of `blur` px (CSS blur radius) in `glow`, whose alpha is the shadow's. The two themes
+/// with a hand of their own have no light on their texts, except the titles'.
 pub fn glow(text: impl Into<SharedString>, blur: f32, glow: Hsla) -> Glow {
+    let mut lit = title(text, blur, glow);
+    if crate::hand::own() {
+        lit.lights.clear();
+    }
+    lit
+}
+
+/// The same in every theme.
+pub fn title(text: impl Into<SharedString>, blur: f32, glow: Hsla) -> Glow {
     Glow { text: crate::shape::in_one_line(text), lights: vec![(blur, glow, 0.0)], by: 0.0, room: None, bold: Vec::new(), shortens: false }
 }
 
@@ -34,9 +44,11 @@ impl Glow {
         self
     }
 
-    /// One more glow, under the ones before it.
+    /// One more glow, under the ones before it; none where they were not wanted.
     pub fn and(mut self, blur: f32, glow: Hsla) -> Self {
-        self.lights.push((blur, glow, 0.0));
+        if !self.lights.is_empty() {
+            self.lights.push((blur, glow, 0.0));
+        }
         self
     }
 

@@ -25,6 +25,7 @@ use orbiterm_cloud::xp;
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::controls::{Picked, Select};
 use orbiterm_ui::fade::{Edge, faded};
+use orbiterm_ui::hand::{self, Looks, either};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::pages::{self, Page};
@@ -340,8 +341,8 @@ pub(crate) fn ai_name(tool: &str) -> &str {
 pub(crate) fn ai_color(tool: &str) -> Hsla {
     match tool {
         "codex" => c("amber"),
-        "antigravity" => c("orange"),
-        "cursor" => c("cyan"),
+        "antigravity" => c(either("orange", "violet")),
+        "cursor" => c(either("cyan", "sky")),
         _ => c("accent"),
     }
 }

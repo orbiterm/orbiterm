@@ -39,6 +39,9 @@ pub fn err(code: &str) -> String {
 
 /// `.hk-h`: a dialog's heading.
 pub(crate) fn heading(text: &str) -> Div {
+    if let Some(own) = ui::hand::section(text) {
+        return own.mb(cpx(7.0));
+    }
     let size = em(0.82);
     ui::shape::spaced(text, 0.18).mb(cpx(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(size)
 }

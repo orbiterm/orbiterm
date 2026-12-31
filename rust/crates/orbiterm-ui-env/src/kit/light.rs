@@ -54,11 +54,11 @@ pub fn molten_accent() -> Img {
 
 /// A window starts in the terminal's ground and sinks into the app's.
 pub fn win_top() -> Hsla {
-    mix(c("code-bg"), c("bg"), 0.2)
+    hand::over_page(mix(c("code-bg"), c("bg"), 0.2))
 }
 
 pub fn win_bottom() -> Hsla {
-    mix(c("code-bg"), c("bg"), 0.58)
+    hand::over_page(mix(c("code-bg"), c("bg"), 0.58))
 }
 
 /// The ellipse of accent light over a window's top edge, in rem: its middle, its radii, how strong it is.
@@ -88,6 +88,9 @@ impl Top {
 
 /// The ground of a page: from `win_top` down to `win_bottom` with light from above.
 pub fn ground() -> Div {
+    if hand::own() {
+        return div().absolute().inset_0().bg(win_top());
+    }
     let top = Top { x: 42.0, y: -6.0, rx: 60.0, ry: 22.0, alpha: 0.14 };
     let (light, h) = top.cut(84.0, 0.0);
     // The picture is a little larger than what shows: at its very edge it would take in what lies beside it in the atlas.
@@ -102,11 +105,17 @@ pub fn ground() -> Div {
 
 /// From nothing down to `color`, which it is from `at` on.
 pub fn fade_in(color: Hsla, at: f32) -> Background {
+    if hand::own() {
+        return color.into();
+    }
     linear_gradient(180.0, linear_color_stop(color.opacity(0.0), 0.0), linear_color_stop(color, at))
 }
 
 /// The ground of a sheet `w` rem wide with corners of `corner` rem; `share`: the share sheet's light is lower and at the left.
 pub fn sheet_ground(w: f32, corner: f32, share: bool) -> Div {
+    if hand::own() {
+        return ground();
+    }
     let top = if share { Top { x: 0.22 * w, y: -5.0, rx: 40.0, ry: 16.0, alpha: 0.2 } } else { Top { x: 0.62 * w, y: -6.0, rx: 60.0, ry: 22.0, alpha: 0.14 } };
     let (light, h) = top.cut(w, corner);
     div().absolute().inset_0().rounded(r(corner)).bg(down(win_top(), win_bottom())).child(div().absolute().top_0().left_0().right_0().h(r(h)).child(light))
@@ -115,6 +124,7 @@ pub fn sheet_ground(w: f32, corner: f32, share: bool) -> Div {
 /// A dashed line of `width` px just inside a box whose own border is as wide and unseen; `corner` in rem, none for a capsule.
 /// `dash`: how long a dash and a gap are, in px.
 pub fn dashes(width: f32, corner: Option<f32>, color: Hsla, dash: [f32; 2]) -> Canvas<()> {
+    let corner = if hand::own() { Some(0.0) } else { corner };
     let paint = move |b: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
         let b = b.inset(px(width / 2.0));
         let half = b.size.width.min(b.size.height) / 2.0;
@@ -141,6 +151,9 @@ pub fn dashes(width: f32, corner: Option<f32>, color: Hsla, dash: [f32; 2]) -> C
 
 /// A lit upper edge inside a shape, and a shaded lower one when `shade` isn't 0.
 pub fn edges(light: Hsla, shade: f32) -> Vec<BoxShadow> {
+    if hand::own() {
+        return Vec::new();
+    }
     let line = |color: Hsla, y: f32| BoxShadow { color, offset: point(px(0.0), px(y)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true };
     let mut out = vec![line(light, 1.0)];
     if shade > 0.0 {

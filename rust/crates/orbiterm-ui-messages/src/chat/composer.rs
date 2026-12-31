@@ -14,6 +14,10 @@ enum Tool {
 /// One of the three buttons beside the box; what is in it takes its colour.
 fn well_tool(id: &'static str, label: String, title: String, tool: Tool) -> Stateful<Div> {
     let on = tool == Tool::On;
+    if hand::own() {
+        let button = div().id(id).flex().flex_none().items_center().justify_center().h(u(42.0)).cursor(if tool == Tool::Still { CursorStyle::Arrow } else { pointer() });
+        return log::tool(button, on, tool == Tool::Still).aria_label(label).tooltip(ui::tip(title));
+    }
     div()
         .id(id)
         .flex()
@@ -107,15 +111,18 @@ impl ChatPage {
             _ => (tp("messages.ndg.aria.other", &[("name", name), ("why", why.trim_end_matches('.'))]), why),
         };
         let id = id.to_owned();
-        let mark = parts::drawing(NUDGE, 22.0).when(!ready, |d| d.opacity(0.32));
+        let own = hand::own();
+        let mark = parts::drawing(NUDGE, 22.0).when(!ready && !own, |d| d.opacity(0.32));
         well_tool("nudge", label, title, if ready { Tool::Plain } else { Tool::Still })
             .relative()
-            .ml(u(4.0))
+            .ml(u(hand::either(4.0, 0.0)))
             .gap(u(5.0))
-            .when(price.is_some(), |d| d.w_auto().pl(u(8.0)).pr(u(10.0)))
+            .when(price.is_some(), |d| d.w_auto().pl(u(8.0)).pr(u(hand::either(10.0, 8.0))))
             .when(wait.is_none(), |d| d.child(mark))
-            .when_some(price, |d, p| d.child(div().font_family(ui::sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(if ready { c("accent-pale") } else { ca("txt3", 0.8) }).child(p)))
-            .when_some(wait, |d, (left, share)| d.child(ring(share)).child(div().font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(c("txt2")).child(left)))
+            .when_some(price.clone().filter(|_| own), |d, p| d.child(div().text_size(u(12.0)).line_height(relative(1.0)).text_color(c(if ready { "amber" } else { "txt3" })).child(p)))
+            .when_some(price.filter(|_| !own), |d, p| d.child(div().font_family(ui::sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(if ready { c("accent-pale") } else { ca("txt3", 0.8) }).child(p)))
+            .when_some(wait.clone().filter(|_| own), |d, (left, share)| d.child(log::wait_bar(share)).child(div().mb(u(6.0)).font_weight(FontWeight::BOLD).text_size(u(12.0)).line_height(relative(1.0)).text_color(c("amber")).child(left)))
+            .when_some(wait.filter(|_| !own), |d, (left, share)| d.child(ring(share)).child(div().font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(relative(1.0)).text_color(c("txt2")).child(left)))
             .on_click(cx.listener(move |this, _, _, cx| this.store.update(cx, |m, cx| m.nudge(&id, cx))))
     }
 
@@ -136,14 +143,14 @@ impl ChatPage {
         }
         // A clear field in the box's own colour (`background: transparent`, caret and placeholder as the page's).
         self.input.update(cx, |i, _| {
-            i.set_editor_style(InputEditorStyle {
+            i.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle {
                 foreground: c("hi"),
                 muted_foreground: c("faint"),
                 background: gpui::black().opacity(0.004),
                 border: gpui::black().opacity(0.004),
                 caret: c("accent"),
                 ..InputEditorStyle::default()
-            })
+            }))
         });
         let can_send = !gone && !self.input.read(cx).value().trim().is_empty();
         let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
@@ -163,14 +170,16 @@ impl ChatPage {
             .flex()
             .flex_col()
             .flex_none()
-            .shadow(vec![BoxShadow { color: ca("accent", 0.08), offset: point(px(0.0), px(-1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }])
-            // The window's own round corners.
-            .rounded_b(px(10.0))
-            .bg(ca("panel", 0.92))
+            .when(!hand::own(), |d| {
+                d.shadow(vec![BoxShadow { color: ca("accent", 0.08), offset: point(px(0.0), px(-1.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: false }])
+                    // The window's own round corners.
+                    .rounded_b(px(10.0))
+                    .bg(ca("panel", 0.92))
+            })
             .children(reply)
             .children(code_bar)
             .children(suggest)
-            .child(div().flex().items_end().gap(u(8.0)).pt(u(6.0)).px(u(6.0)).pb(u(8.0)).child(field).child(well))
+            .child(div().flex().items_end().gap(u(8.0)).map(|d| if hand::own() { d.pt(u(4.0)).px(u(8.0)) } else { d.pt(u(6.0)).px(u(6.0)) }).pb(u(8.0)).child(field).child(well))
             .children(self.picker.as_ref().map(|(p, _)| div().absolute().left(u(6.0)).right(u(6.0)).bottom(relative(1.0)).mb(u(4.0)).h(u(tall)).flex().justify_end().child(div().w(u(360.0)).h_full().child(p.clone()))))
     }
 
@@ -178,6 +187,14 @@ impl ChatPage {
     fn reply_strip(&self, name: &str, cx: &mut Context<Self>) -> Option<Div> {
         self.reply.clone().map(|q| {
             let who = if q.who == "me" { t("messages.reply.self") } else { tp("messages.reply.to", &[("name", name)]) };
+            let text = if q.text.is_empty() { "…".to_owned() } else { q.text };
+            let drop = parts::cross("unreply", t("messages.chat.unreplyTitle")).on_click(cx.listener(|this, _, _, cx| {
+                this.reply = None;
+                cx.notify();
+            }));
+            if hand::own() {
+                return div().flex().flex_none().items_center().gap(u(8.0)).mt(u(6.0)).mx(u(8.0)).child(log::quoted(who, text).flex_1()).child(drop);
+            }
             div()
                 .flex()
                 .flex_none()
@@ -201,12 +218,9 @@ impl ChatPage {
                         .text_size(u(12.0))
                         .line_height(u(16.0))
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
-                        .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text }).text_color(c("dim"))),
+                        .child(one_line(text).text_color(c("dim"))),
                 )
-                .child(parts::cross("unreply", t("messages.chat.unreplyTitle")).on_click(cx.listener(|this, _, _, cx| {
-                    this.reply = None;
-                    cx.notify();
-                })))
+                .child(drop)
         })
     }
 
@@ -230,11 +244,9 @@ impl ChatPage {
                     .px(u(8.0))
                     .rounded(u(3.0))
                     .border_1()
-                    .border_color(ca("accent", 0.35))
-                    .bg(ca("deep", 0.35))
-                    .text_color(c("txt"))
+                    .map(|d| if hand::own() { d.text_color(c("txt2")).as_key() } else { d.border_color(ca("accent", 0.35)).bg(ca("deep", 0.35)).text_color(c("txt")) })
                     .cursor(pointer())
-                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")).text_color(c("hi")) })
                     .aria_label(t(title))
                     .tooltip(ui::tip(t(title)))
             };
@@ -243,15 +255,15 @@ impl ChatPage {
             let longest = names.into_iter().max_by_key(|n| n.chars().count()).unwrap_or_default();
             let lang = if self.lang.is_empty() { t("messages.lang.guess") } else { text::lang_name(&self.lang) };
             let lang = div().relative().whitespace_nowrap().child(div().invisible().child(longest)).child(div().absolute().left_0().top_0().child(lang));
-            let list = small("lang", "messages.chat.langTitle").bg(ca("deep", 0.55)).child(lang);
-            let list = if cfg!(target_os = "macos") { list.h(u(18.0)).rounded(u(5.0)).gap(u(7.0)).pr(u(4.0)).child(parts::drawing(UP_DOWN, 9.0)) } else { list.child(ui::icon(icons::CHEVRON_DOWN, 0.6, c("dim"))) };
+            let list = small("lang", "messages.chat.langTitle").when(!hand::own(), |d| d.bg(ca("deep", 0.55))).child(lang);
+            let list = if hand::own() { list.child(ui::icon(icons::CHEVRON_DOWN, 8.0 / ui::TEXT, c("sky"))) } else if cfg!(target_os = "macos") { list.h(u(18.0)).rounded(u(5.0)).gap(u(7.0)).pr(u(4.0)).child(parts::drawing(UP_DOWN, 9.0)) } else { list.child(ui::icon(icons::CHEVRON_DOWN, 0.6, c("dim"))) };
             div()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap(u(8.0))
                 .mt(u(6.0))
-                .mx(u(6.0))
+                .mx(u(hand::either(6.0, 8.0)))
                 .font_family(mono())
                 .text_size(u(11.0))
                 .line_height(relative(1.4))
@@ -274,7 +286,7 @@ impl ChatPage {
                     let menu = Menu::open(items, ev.position(), window, cx);
                     this.show_menu(menu, cx);
                 })))
-                .child(words(t("messages.chat.codeKeys"), FontWeight::NORMAL).flex_1().text_color(c("faint")))
+                .child(words(t("messages.chat.codeKeys"), FontWeight::NORMAL).flex_1().text_color(c(hand::either("faint", "txt3"))))
                 .child(small("as-text", "messages.chat.asTextTitle").child(t("messages.chat.asText")).on_click(cx.listener(|this, _, window, cx| this.switch_mode(false, window, cx))))
         })
     }
@@ -292,8 +304,12 @@ impl ChatPage {
                     .px(u(8.0))
                     .rounded(u(3.0))
                     .border_1()
-                    .map(|d| if i == self.suggest_at { d.border_color(c("accent")).bg(ca("accent", 0.14)) } else { d.border_color(transparent_black()) })
-                    .hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.14)))
+                    .map(|d| match i == self.suggest_at {
+                        true if hand::own() => d.border_color(transparent_black()).bg(hand::pick(0.0)).text_color(hand::on()),
+                        true => d.border_color(c("accent")).bg(ca("accent", 0.14)),
+                        false => d.border_color(transparent_black()),
+                    })
+                    .hover(|s| if hand::own() { s.bg(hand::pick(0.0)).text_color(hand::on()) } else { s.border_color(c("accent")).bg(ca("accent", 0.14)) })
                     .cursor(pointer())
                     .aria_label(e.name.clone())
                     .child(div().text_size(u(17.0)).child(e.ch.clone()))
@@ -314,12 +330,13 @@ impl ChatPage {
                 .p(u(4.0))
                 .rounded(u(4.0))
                 .border_1()
-                .border_color(ca("accent", 0.3))
+                .border_color(orbiterm_ui::hand::rim(0.3))
                 .bg(ca("bg", 0.92))
+                .when(hand::own(), |d| d.mx(u(8.0)).as_float())
                 .text_size(u(12.0))
                 .line_height(u(18.0))
                 .children(each)
-                .child(div().ml_auto().pr(u(4.0)).text_size(u(10.0)).text_color(c("faint")).child(t("messages.emoji.pick")))
+                .child(div().ml_auto().pr(u(4.0)).text_size(u(10.0)).text_color(c(hand::either("faint", "txt3"))).child(t("messages.emoji.pick")))
         })
     }
 
@@ -335,8 +352,9 @@ impl ChatPage {
             .rounded(u(3.0))
             .aria_label(t("messages.chat.send"))
             .tooltip(ui::tip(t("messages.chat.sendTitle")))
-            .child(ui::icon(SEND, 20.0 / ui::TEXT, c(if can_send { "ink" } else { "dim" })))
-            .map(|d| {
+            .map(|d| if hand::own() { log::send(d.child(parts::drawing(SEND, 16.0)), can_send) } else { d.child(ui::icon(SEND, 20.0 / ui::TEXT, c(if can_send { "ink" } else { "dim" }))) })
+            .when(can_send && hand::own(), |d| d.cursor(pointer()).on_click(cx.listener(Self::send_click)))
+            .when(!hand::own(), |d| {
                 if !can_send {
                     return d.bg(ca("dim2", 0.45));
                 }
@@ -344,11 +362,13 @@ impl ChatPage {
                     .cursor(pointer())
                     .transition(ui::motion::ms(120).gradients())
                     .hover(|s| s.bg(linear_gradient(135.0, linear_color_stop(ui::lit(c("accent-soft"), 1.12), 0.0), linear_color_stop(ui::lit(c("accent"), 1.12), 1.0))))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.send(window, cx);
-                        this.focus_box(window, cx);
-                    }))
+                    .on_click(cx.listener(Self::send_click))
             })
+    }
+
+    fn send_click(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.send(window, cx);
+        self.focus_box(window, cx);
     }
 
     /// The text field with its send button.
@@ -367,10 +387,18 @@ impl ChatPage {
             .items_end()
             .rounded(u(3.0))
             .relative()
-            .bg(ca("deep", 0.8))
-            .shadow(vec![BoxShadow { color: c("deep"), offset: point(px(0.0), px(0.0)), blur_radius: px(4.0), spread_radius: px(0.0), inset: true }])
-            // The focus ring lies outside the box (`0 0 0 1px`), so it is a frame of its own, not a shadow under the fill.
-            .child(div().absolute().inset(px(-1.0)).rounded(u(4.0)).border_1().border_color(ca("accent", if focused && !gone { 0.55 } else { 0.0 })).transition(ui::motion::ms(150)))
+            .map(|d| {
+                if hand::own() {
+                    let edge = if focused && !gone { hand::on() } else { orbiterm_ui::line() };
+                    // The prompt stands before the first line, however many there are.
+                    let prompt = hand::prompt(false).map(|p| p.self_start().mt(u(13.0)).ml(u(6.0)).mr_0().text_size(u(12.0)).line_height(u(18.0)));
+                    return d.border_1().border_color(edge).as_field().children(prompt);
+                }
+                d.bg(ca("deep", 0.8))
+                    .shadow(vec![BoxShadow { color: c("deep"), offset: point(px(0.0), px(0.0)), blur_radius: px(4.0), spread_radius: px(0.0), inset: true }])
+                    // The focus ring lies outside the box (`0 0 0 1px`), so it is a frame of its own, not a shadow under the fill.
+                    .child(div().absolute().inset(px(-1.0)).rounded(u(4.0)).border_1().border_color(ca("accent", if focused && !gone { 0.55 } else { 0.0 })).transition(ui::motion::ms(150)))
+            })
             .child(
                 div()
                     .flex_1()
@@ -382,7 +410,7 @@ impl ChatPage {
                     .pr(u(if self.code { 0.0 } else { 4.0 }))
                     .text_color(c("hi"))
                     .line_height(u(18.0))
-                    .map(|d| if self.code { d.font_family(mono()).text_size(u(12.0)) } else { d.text_size(u(14.0)) })
+                    .map(|d| if self.code { d.font_family(mono()).text_size(u(12.0)) } else { d.text_size(u(hand::either(14.0, 12.0))) })
                     // At its limit the space above the text scrolls away with it.
                     .child(div().flex().flex_col().max_h(u(most)).child(div().h(u(12.0)).min_h_0()).child(div().flex().flex_col().flex_none().when_some(hint_h, |d, h| d.h(u(h))).map(|d| if gone && empty { d.text_color(c("faint")).child(t("messages.holder.gone")) } else { d.child(Textarea::new(&self.input)) }))),
             )
@@ -396,11 +424,7 @@ impl ChatPage {
         div()
             .flex()
             .flex_none()
-            .gap(u(2.0))
-            .p(u(2.0))
-            .rounded(u(3.0))
-            .bg(ca("deep", 0.55))
-            .shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("deep")).blur_radius(px(4.0)).inset()])
+            .map(|d| if hand::own() { d.py(u(1.0)) } else { d.gap(u(2.0)).p(u(2.0)).rounded(u(3.0)).bg(ca("deep", 0.55)).shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("deep")).blur_radius(px(4.0)).inset()]) })
             .child(well_tool("emoji", t("messages.chat.emoji"), t("messages.chat.emojiTitle"), mode(picking)).child(parts::drawing(EMOJI, 22.0)).on_click(cx.listener(|this, _, window, cx| {
                 if !this.close_picker(true, window, cx) {
                     this.open_picker(window, cx);

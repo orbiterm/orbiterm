@@ -5,6 +5,7 @@ use gpui::*;
 pub use orbiterm_base::json::{int, is_true as b, list, number as n, opt, string as s};
 use orbiterm_base::{dates, i18n, t, tp};
 use orbiterm_cloud::xp;
+use orbiterm_ui::hand::{self, Looks, Pieces};
 use orbiterm_ui::online::{Online, OnlineEvent};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -259,6 +260,7 @@ pub fn face(url: Option<&str>, name: &str, size: f32, radius: f32, color: Hsla, 
             .font_weight(FontWeight::BOLD)
             .text_size(u(15.0))
             .line_height(relative(1.0))
+            .as_face(color.opacity(0.8))
             .child(name.trim().chars().next().map_or("?".to_owned(), |l| l.to_uppercase().to_string())),
     }
 }
@@ -316,6 +318,9 @@ fn round(id: impl Into<ElementId>, label: SharedString, ink: Hsla) -> Stateful<D
 /// layer would show the one under it, and the letters would be lost in the orange.
 pub fn round_button_off(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let label = label.into();
+    if hand::own() {
+        return hand::resting(round(id, label.clone(), orbiterm_ui::c("txt3"))).cursor_default().child(label);
+    }
     let ink = orbiterm_ui::c("panel").blend(black().opacity(0.5)).blend(orbiterm_ui::ca("ink", 0.4));
     round(id, label.clone(), ink)
         .px(u(18.0))
@@ -329,6 +334,15 @@ pub fn round_button_off(id: impl Into<ElementId>, label: impl Into<SharedString>
 /// The pages' round button (`.bd-glassbtn`), and with `main` the orange one (`.bd-primary`).
 pub fn round_button(id: impl Into<ElementId>, icon: Option<&'static str>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
     let label = label.into();
+    if hand::own() {
+        let ink = if main { hand::main_ink() } else { orbiterm_ui::c("txt2") };
+        let button = round(id, label.clone(), ink).font_weight(FontWeight::BOLD).gap(u(8.0));
+        let icon = icon.map(|i| orbiterm_ui::icon(i, 16.0 / orbiterm_ui::TEXT, ink).group_hover("round", move |s| s.text_color(if main { hand::main_ink_over() } else { hand::on() })).flex_none());
+        return if main { button.px(u(18.0)).as_main_key().hover(|s| s.as_main_key_over()) } else { button.as_key().hover(|s| s.as_key_over()) }
+            .focus_visible(|s| s.border_color(hand::on()))
+            .children(icon)
+            .when(!label.is_empty(), |d| d.child(label));
+    }
     let ink = orbiterm_ui::c(if main { "ink" } else { "txt" });
     round(id, label.clone(), ink)
         .map(|d| {

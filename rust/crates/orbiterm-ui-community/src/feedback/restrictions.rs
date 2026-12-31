@@ -9,6 +9,7 @@ use gpui::*;
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::account;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::shape::{pointer, spaced, status_line};
 use orbiterm_ui::{c, ca, layer, online};
@@ -291,7 +292,7 @@ impl RestrictionsWindow {
         let id = s(x, "id");
         let tone = |ok: bool, full: bool| if ok { c("green") } else if full { c("red") } else { c("amber") };
         let reply = |a: &Value| {
-            opt(a, "reply").map(|r| div().mt(cpx(8.0)).px(cpx(10.0)).py(cpx(6.0)).border_l_2().border_color(ca("accent", 0.5)).text_color(c("hi")).child(r))
+            opt(a, "reply").map(|r| div().mt(cpx(8.0)).px(cpx(10.0)).py(cpx(6.0)).map(|d| if hand::own() { d.border_l_1().border_color(hand::tree()) } else { d.border_l_2().border_color(hand::rim(0.5)) }).text_color(c("hi")).child(r))
         };
         if s(x, "state") == "lifted" {
             let a = appeal.cloned().unwrap_or_default();
@@ -300,7 +301,7 @@ impl RestrictionsWindow {
                 None => t("cloud.sx.accepted"),
             };
             return section_box(c("green").opacity(0.4))
-                .child(heading(tp("cloud.sx.lifted", &[("title", &title)]), c("green")))
+                .child(heading(tp("cloud.sx.lifted", &[("title", &title)]), c("green"), "[ok] "))
                 .child(div().mt(cpx(4.0)).text_color(c("green")).line_height(relative(1.5)).child(line))
                 .children(reply(&a));
         }
@@ -318,7 +319,7 @@ impl RestrictionsWindow {
             .mb(cpx(10.0))
             .child(fact(t("cloud.sx.ends"), lw, until))
             .child(fact(t("cloud.sx.reasonLabel"), lw, opt(x, "notice").unwrap_or_else(|| t("cloud.sx.reason"))));
-        let mut out = section_box(if full { ca("red", 0.45) } else { ca("amber", 0.35) }).child(heading(title, tone(false, full))).child(if what.is_empty() { div().h(cpx(4.0)) } else { div().mb(cpx(10.0)).text_color(c("hi")).line_height(relative(1.5)).child(what) }).child(facts);
+        let mut out = section_box(if full { ca("red", 0.45) } else { ca("amber", 0.35) }).child(heading(title, tone(false, full), "[!] ")).child(if what.is_empty() { div().h(cpx(4.0)) } else { div().mb(cpx(10.0)).text_color(c("hi")).line_height(relative(1.5)).child(what) }).child(facts);
         let a_state = appeal.map(|a| s(a, "state")).unwrap_or_default();
         if a_state == "open" {
             let when = appeal.and_then(|a| opt(a, "created_at")).map(|d| parts::sx_date(&d)).unwrap_or_default();
@@ -356,7 +357,11 @@ impl RestrictionsWindow {
                 .text_color(c("green"))
                 .aria_label(t("cloud.sx.send"))
                 .child(t("cloud.sx.send"));
-            let send = if can { send.cursor(pointer()).hover(|s| s.bg(c("green")).text_color(c("ink")).shadow(vec![orbiterm_ui::notice::light(ca("green", 0.45), 12.0)])).on_click(cx.listener(move |this, _, window, cx| this.send(&sid, window, cx))) } else { send.opacity(0.4).cursor_default() };
+            let send = if hand::own() && can {
+                send.border_color(transparent_black()).font_weight(FontWeight::BOLD).as_main_key().cursor(pointer()).hover(|s| s.as_main_key_over()).on_click(cx.listener(move |this, _, window, cx| this.send(&sid, window, cx)))
+            } else if hand::own() {
+                send.border_color(transparent_black()).text_color(c("dim2")).as_key().cursor_default()
+            } else if can { send.cursor(pointer()).hover(|s| s.bg(c("green")).text_color(c("ink")).shadow(vec![orbiterm_ui::notice::light(ca("green", 0.45), 12.0)])).on_click(cx.listener(move |this, _, window, cx| this.send(&sid, window, cx))) } else { send.opacity(0.4).cursor_default() };
             out = out
                 .capture_action(cx.listener(move |this, key: &Enter, window, cx| {
                     if key.secondary {
@@ -369,13 +374,15 @@ impl RestrictionsWindow {
                     chrome::pk_field(field.focus_handle(cx).is_focused(window))
                         .h(cpx(96.0))
                         .overflow_hidden()
-                        .px(rem(0.75))
+                        .pl(rem(hand::either(0.75, 1.25)))
+                        .pr(rem(0.75))
                         .pt(rem(0.5))
+                        .children(parts::prompt(rem(0.5)))
                         .text_color(c("hi"))
                         .line_height(relative(1.5))
                         .child(Textarea::new(&field))
                         .child(into_view(&self.reveal, &self.scroll))
-                        .when(text.is_empty(), |d| d.child(div().absolute().top(rem(0.5)).left(rem(0.75)).right(rem(0.75)).text_color(c("dim2")).child(t("cloud.sx.placeholder")))),
+                        .when(text.is_empty(), |d| d.child(div().absolute().top(rem(0.5)).left(rem(hand::either(0.75, 1.25))).right(rem(0.75)).text_color(c(hand::either("dim2", "txt3"))).child(t("cloud.sx.placeholder")))),
                 )
                 .child(div().mt(cpx(6.0)).flex().items_center().justify_between().gap(cpx(12.0)).child(note).child(send));
         }
@@ -415,10 +422,15 @@ fn can_appeal(x: &Value) -> bool {
 }
 
 fn section_box(border: Hsla) -> Div {
-    div().py(cpx(12.0)).px(cpx(14.0)).border_1().border_color(border).bg(black().opacity(0.3))
+    if hand::own() {
+        return div().relative().pt(cpx(10.0)).pb(cpx(12.0)).px(cpx(2.0));
+    }
+    div().py(cpx(12.0)).px(cpx(14.0)).border_1().border_color(border).bg(hand::well(0.3))
 }
 
-fn heading(text: String, color: Hsla) -> Div {
+/// `sign`: what the two themes write before it.
+fn heading(text: String, color: Hsla, sign: &str) -> Div {
+    let text = if hand::own() { format!("{sign}{text}") } else { text };
     spaced(&upper(&text), 0.04).mb(cpx(6.0)).text_color(color).font_weight(FontWeight::SEMIBOLD).text_size(cpx(13.0)).line_height(relative(1.3))
 }
 
@@ -439,7 +451,8 @@ impl Render for RestrictionsWindow {
         let body = if shown.is_empty() {
             div().text_color(c("dim")).child(t("cloud.sx.none"))
         } else {
-            div().flex().flex_col().gap(cpx(12.0)).children(shown.into_iter().map(|x| self.section(x, window, cx)))
+            let sections = shown.into_iter().enumerate().map(|(i, x)| self.section(x, window, cx).when(i > 0, |d| d.children(hand::parting())));
+            div().flex().flex_col().gap(cpx(hand::either(12.0, 0.0))).children(sections)
         };
         let title = parts::title_bar(parts::SHIELD, t("cloud.sx.title"), layer::close_sheet, cx);
         // `max-height: min(64vh, 560px)`, over the body's own padding.

@@ -12,11 +12,11 @@ use crate::{What, hex, sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
-use orbiterm_ui::notice::{self, Coming, IN_MS, Look, OUT_MS, Stand, Tag, head, stamp, tag_words, whose};
+use orbiterm_ui::notice::{self, Coming, IN_MS, Look, OUT_MS, Stand, Tag, head, tag_words, whose};
 use orbiterm_ui::person::{Mark, admin_mark, dot, face, level_chip};
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::tagged::{plain, quoted, styled, styled_as};
-use orbiterm_ui::{c, ca, icon, one_line, tip};
+use orbiterm_ui::{c, ca, glyphs, hand, icon, one_line, tip};
 use rounds::{Egg, rounds};
 
 const BUBBLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1.4" stroke-linejoin="round"><path d="M3 3h10a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 13 11.5H8.2L5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4.5A1.5 1.5 0 0 1 3 3z"/></svg>"#;
@@ -62,25 +62,7 @@ impl Corner {
 
     /// `.mb-actions button`.
     fn button(&self, id: &'static str, key: &str, main: bool, off: bool, f: impl Fn(&mut Moments, &mut Context<Moments>) + 'static) -> Stateful<Div> {
-        let label = t(key);
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .h(u(26.0))
-            .px(u(12.0))
-            .rounded(u(4.0))
-            .border_1()
-            .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(ca("accent", 0.5)).text_color(c("txt")) })
-            .aria_label(label.clone())
-            .child(label)
-            .map(|d| if off { d.opacity(0.5) } else { d.cursor(pointer()).on_click(self.act(f)) })
-            .when(!off, |d| {
-                d.hover(move |s| {
-                    let s = s.border_color(c("accent")).shadow(vec![notice::light(ca("accent", 0.4), 10.0)]);
-                    if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
-                })
-            })
+        notice::action(id, t(key), main, c("accent")).map(|d| if off { d.opacity(0.5).cursor_default() } else { d.on_click(self.act(f)) })
     }
 }
 
@@ -92,7 +74,7 @@ impl Focusable for Corner {
 
 /// The strip's right end: when it was, and its buttons.
 fn end(at: Option<i64>, buttons: Vec<Stateful<Div>>) -> Vec<AnyElement> {
-    let clock = at.map(|at| div().relative().ml_auto().flex_none().whitespace_nowrap().text_size(u(10.8)).text_color(c("dim")).child(stamp(at as f64)));
+    let clock = at.map(|at| notice::clock(at as f64));
     let first = clock.is_none();
     let buttons = buttons.into_iter().enumerate().map(|(i, b)| b.relative().when(first && i == 0, |b| b.ml_auto()).into_any_element());
     clock.map(IntoElement::into_any_element).into_iter().chain(buttons).collect()
@@ -116,7 +98,9 @@ fn who(m: &Moments, p: &Person) -> Div {
 
 /// A few words after what a strip is about, as much lighter as the card is.
 fn small(text: String, light: f32) -> Div {
-    div().flex_none().text_size(u(10.0)).text_color(orbiterm_ui::lit(c("dim"), light)).font_weight(FontWeight::NORMAL).child(text)
+    let words = div().text_size(u(10.0)).text_color(orbiterm_ui::lit(c("dim"), light)).font_weight(FontWeight::NORMAL);
+    // Letters all as wide as each other need more room than a card may have: the last ones give way.
+    if hand::own() { words.min_w_0().truncate().child(text) } else { words.flex_none().child(text) }
 }
 
 /// The flame on the ON FIRE plate; it flickers as long as the card stands, `at` seconds by now.
@@ -166,8 +150,8 @@ impl Badged {
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .bg(self.ground)
-                .shadow(self.shadows)
+                .bg(hand::over_page(self.ground))
+                .when(!hand::own(), |d| d.shadow(self.shadows))
                 .line_height(relative(1.0))
                 .child(mark),
         )
@@ -275,15 +259,16 @@ impl Corner {
                 let sub = if level > 0 { tp("messages.xp.welcomeLevel", &[("level", &level.to_string())]) } else { t("messages.xp.welcome") };
                 let said = whose().child(div().flex_none().child(t("messages.xp.daily"))).child(small(sub, light));
                 let tag = Tag::strip(tag_words(&format!("+{gained} XP")), amber).light(light);
-                Face { look: Look::new(amber), press: opens("messages.profile.title", What::Profile), body: head(tag, row(said, vec![])) }
+                Face { look: Look::new(amber).strip(), press: opens("messages.profile.title", What::Profile), body: head(tag, row(said, vec![])) }
             }
             Card::Fire { hot } => {
                 let (plate, edge, glow) = if hot { ([0x3d86ff, 0x7fb6ff, 0xcfe6ff], [0x3d86ff, 0xeef7ff, 0x7fb6ff, 0x3d86ff], 0x3c8cff) } else { ([0xff3d00, 0xf88008, 0xffb057], [0xff3d00, 0xffd23f, 0xf88008, 0xff3d00], 0xff6000) };
                 let (title, sub) = if hot { ("messages.fire.hot.week", "messages.fire.hot.sub") } else { ("messages.fire.top", "messages.fire.top.sub") };
-                let words = div().flex().items_center().gap(u(6.0)).child(flame(hot, since)).child(tag_words(&t("messages.fire.tag")));
+                let glow = hand::either(hex(glow), c(if hot { "sky" } else { "warn" }));
+                let words = div().flex().items_center().gap(u(6.0)).map(|d| if hand::own() { d.child(glyphs::sign("emoji-flame", "", 16.0)) } else { d.child(flame(hot, since)) }).child(tag_words(&t("messages.fire.tag")));
                 let said = whose().child(div().flex_none().child(t(title))).child(small(t(sub), light));
-                let tag = Tag::strip(words, hex(glow)).ground(plate.map(hex)).light(light);
-                Face { look: Look::new(hex(glow)).edge(edge.map(hex), 2.4), press: opens("messages.profile.title", What::Profile), body: head(tag, row(said, vec![])) }
+                let tag = Tag::strip(words, glow).ground(plate.map(hex)).light(light);
+                Face { look: Look::new(glow).edge(edge.map(hex), 2.4).strip(), press: opens("messages.profile.title", What::Profile), body: head(tag, row(said, vec![])) }
             }
             Card::Rare { who: p, badge, name, tier, tiers, rare } => {
                 let amber = c("amber");
@@ -294,7 +279,7 @@ impl Corner {
                 let badge = if tier.is_empty() { name } else { format!("{name} \u{b7} {tier}") };
                 let said = who(moments.read(cx), &p).child(small(tp("messages.rare.text", &[("badge", &badge), ("rare", &rare.to_string())]), light));
                 let tag = Tag::strip(tag_words(&t("messages.rare.tag")), amber).ground([hex(0xffb057), amber]).light(light);
-                let look = Look::new(amber).edge([hex(0xffb057), amber, hex(0xf88008), hex(0xffb057)], 6.0);
+                let look = Look::new(amber).edge([hex(0xffb057), amber, hex(0xf88008), hex(0xffb057)], 6.0).strip();
                 Face { look, press: opens("messages.openChat", What::Chat(p.id)), body: head(tag, row(said, vec![])) }
             }
             Card::Note { title, body } => note(title, body, light),
@@ -320,7 +305,7 @@ impl Corner {
             Card::EnvInvite { id, from, title, files, vars, at } => Face { look: Look::new(c("accent")), press: None, body: self.env(id, from, title, files, vars, at, moments, cx) },
             Card::Clash => {
                 let red = c("red");
-                let look = Look::new(red).edge([red, c("amber"), red], 2.4);
+                let look = Look::new(red).edge([red, c("amber"), red], 2.4).loud();
                 let Some((k, more)) = moments.read(cx).clash_face.clone() else { return Face { look, press: None, body: div() } };
                 let mut both = tp("messages.clash.both", &[("chats", &names(&k.chats))]);
                 if more > 0 {
@@ -328,7 +313,7 @@ impl Corner {
                 }
                 let said = whose().child(div().flex_none().child(k.file)).child(small(both, light));
                 let tag = Tag::new(tag_words(&t("messages.clash.tag")), red).light(light);
-                let path = words(div().child(k.path).into_any_element()).pb(u(11.0)).text_size(u(10.8)).text_color(c("dim"));
+                let path = words(div().child(k.path).into_any_element()).pb(u(11.0)).text_size(u(hand::either(10.8, 12.0))).text_color(c(hand::either("dim", "sky")));
                 let body = div().child(head(tag, row(said, end(None, vec![self.close(red)])))).child(path);
                 Face { look, press: opens("messages.clash.title", What::Clash), body }
             }
@@ -343,10 +328,10 @@ impl Corner {
         let name = f.and_then(|f| f.nick.clone()).unwrap_or_else(|| by.some_name());
         let (avatar, level) = looks(m, &by.id);
         let avatar = avatar.or(by.avatar);
-        let mut tag = div().flex().items_center().gap(u(6.0)).child(icon(BUBBLE, 13.0 / orbiterm_ui::TEXT, c("ink"))).child(tag_words(&t("messages.comment.tag")));
+        let mut tag = div().flex().items_center().gap(u(6.0)).child(icon(BUBBLE, hand::either(13.0, 16.0) / orbiterm_ui::TEXT, if hand::characters() { accent } else { c("ink") })).child(tag_words(&t("messages.comment.tag")));
         if more > 0 {
             let others = tp("messages.comment.more", &[("count", &more.to_string()), ("n", &more.to_string())]);
-            tag = tag.child(div().id("more").ml(u(1.0)).px(u(5.0)).rounded(u(8.0)).bg(black().opacity(0.28)).text_color(white()).text_size(u(9.8)).line_height(relative(1.5)).tooltip(tip(others)).child(format!("+{more}")));
+            tag = tag.child(div().id("more").ml(u(1.0)).map(|d| if hand::own() { d.text_color(if hand::characters() { c("warn") } else { c("ink") }) } else { d.px(u(5.0)).rounded(u(8.0)).bg(hand::well(0.28)).text_color(white()).text_size(u(9.8)).line_height(relative(1.5)) }).tooltip(tip(others)).child(format!("+{more}")));
         }
         let place = whose().text_color(c("txt2")).font_weight(FontWeight::NORMAL).child(t("messages.comment.where"));
         let picture = Badged { side: 44.0, letter: 18.0, mark: 22.0, out: 6.0, ground: c("glass-top"), shadows: vec![ring(c("surface"), 2.0, false), ring(ca("accent", 0.55), 1.0, true)] };
@@ -367,7 +352,7 @@ impl Corner {
 /// The developer's notice. The page cuts its words where one line of the strip ends, in the middle of a letter when they are
 /// longer; here such words go under the strip.
 fn note(title: String, body: String, light: f32) -> Face {
-    let accent = c("accent");
+    let accent = c(hand::either("accent", "violet"));
     let sub = match body.char_indices().nth(110) {
         _ if body.is_empty() => t("messages.note.from"),
         Some((at, _)) => format!("{}\u{2026}", &body[..at]),
@@ -380,7 +365,7 @@ fn note(title: String, body: String, light: f32) -> Face {
     let long = |s: &str, one: f32| s.chars().count() as f32 * one;
     if long(&title, 7.2) + long(&sub, 6.0) + long(&mark, 7.22) <= 372.0 - 49.0 {
         let said = whose().child(div().flex_none().child(title)).child(small(sub, light));
-        return Face { look, press, body: head(Tag::strip(plate, accent).light(light), row(said, vec![])) };
+        return Face { look: look.strip(), press, body: head(Tag::strip(plate, accent).light(light), row(said, vec![])) };
     }
     let strip = head(Tag::new(plate, accent).light(light), row(whose().child(one_line(title)), vec![]));
     Face { look, press, body: div().flex().flex_col().child(strip).child(div().px(u(12.0)).pt(u(7.0)).pb(u(10.0)).text_color(c("txt2")).child(sub)) }
@@ -388,7 +373,7 @@ fn note(title: String, body: String, light: f32) -> Face {
 
 /// `.mb-text`.
 fn words(said: AnyElement) -> Div {
-    div().pt(u(9.0)).px(u(12.0)).pb(u(4.0)).text_size(u(13.0)).line_height(relative(1.45)).text_color(c("hi")).child(said)
+    div().pt(u(9.0)).px(u(hand::either(12.0, 14.0))).pb(u(4.0)).text_size(u(hand::either(13.0, 12.0))).line_height(relative(1.45)).text_color(c(hand::either("hi", "txt"))).child(said)
 }
 
 /// A card's one bold line.

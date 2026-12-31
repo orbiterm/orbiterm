@@ -1,6 +1,6 @@
 //! The words of the hover tips, as lines the view draws: a heading in a colour, a main line, a dim line.
 use crate::sim::base::clip;
-use crate::sim::world::CATS;
+use crate::sim::colors::{CATS, Colors, VIOLET};
 use orbiterm_base::i18n::{t, tp};
 use orbiterm_engine::model::Pending;
 use orbiterm_engine::view::{AgentView, SessionView};
@@ -22,32 +22,21 @@ pub type Tip = Vec<(Kind, String)>;
 fn ago(at: f64, now_ms: f64) -> String {
     tp("app.ago", &[("dur", &duration(now_ms - at))])
 }
-pub fn status_color(st: &str) -> u32 {
-    match st {
-        "waiting" => 0xff2e63,
-        "idle" => 0x00e5ff,
-        "ended" => 0x5c4d40,
-        _ => 0xf88008,
-    }
-}
-fn cat_color(c: &str) -> Option<u32> {
-    CATS.iter().find(|x| x.0 == c).map(|x| x.1)
-}
-fn pending_line(p: &Pending, now_ms: f64, with_age: bool) -> (Kind, String) {
+fn pending_line(p: &Pending, colors: &Colors, now_ms: f64, with_age: bool) -> (Kind, String) {
     let mut text = format!("▸ {} {}", p.n, p.l);
     if with_age {
         text += &format!(" · {}", duration(now_ms - p.t));
     }
-    (Kind::Main(cat_color(&p.c)), text)
+    (Kind::Main(colors.tool(&p.c)), text)
 }
 
-pub fn session(s: &SessionView, now_ms: f64) -> Tip {
+pub fn session(s: &SessionView, colors: &Colors, now_ms: f64) -> Tip {
     let mut out: Tip = Vec::new();
     let mut head = format!("{} · {}", s.name, t(&format!("app.status.{}", s.status)));
     if let Some(w) = s.waiting_for.as_deref().filter(|w| !w.is_empty()) {
         head += &format!(" · {}", orbiterm_ui::party::wait_shown(w));
     }
-    out.push((Kind::Head(status_color(&s.status)), head));
+    out.push((Kind::Head(colors.state(&s.status)), head));
     if !s.title.is_empty() {
         out.push((Kind::Main(None), s.title.clone()));
     }
@@ -91,14 +80,14 @@ pub fn session(s: &SessionView, now_ms: f64) -> Tip {
         ),
     ));
     if let Some(p) = s.pending.first() {
-        out.push(pending_line(p, now_ms, true));
+        out.push(pending_line(p, colors, now_ms, true));
     }
     out.push((Kind::Dim, t("app.tip.open")));
     out
 }
 
 /// `owner`: the name of the session it works for.
-pub fn agent(a: &AgentView, owner: &str, now_ms: f64) -> Tip {
+pub fn agent(a: &AgentView, owner: &str, colors: &Colors, now_ms: f64) -> Tip {
     let mut bits: Vec<String> = vec![a.kind.clone(), a.model.clone()];
     if a.bg {
         bits.push(t("app.tip.background"));
@@ -113,7 +102,7 @@ pub fn agent(a: &AgentView, owner: &str, now_ms: f64) -> Tip {
         tp("app.tip.finished", &[("ago", &ago(a.last_ts, now_ms))])
     };
     let mut out: Tip = vec![
-        (Kind::Head(0x9d6bff), format!("◆ {}", a.desc)),
+        (Kind::Head(VIOLET), format!("◆ {}", a.desc)),
         (Kind::Dim, bits.join(" · ")),
         (
             Kind::Main(None),
@@ -121,13 +110,13 @@ pub fn agent(a: &AgentView, owner: &str, now_ms: f64) -> Tip {
         ),
     ];
     if let Some(p) = a.pending.first().or(a.last.as_ref()) {
-        out.push(pending_line(p, now_ms, false));
+        out.push(pending_line(p, colors, now_ms, false));
     }
     out
 }
 
-pub fn station(i: usize, calls: i64, running: i64, last: Option<(&str, &str, f64)>, now_ms: f64) -> Tip {
-    let (c, color) = CATS[i];
+pub fn station(i: usize, colors: &Colors, calls: i64, running: i64, last: Option<(&str, &str, f64)>, now_ms: f64) -> Tip {
+    let (c, color) = (CATS[i], colors.tools[i]);
     let mut out: Tip = vec![
         (Kind::Head(color), t(&format!("app.station.{c}"))),
         (Kind::Main(None), tp("app.tip.station", &[("calls", &calls.to_string()), ("running", &running.to_string())])),

@@ -1,0 +1,68 @@
+# The Rust app's own drawings among them: `name: start of the drawing's first path; another; ...`, as in
+# mac/scripts/lunizz/icons.map, whose rows hold here too. `@tag[attribute]`: an element of that kind in the drawing.
+hex-on: M7.05 1.65; M4 .5 7.03
+x: m3 3 8 8; M1.7 1.2 8.6; m4.4 4.4; M.55 .55; M.6.6l6 6
+chev-d: M1.8 3.5; M3.6 6 8; M.6.5h6.8
+chev-u: M1.8 6.5
+check: M2.4 6.4; M3.55 8.21; M1.7 5.2; m3.2 8.4; M8 1.2a6.8 6.8 0 1; M1.33 5.62; M3.881 8.577
+split: M7 1v10; M1 6h12
+layout: M5 1v10
+branch: M4.2 5.4
+note: M5.6 1.4
+rocket: M9.4 10.8
+people: M1.6 13.2; M5.6 2.6
+trophy: M4.6 2h6.8
+emoji-flame: M8 14.4c2.8; M5 0c.4 2.2; M6.3.5c.6
+bell: M8 1.9c-2.5
+bubble: M2 2.8h12; M4.2 3.2
+smile: M5.4 9.6
+code: m5.6 4.4
+arrow-r: M2.4 8 13.6; M2.6 8h10.2
+reply: M6.4 3 2.2
+copy: M10.6 5.4
+ellipsis: M3.6 8h.1; M1.9 1.8; M3.5 8h.1
+ban: m3.6 3.6
+person-plus: M1.8 13.2; M7.3 6.6; M1.6 13.4c0-2.6 1.9-4 4.4-4s4.4 1.4 4.4 4M12.6
+power: M8 2v6
+play: M5 3v10l8
+back: M8 4 4 8
+forward: m8 4 4 4
+restart: M3.5 8a4.7; M6.9 3.1; M13 8a5 5
+download: M3 13.5h10
+folder: M1.6 2.9; M1.8 4.6; M3 7.5a1.5
+terminal: M3.4 2.8; m4.6 6 2
+person: M5.5 6.2; M3 13.6c0; M2.8 13.6
+person-minus: M3.2 4.3; M1.6 13.4c0-2.6 1.9-4 4.4-4s4.4 1.4 4.4 4M10.8
+crown: M3 4.9 4.1; M2.2 5.4
+clock: M5.85 2.8; M8 4.7V8
+discard: M4.7 1.2; M5.6 3 2.8
+plus: M1.7 4.75; M8 3.2v9.6
+lock: M2.95 4.9; M5.4 7V5.2; M5.4 7V4.5
+mail: M2 1.7 6.1; m2.4 4.6; m2.4 4.4
+sync: M2.65 2.7; M13.2 6.8; M13.2 6.2
+info: M5 5.2h1.05; M8 7.2v4
+error: M5.85 3.3; M8 4.7v4
+sign-out: M9 4.2V2.8; M9.6 2.4; M6.4 2.6
+file: M5.7 1.1; M3.2 6.1; M4 1.8h5.2; M9.4 1.8
+warn: M5.2 1.75; M8 1.8 14; M6.6 2.2
+search: M7.7 7.4; m10.3 10.3 3.3
+eye: M1.4 4.9; M1.4 8S3.8; M2.987 8.64L
+eye-off: M0 0h16v12; M2.4 2.4l11.2 11.2M6.4; M10.133 10.827L
+wifi-off: M0 0h14v12; M2.4 2.4l11.2 11.2M1.6
+shield: M5.35 1.15; M0 0h12v13; M8 1.8 13; M2.2 2.2
+link: M5.7 5.3; M6.8 9.2
+key: M3.5 6.5; M8 8h6M11.6
+hourglass: M1.7 1.2h4.9; M6.5 3h11
+chev-l: M9.8 3.2; M6.3 1.5
+list: M5 2.4h8.4; M5.6 4h8
+person-x: M2.8 20.5
+chev-r: M6 3.6 10.4; M.5.6 7.4; M.9 1.8 5.1
+link-off: M2.4 2.4l11.2 11.2M6.3; M4.3 .7 22.7
+cursor: m6.6 5.1
+bot: M12 4.5V8
+account: M3.8 12.7
+pause: @rect[x="4"][y="3"]
+stop: @rect[x="4.100"][y="3.950"]; @rect[x="5.800"][y="5.800"]
+trash: M14.027 1.973
+pin-on: M10.08 2.453
+sparkle: M5.44 9.813

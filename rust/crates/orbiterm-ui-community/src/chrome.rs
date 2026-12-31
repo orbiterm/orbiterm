@@ -4,6 +4,7 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, ca, layer};
@@ -40,6 +41,10 @@ pub fn pk_edge() -> Div {
 /// The title bar: the logo, the name in capitals, and what it is for (in `tint`, the accent's soft colour when None).
 pub fn pk_title(name: impl Into<SharedString>, for_text: impl Into<SharedString>, tint: Option<Hsla>) -> Div {
     let for_text: SharedString = for_text.into();
+    if hand::own() {
+        let about = (!for_text.is_empty()).then(|| ui::one_line(for_text).text_color(tint.unwrap_or_else(|| c("txt3"))).into_any_element());
+        return hand::window_title(None, None, &name.into(), about);
+    }
     div()
         .flex()
         .flex_none()
@@ -69,6 +74,9 @@ pub fn pk_body() -> Div {
 /// The box round a field to write in (`.hk-field`), lit while the keys go there.
 pub fn pk_field(focused: bool) -> Div {
     let light = |alpha: f32, blur: f32, inset: bool| BoxShadow { inset, ..light(ca("accent", alpha), blur) };
+    if hand::own() {
+        return div().relative().border_1().border_color(if focused { hand::on() } else { ui::line() }).as_field();
+    }
     div()
         .relative()
         .border_1()
@@ -93,12 +101,15 @@ pub fn waiting_dots(cx: &App) -> Div {
 
 /// The foot: a note at the left (give it `flex_1`), buttons at the right.
 pub fn pk_foot() -> Div {
-    div().flex().flex_none().items_center().gap(cpx(8.0)).h(cpx(44.0)).px(cpx(14.0)).border_t_1().border_color(ca("accent", 0.3)).rounded_b(cpx(12.0)).bg(black().opacity(0.3))
+    if hand::own() {
+        return hand::window_foot();
+    }
+    div().flex().flex_none().items_center().gap(cpx(8.0)).h(cpx(44.0)).px(cpx(14.0)).border_t_1().border_color(hand::rim(0.3)).rounded_b(cpx(12.0)).bg(hand::well(0.3))
 }
 
 /// What the foot says before its buttons, cut where they begin.
 pub fn pk_note(text: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(text.into())
+    div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c(hand::either("dim", "txt3"))).child(text.into())
 }
 
 fn face(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
@@ -114,13 +125,17 @@ fn face(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) ->
         .whitespace_nowrap()
         .role(Role::Button)
         .aria_label(label.clone())
-        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(ca("accent", 0.35)).text_color(c("txt")) })
+        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(hand::rim(0.35)).text_color(c("txt")) })
+        .when(hand::own(), |d| hand::foot_key(d, main))
         .child(label)
 }
 
 /// A foot button: a frame; `main` is the one thing to do.
 pub fn pk_button(id: impl Into<ElementId>, label: impl Into<SharedString>, main: bool) -> Stateful<Div> {
     face(id, label, main).cursor(ui::shape::pointer()).hover(move |s| {
+        if hand::own() {
+            return hand::foot_key_over(s, main);
+        }
         let s = s.border_color(c("accent")).shadow(vec![light(ca("accent", 0.45), 10.0)]);
         if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
     })
@@ -128,6 +143,9 @@ pub fn pk_button(id: impl Into<ElementId>, label: impl Into<SharedString>, main:
 
 /// The foot's main button while it can't be pressed.
 pub fn pk_off(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    if hand::own() {
+        return hand::foot_key(face(id, label, true), false).text_color(c("dim2")).cursor_default();
+    }
     // (The ground lies under the border too.)
     ui::faded(face(id, label, true), c("accent"), c("ink"), c("panel"), 0.35).border_color(transparent_black()).cursor_default()
 }

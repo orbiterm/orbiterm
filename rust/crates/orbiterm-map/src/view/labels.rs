@@ -1,5 +1,6 @@
 //! What stands over the picture: the names, a tip, and what power save changes.
 use super::*;
+use crate::sim::plan::Plan;
 use orbiterm_ui::glow::{self, Glow};
 
 impl MapView {
@@ -25,18 +26,31 @@ impl MapView {
         let blink = 0.725 + 0.275 * wave(now, 1000.0 / std::f64::consts::TAU, 0.0);
         for st in &w.stations {
             let Some(at) = self.px(st.label_pos) else { continue };
-            let col = Hsla::from(rgba((CATS[st.i].1 << 8) | 0xff));
+            let [r, g, b] = st.col.to_srgb();
+            let col = Hsla::from(Rgba { r, g, b, a: 1.0 });
             let last = w.station_last(st.i);
-            let head = div()
-                .flex()
-                .gap(pt(5.0))
-                .child(glow(i18n::t(&format!("app.station.{}", st.c)), 9.0, col, true))
-                .child(glow(st.count.to_string(), 9.0, c("txt"), false))
-                .child(
-                    orbiterm_ui::faded(div(), c("accent"), col, black(), blink).ml(pt(4.0)).px(pt(5.0)).py(pt(1.0)).text_size(pt(5.4)).line_height(relative(1.3))
-                        .children((st.live > 0).then(|| halo(i18n::tp("orbit.live", &[("n", &st.live.to_string())])).spaced(0.1))),
-                );
-            let body = div().flex().flex_col().items_center().child(head).children((!far && !last.is_empty()).then(|| words(halo(last).within(pt(130.0)), 9.0, rgba(0xf5ebe09e).into(), false)));
+            let live = (st.live > 0).then(|| i18n::tp("orbit.live", &[("n", &st.live.to_string())]));
+            let head = div().flex().gap(pt(5.0));
+            let head = match hand() {
+                Hand::Usual => head
+                    .child(glow(i18n::t(&format!("app.station.{}", st.c)), 9.0, col, true))
+                    .child(glow(st.count.to_string(), 9.0, c("txt"), false))
+                    .child(
+                        orbiterm_ui::faded(div(), c("accent"), col, black(), blink).ml(pt(4.0)).px(pt(5.0)).py(pt(1.0)).text_size(pt(5.4)).line_height(relative(1.3)).children(live.map(|n| halo(n).spaced(0.1))),
+                    ),
+                own => {
+                    let badge = own == Hand::Blocks;
+                    head.child(glow(i18n::t(&format!("app.station.{}", st.c)), 9.0, if badge { c("txt2") } else { col }, !badge))
+                        .child(glow(st.count.to_string(), 9.0, if badge { c("hi") } else { c("txt") }, badge))
+                        .children(live.map(|n| glow(n, 7.7, col, false).ml(pt(4.0)).opacity(blink)))
+                }
+            };
+            let head = on_ground(head, 4.5);
+            let line = (!far && !last.is_empty()).then(|| {
+                let quiet = if hand::own() { c("txt3") } else { rgba(0xf5ebe09e).into() };
+                on_ground(words(halo(last).within(pt(130.0)), 9.0, quiet, false), 4.5)
+            });
+            let body = div().flex().flex_col().items_center().when(hand() == Hand::Blocks, |d| d.gap(pt(2.0)).child(tool_badge(st.c, col, st.lit))).child(head).children(line);
             out.push(self.word(at, false, body).into_any_element());
         }
         self.session_names(far, now, &mut out, cx);
@@ -48,11 +62,21 @@ impl MapView {
             out.push(div().absolute().left(pt(at.0 + 9.0)).bottom(pt(self.size.1 - at.1 + 6.0)).opacity(l.opacity).whitespace_nowrap().child(glow(l.text.clone(), 10.0, Hsla::from(Rgba { r, g, b, a: 1.0 }), false)).into_any_element());
         }
         if w.state.as_ref().is_some_and(|s| s.sessions.is_empty()) {
-            if let Some(at) = self.px(-w.cam.up * (k::CORE_R * 1.7)) {
+            if let Some(at) = self.px(-w.cam.up * (k::CORE_R * if w.cam.plan == Plan::Disc { 2.8 } else { 1.7 })) {
                 out.push(self.word(at, false, glow("no Claude Code session in the last 30 min".into(), 10.0, c("dim"), false)).into_any_element());
             }
         }
         out
+    }
+
+    /// Whether a line of letters under `at` runs over the number in the core's middle.
+    fn over_core(&self, at: (f32, f32), letters: usize) -> bool {
+        let up = self.world.cam.up;
+        let (Some(core), Some(edge)) = (self.px(Vec3::ZERO), self.px(up * (k::CORE_R * 0.75))) else { return false };
+        let round = (core.0 - edge.0).hypot(core.1 - edge.1);
+        let half = letters as f32 * 3.1;
+        let near = ((core.0 - at.0).abs() - half).max(0.0).hypot((core.1 - at.1.max(core.1.min(at.1 + 13.0))).abs());
+        near < round
     }
 
     /// A session's title, what floats up from it, and its subagents' names.
@@ -61,18 +85,20 @@ impl MapView {
             if s.label_vis {
                 if let Some(at) = self.px(s.label_pos) {
                     let title = format!("{}{}", if s.s.worktree { "\u{2387} " } else { "" }, clip(if !s.s.title.is_empty() { &s.s.title } else if !s.s.last_prompt.is_empty() { &s.s.last_prompt } else { &s.s.cwd }, 32));
-                    let o = if far { 0.0 } else if s.status == "ended" { 0.55 } else { 1.0 };
+                    // In the two themes it gives way to the core's number, but for the one under the pointer.
+                    let quiet = far || (hand::own() && !matches!(&self.world.hover, Some(Hover::Session(id)) if *id == s.sid) && self.over_core(at, title.chars().count()));
+                    let o = if quiet { 0.0 } else if s.status == "ended" { 0.55 } else { 1.0 };
                     // The title is its session: to look at, to press, to drag.
                     let (moved, pressed) = (s.sid.clone(), s.sid.clone());
                     let label = div()
                         .id(SharedString::from(format!("sl-{}", s.sid)))
                         .opacity(o)
                         .transition(orbiterm_ui::motion::ms(250))
-                        .when(!far, |d| {
+                        .when(!quiet, |d| {
                             d.on_mouse_move(cx.listener(move |this, _, _, _| this.title = Some(moved.clone())))
                                 .on_any_mouse_down(cx.listener(move |this, _, _, _| this.title = Some(pressed.clone())))
                         })
-                        .child(words(glow::glow(title, 4.0, black()).and(2.0, black()).down(1.0), 10.0, rgba(0xf5ebe0e0).into(), false).line_height(relative(1.25)));
+                        .child(on_ground(words(name_of(title), 10.0, if hand::own() { c("txt") } else { rgba(0xf5ebe0e0).into() }, false).line_height(relative(1.25)), 10.0));
                     out.push(self.word(at, false, label).into_any_element());
                 }
                 if let Some(at) = self.px(s.ft_pos).filter(|_| !far) {
@@ -84,7 +110,7 @@ impl MapView {
                         // `ft-life`: in over the first 8 %, out over the last 15 %.
                         let (op, ty) = if age < 0.08 { (age / 0.08, 8.0 * (1.0 - age / 0.08)) } else if age < 0.85 { (1.0, 0.0) } else { (1.0 - (age - 0.85) / 0.15, -10.0 * (age - 0.85) / 0.15) };
                         let [r, g, b] = f.color.to_srgb();
-                        Some(div().relative().top(pt(ty)).opacity(op).px(pt(5.0)).py(pt(1.0)).max_w(pt(320.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().bg(ca("bg", 0.8)).text_size(pt(if f.bold { 11.0 } else { 10.0 })).when(f.bold, |d| d.font_weight(FontWeight::BOLD)).text_color(Hsla::from(Rgba { r, g, b, a: 1.0 })).child(f.text.clone()))
+                        Some(div().relative().top(pt(ty)).opacity(op).px(pt(5.0)).py(pt(1.0)).max_w(pt(320.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().bg(if hand::own() { c("deep") } else { ca("bg", 0.8) }).text_size(pt(if f.bold { 11.0 } else { 10.0 })).when(f.bold, |d| d.font_weight(FontWeight::BOLD)).text_color(Hsla::from(Rgba { r, g, b, a: 1.0 })).child(f.text.clone()))
                     }));
                     out.push(self.word(at, true, stack).into_any_element());
                 }
@@ -98,7 +124,7 @@ impl MapView {
                 let fallback = i18n::t("orbit.subagent");
                 let name = clip(if !d.ag.raw.desc.is_empty() { &d.ag.raw.desc } else if !d.ag.raw.kind.is_empty() { &d.ag.raw.kind } else { &fallback }, if d.parked() { 14 } else { 18 });
                 let shown = if d.parked() { if d.label_hovered { format!("{name} · {idle}") } else { idle } } else { name };
-                out.push(self.word(at, false, div().whitespace_nowrap().px(pt(4.0)).bg(rgba(0x080414d1)).text_color(rgba(0xd6c3ffff)).text_size(pt(8.0)).child(shown)).into_any_element());
+                out.push(self.word(at, false, div().whitespace_nowrap().px(pt(4.0)).bg(if hand::own() { c("deep") } else { rgba(0x080414d1).into() }).text_color(if hand::own() { c("violet") } else { rgba(0xd6c3ffff).into() }).text_size(pt(8.0)).child(shown)).into_any_element());
             }
         }
     }
@@ -115,9 +141,12 @@ impl MapView {
             let name = if t.running { clip(if t.cmd.is_empty() { "running" } else { &t.cmd }, 30) } else if t.dir.is_empty() { "terminal".into() } else { t.dir.clone() };
             let sub = if t.left { i18n::tp("orbit.term.left", &[("dir", &t.dir)]) } else if t.running { format!("{}{}", t.dir, if t.cpu >= 1.0 { format!(" · {}", i18n::tp("orbit.cpu", &[("n", &t.cpu.round().to_string())])) } else { String::new() }) } else { i18n::t("orbit.term.idle") };
             // `.shl`, `.shl.idle`, `.shl.left`
-            let (head, rest): (Hsla, Hsla) = if t.left { (rgba(0xffa040ff).into(), rgba(0xffbe78b3).into()) } else if t.running { (rgba(0x8fd3ffff).into(), rgba(0xd6ecff94).into()) } else { (rgba(0x8fd3ffa0).into(), rgba(0xd6ecff94).into()) };
+            let (head, rest): (Hsla, Hsla) = if hand::own() {
+                let quiet = c("txt3");
+                if t.left { (c("warn"), c("warn")) } else { (if t.running { c("sky") } else { quiet }, quiet) }
+            } else if t.left { (rgba(0xffa040ff).into(), rgba(0xffbe78b3).into()) } else if t.running { (rgba(0x8fd3ffff).into(), rgba(0xd6ecff94).into()) } else { (rgba(0x8fd3ffa0).into(), rgba(0xd6ecff94).into()) };
             let bold = t.running || t.left;
-            let body = div().flex().flex_col().items_center().child(glow(name, 9.0, head, bold)).child(glow(sub, 9.0, rest, false));
+            let body = div().flex().flex_col().items_center().child(over_cells(glow(name, 9.0, head, bold), 9.0)).child(over_cells(glow(sub, 9.0, rest, false), 9.0));
             out.push(self.word(at, false, body).into_any_element());
         }
     }
@@ -131,13 +160,14 @@ impl MapView {
             let Some(at) = self.px(b.pos) else { continue };
             // `.mtl`, anchored at (0.5, 1.6): its bottom lies 60 % of its own height above the point.
             let alarm = |text: String| glow::glow(text, 6.0, black()).and(3.0, black()).and(10.0, rgba(0xff321ecc).into());
+            let (red, soft): (Hsla, Hsla) = if hand::own() { (c("red"), c("red-soft")) } else { (rgba(0xff5a3cff).into(), rgba(0xffb3a6ff).into()) };
             let body = div()
                 .flex()
                 .flex_col()
                 .items_center()
                 .mb(pt(0.6 * 2.0 * 13.0))
-                .child(words(alarm(i18n::tp("orbit.cpu.warn", &[("name", &b.r.name)])), 10.0, rgba(0xff5a3cff).into(), true))
-                .child(words(alarm(i18n::tp("orbit.cpu", &[("n", &b.r.cpu.round().to_string())])), 10.0, rgba(0xffb3a6ff).into(), false));
+                .child(over_cells(words(alarm(i18n::tp("orbit.cpu.warn", &[("name", &b.r.name)])), 10.0, red, true), 10.0))
+                .child(over_cells(words(alarm(i18n::tp("orbit.cpu", &[("n", &b.r.cpu.round().to_string())])), 10.0, soft, false), 10.0));
             out.push(self.word(at, true, body).into_any_element());
         }
     }
@@ -246,7 +276,48 @@ fn glow(text: String, size: f32, color: Hsla, bold: bool) -> Div {
 }
 
 fn halo(text: String) -> Glow {
-    glow::glow(text, 4.0, black()).and(2.0, black())
+    if hand() == Hand::Blocks { dark_edge(text) } else { glow::glow(text, 4.0, black()).and(2.0, black()) }
+}
+
+/// A chat's title: its halo lies a little lower.
+fn name_of(title: String) -> Glow {
+    if hand() == Hand::Blocks { dark_edge(title) } else { glow::glow(title, 4.0, black()).and(2.0, black()).down(1.0) }
+}
+
+/// Marcus7z's names have no ground: the map's own colour close round the letters keeps its squares off them.
+fn dark_edge(text: String) -> Glow {
+    let deep = c("deep");
+    glow::title(text, 2.0, deep).and(3.0, deep).and(3.0, deep)
+}
+
+/// On a map of characters a text writes over them, as a terminal's cells do: `px`, the size of its letters, half a one
+/// before and after it.
+fn over_cells(text: Div, px: f32) -> Div {
+    if hand::own() { text.px(pt(px * 0.3)).bg(c("deep")) } else { text }
+}
+
+/// The same for what has an edge of its own in Marcus7z; `room` before and after it.
+fn on_ground(text: Div, room: f32) -> Div {
+    if hand() == Hand::Characters { text.px(pt(room * 0.6)).bg(c("deep")) } else { text }
+}
+
+/// A tool on Marcus7z's map: a filled square with its letter, white between two bars while a call is there.
+fn tool_badge(tool: &str, color: Hsla, lit: bool) -> Div {
+    let letter = if tool == "bash" { "$".to_owned() } else { tool[..1].to_uppercase() };
+    let bar = |d: Div| d.absolute().top(pt(1.0)).bottom(pt(1.0)).w(pt(2.0)).bg(color);
+    div()
+        .relative()
+        .w(pt(24.0))
+        .h(pt(18.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(if lit { white() } else { color })
+        .text_color(c("ink"))
+        .text_size(pt(12.0))
+        .font_weight(FontWeight::BOLD)
+        .child(letter)
+        .when(lit, |d| d.child(bar(div()).left(pt(-6.0))).child(bar(div()).right(pt(-6.0))))
 }
 
 fn words(text: Glow, size: f32, color: Hsla, bold: bool) -> Div {

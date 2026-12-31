@@ -13,6 +13,7 @@ use orbiterm_model::places::{self, Entry, Listing, Place, Places};
 use orbiterm_model::slots::{self, Set, Shown, Slot};
 use orbiterm_ui::crt::OFF;
 use orbiterm_ui::glow::glow;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::{ButtonPlace, Item, Menu, Place as MenuPlace};
 use orbiterm_ui::shape::{self, spaced};
 use orbiterm_ui::{c, ca, icon, layer, mono, one_line, plain_hint};

@@ -1,8 +1,11 @@
 //! The session hexagon, its glow and the subagent drones, drawn into canvas textures.
+use super::theme::{Drawn, MapTheme};
 use super::util::{Fonts, Rgb8, hex8, paint8, tex_opts};
 use crate::sim::base::TAU;
 use orbiterm_gpu::canvas::{Align, Baseline, Canvas, Cap, Composite, Join, Paint};
 use orbiterm_gpu::scene::Texture;
+
+mod own;
 
 pub const ICON_SIZE: u32 = 256;
 pub const ICON_HEX: f32 = 82.0;
@@ -15,6 +18,8 @@ pub struct IconSession {
     pub label: String,
     pub color: Rgb8,
     pub waiting: bool,
+    /// It waits for you, whatever for.
+    pub calls: bool,
     pub ctx: f32,
     pub ctx_max: f32,
     /// `R.ctxColor(pct)` for the context ring's fill.
@@ -53,66 +58,74 @@ impl SessionIcon {
     }
 
     /// Draws again only when what it shows changed.
-    pub fn draw(&mut self, fonts: &Fonts, s: &IconSession) {
+    pub fn draw(&mut self, fonts: &Fonts, s: &IconSession, theme: &MapTheme) {
         let pct = if s.ctx_max > 0.0 { (s.ctx / s.ctx_max).min(1.0) } else { 0.0 };
         let label = if s.waiting { format!("! {}", s.label) } else { s.label.clone() };
         // 1% rounding on the context ring: the arc's end angle moves by at most ~3.6 degrees, invisible on a 164 px
         // hexagon, and the 256 px texture no longer uploads on every thousand-token tick.
         let key = format!(
-            "{}|{}|{:?}|{:.2}|{:?}|{:?}",
-            s.name, label, s.color, pct, s.hue, s.ctx_color
+            "{}|{}|{:?}|{:.2}|{:?}|{:?}|{:?}|{:?}",
+            s.name, label, s.color, pct, s.hue, s.ctx_color, theme.drawn, theme.ground()
         );
         if key == self.key {
             return;
         }
         self.key = key;
-        let size = ICON_SIZE as f32;
-        let (c, r) = (size / 2.0, ICON_HEX);
         let x = &mut self.canvas;
         x.set_composite(Composite::SourceOver);
-        x.clear_rect(0.0, 0.0, size, size);
-        // context window usage ring
-        x.set_line_width(8.0);
-        x.set_stroke(Paint::Color([255, 255, 255], 0.08));
-        x.begin_path();
-        x.arc(c, c, r + 25.0, 0.0, TAU, false);
-        x.stroke();
-        if pct > 0.0 {
-            x.set_stroke(paint8(s.ctx_color, 1.0));
-            x.begin_path();
-            x.arc(c, c, r + 25.0, -HALF_PI, -HALF_PI + pct * TAU, false);
-            x.stroke();
+        x.clear_rect(0.0, 0.0, ICON_SIZE as f32, ICON_SIZE as f32);
+        let (ground, a) = theme.ground();
+        match theme.drawn {
+            Drawn::Light => hexagon(x, fonts, s, &label, pct),
+            Drawn::Letters => own::boxed(x, fonts, s, &label, pct, paint8(ground, a)),
+            Drawn::Dots => own::badge(x, fonts, s, &label, pct, paint8(ground, a)),
         }
-        hex_path(x, c, c, r);
-        x.set_fill(Paint::Color([18, 10, 4], 0.96));
-        x.fill();
-        x.set_line_width(7.0);
-        x.set_stroke(paint8(s.color, 1.0));
-        x.stroke();
-        hex_path(x, c, c, r * 0.74);
-        x.set_line_width(3.5);
-        x.set_stroke(paint8(s.hue, 0.6));
-        x.stroke();
-        x.set_text_align(Align::Center);
-        x.set_text_baseline(Baseline::Middle);
-        let mut fs = 31.0;
-        x.set_font(&fonts.bold, fs);
-        while fs > 16.0 && x.measure_text(&s.name) > r * 1.62 {
-            fs -= 1.0;
-            x.set_font(&fonts.bold, fs);
-        }
-        x.set_fill(paint8(hex8(0xfff8f0), 1.0));
-        x.fill_text(&s.name, c, c - r * 0.13);
-        let mut ls = 21.0;
-        x.set_font(&fonts.regular, ls);
-        while ls > 12.0 && x.measure_text(&label) > r * 1.62 {
-            ls -= 1.0;
-            x.set_font(&fonts.regular, ls);
-        }
-        x.set_fill(paint8(s.color, 1.0));
-        x.fill_text(&label, c, c + r * 0.31);
         self.canvas.update_texture(&self.texture);
     }
+}
+
+/// The planet: a hexagon with the name and the state in it, and a ring of how full its context is.
+fn hexagon(x: &mut Canvas, fonts: &Fonts, s: &IconSession, label: &str, pct: f32) {
+    let (c, r) = (ICON_SIZE as f32 / 2.0, ICON_HEX);
+    x.set_line_width(8.0);
+    x.set_stroke(Paint::Color([255, 255, 255], 0.08));
+    x.begin_path();
+    x.arc(c, c, r + 25.0, 0.0, TAU, false);
+    x.stroke();
+    if pct > 0.0 {
+        x.set_stroke(paint8(s.ctx_color, 1.0));
+        x.begin_path();
+        x.arc(c, c, r + 25.0, -HALF_PI, -HALF_PI + pct * TAU, false);
+        x.stroke();
+    }
+    hex_path(x, c, c, r);
+    x.set_fill(Paint::Color([18, 10, 4], 0.96));
+    x.fill();
+    x.set_line_width(7.0);
+    x.set_stroke(paint8(s.color, 1.0));
+    x.stroke();
+    hex_path(x, c, c, r * 0.74);
+    x.set_line_width(3.5);
+    x.set_stroke(paint8(s.hue, 0.6));
+    x.stroke();
+    x.set_text_align(Align::Center);
+    x.set_text_baseline(Baseline::Middle);
+    let mut fs = 31.0;
+    x.set_font(&fonts.bold, fs);
+    while fs > 16.0 && x.measure_text(&s.name) > r * 1.62 {
+        fs -= 1.0;
+        x.set_font(&fonts.bold, fs);
+    }
+    x.set_fill(paint8(hex8(0xfff8f0), 1.0));
+    x.fill_text(&s.name, c, c - r * 0.13);
+    let mut ls = 21.0;
+    x.set_font(&fonts.regular, ls);
+    while ls > 12.0 && x.measure_text(label) > r * 1.62 {
+        ls -= 1.0;
+        x.set_font(&fonts.regular, ls);
+    }
+    x.set_fill(paint8(s.color, 1.0));
+    x.fill_text(label, c, c + r * 0.31);
 }
 
 /// Soft white hexagon outline; tinted and drawn additively behind an icon as its glow.
@@ -194,7 +207,13 @@ pub fn drone_canvases(fonts: &Fonts) -> [Canvas; 3] {
 }
 
 /// Subagent hexagons as textures.
-pub fn drone_textures(fonts: &Fonts) -> DroneTextures {
-    let [running, done, parked] = drone_canvases(fonts).map(|c| c.to_texture(tex_opts()));
+pub fn drone_textures(fonts: &Fonts, theme: &MapTheme) -> DroneTextures {
+    let (ground, a) = theme.ground();
+    let made = match theme.drawn {
+        Drawn::Light => drone_canvases(fonts),
+        Drawn::Letters => own::MARKS.map(|(mark, color)| own::small_box(fonts, mark, hex8(color), paint8(ground, a))),
+        Drawn::Dots => own::MARKS.map(|(mark, color)| own::small_badge(fonts, mark, hex8(color))),
+    };
+    let [running, done, parked] = made.map(|c| c.to_texture(tex_opts()));
     DroneTextures { running, done, parked }
 }

@@ -10,8 +10,8 @@ impl Picker {
         let head = |text: String, first: bool| {
             // A long one goes on in a second line, word by word.
             let last = text.split(' ').count() - 1;
-            let words = text.split(' ').enumerate().map(|(i, w)| spaced(&if i < last { format!("{w} ") } else { w.into() }, 0.18));
-            let d = div().flex().flex_wrap().flex_none().mx(px(8.0)).mt(px(if first { 2.0 } else { 10.0 })).mb(px(4.0)).text_color(c("accent"));
+            let words = text.split(' ').enumerate().map(|(i, w)| spaced(&if i < last { format!("{w} ") } else { w.into() }, if hand::characters() { 0.06 } else { 0.18 }));
+            let d = div().flex().flex_wrap().flex_none().mx(px(8.0)).mt(px(if first { 2.0 } else { 10.0 })).mb(px(4.0)).text_color(hand::heading(c("accent")));
             d.text_size(px(SMALL)).line_height(px(13.0)).font_weight(FontWeight::BOLD).children(words)
         };
         let mut col = div()
@@ -24,9 +24,7 @@ impl Picker {
             .scroll_bar(orbiterm_ui::scroll::thin())
             .px(px(6.0))
             .py(px(10.0))
-            .border_r_1()
-            .border_color(ca("accent", 0.2))
-            .bg(black().opacity(0.12))
+            .map(|d| if hand::own() { d.relative().child(hand::upright().absolute().top_0().right_0()) } else { d.border_r_1().border_color(hand::rim(0.2)).bg(hand::well(0.12)) })
             .child(head(t("picker.favorites"), true));
         match &self.places {
             Some(pl) => {
@@ -61,13 +59,17 @@ impl Picker {
             .rounded(px(4.0))
             .cursor(shape::pointer())
             .overflow_hidden()
-            .text_color(if on { c("hi") } else { c("txt") })
-            .map(|d| if on { d.bg(ca("accent", 0.2)) } else { d.hover(|d| d.bg(ca("accent", 0.1))) })
+            .text_color(match (on, hand::own()) {
+                (true, false) => c("hi"),
+                (true, true) => hand::on(),
+                (false, own) => c(if own { "txt2" } else { "txt" }),
+            })
+            .map(|d| if on { d.bg(hand::pick(0.2)).when(hand::own(), |d| d.shadow(vec![edge(2.0)])) } else { d.hover(|d| d.bg(hand::touch(0.1))) })
             .tooltip(orbiterm_ui::tip(tild(&p.path)))
             .aria_label(p.name.clone())
             .text_selectable(true)
             .on_click(cx.listener(move |this, _, window, cx| this.go(path.clone(), None, window, cx)))
-            .child(div().flex_none().w(px(14.0)).text_center().text_color(c("accent")).child(glyph.to_owned()))
+            .child(div().flex_none().w(px(14.0)).text_center().text_color(c(hand::either("accent", "orange"))).child(glyph.to_owned()))
             .child(words)
     }
 
@@ -81,7 +83,11 @@ impl Picker {
             return told(c("red"), format!("⚠ {e}: {}", tild(&self.cwd)));
         }
         if self.visible.is_empty() {
-            return told(c("dim"), if self.query.is_empty() { t("picker.empty.none") } else { tp("picker.empty.filter", &[("q", &self.query)]) });
+            let text = if self.query.is_empty() { t("picker.empty.none") } else { tp("picker.empty.filter", &[("q", &self.query)]) };
+            return match hand::waits(&text, false) {
+                Some(text) => boxed().child(div().px(px(10.0)).py(px(30.0)).text_center().text_color(c("dim")).child(text)).into_any_element(),
+                None => told(c("dim"), text),
+            };
         }
         uniform_list("pk-rows", self.visible.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| range.map(|v| this.row(v, cx)).collect::<Vec<_>>()))
             .track_scroll(&self.scroll)
@@ -96,24 +102,28 @@ impl Picker {
         let Some(e) = self.entry(v) else { return div().into_any_element() };
         let on = self.sel == Some(v);
         let badge = |text: String, color: Hsla, line: f32| {
+            if hand::own() {
+                return div().text_color(color).font_weight(FontWeight::BOLD).whitespace_nowrap().child(text);
+            }
             div().px(px(5.0)).border_1().border_color(color.opacity(line)).text_color(color).text_size(px(SMALL)).line_height(px(13.0)).whitespace_nowrap().child(text)
         };
         let path = e.path.clone();
         let come = if cx.reduce_motion() { 1.0 } else { out(part(self.listed, v.min(18) as f32 * 14.0, 250.0)) };
-        let folder = div()
+        let own = hand::own().then(|| div().flex().flex_none().items_center().w(px(26.0)).h(px(22.0)).child(icon(crate::icons::FOLDER_LINE, 0.0, if on { hand::on() } else { c("sky") }).size(px(16.0))));
+        let folder = own.unwrap_or_else(|| div()
             .relative()
             .w(px(26.0))
             .h(px(22.0))
             .flex_none()
             .child(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.2)).size(px(22.0)))
-            .child(div().absolute().inset_0().child(icon(crate::icons::FOLDER_LINE, 0.0, if on { c("accent-pale") } else { c("accent") }).size(px(22.0))));
+            .child(div().absolute().inset_0().child(icon(crate::icons::FOLDER_LINE, 0.0, if on { c("accent-pale") } else { c("accent") }).size(px(22.0)))));
         let badges = div()
             .flex()
             .flex_none()
-            .gap(px(5.0))
+            .gap(px(hand::either(5.0, 10.0)))
             .when(e.worktree, |d| d.child(badge(t("picker.badge.worktree"), c("amber"), 0.5)))
             .when(e.git && !e.worktree, |d| d.child(badge(t("picker.badge.git"), c("green"), 0.45)))
-            .when(e.claude, |d| d.child(badge(t("picker.badge.claude"), c("accent-soft"), 0.5)));
+            .when(e.claude, |d| d.child(badge(t("picker.badge.claude"), c(hand::either("accent-soft", "violet")), 0.5)));
         div()
             .id(("pk-row", v))
             .role(Role::ListItem)
@@ -128,9 +138,9 @@ impl Picker {
             .opacity(come * if e.hidden { 0.55 } else { 1.0 })
             .map(|d| {
                 if on {
-                    d.bg(ca("accent", 0.22)).shadow(vec![BoxShadow { color: c("accent"), offset: point(px(3.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true }])
+                    d.bg(hand::pick(0.22)).shadow(vec![edge(hand::either(3.0, 2.0))])
                 } else {
-                    d.hover(|d| d.bg(ca("accent", 0.08)))
+                    d.hover(|d| d.bg(hand::touch(0.08)))
                 }
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -148,7 +158,7 @@ impl Picker {
                     .gap(px(8.0))
                     .min_h(px(30.0))
                     .child(folder)
-                    .child(one_line(e.name.clone()).flex_1().text_color(c("hi")))
+                    .child(one_line(e.name.clone()).flex_1().text_color(if on { hand::either(c("hi"), hand::on()) } else { c("hi") }))
                     .child(badges)
                     .child(div().w(px(70.0)).flex_none().text_right().text_color(c("dim")).child(if e.modified > 0.0 { since(e.modified) } else { String::new() })),
             )
@@ -156,12 +166,20 @@ impl Picker {
     }
 }
 
+/// The light at the left end of what is picked.
+fn edge(wide: f32) -> BoxShadow {
+    BoxShadow { color: hand::on(), offset: point(px(wide), px(0.0)), blur_radius: px(0.0), spread_radius: px(0.0), inset: true }
+}
+
 /// `n` bars where rows are still to come, a light going over them (`cw-shim`: a ground twice as wide as the bar, moving right).
-fn skeletons(n: usize, turn: f32) -> impl IntoElement {
+fn skeletons(n: usize, turn: f32) -> AnyElement {
+    if hand::own() {
+        return div().flex().flex_col().gap(px(2.0)).py(px(2.0)).children((0..n).map(|_| div().flex().items_center().h(px(30.0)).child(hand::dashes()))).into_any_element();
+    }
     let (faint, lit) = (ca("accent", 0.05), ca("accent", 0.14));
     let half = move |from: Hsla, to: Hsla| div().h_full().w(relative(0.25)).bg(linear_gradient(90.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0)));
     div().flex().flex_col().gap(px(2.0)).py(px(2.0)).children((0..n).map(move |_| {
         let light = div().absolute().top_0().left(relative(-3.0 + 2.0 * turn)).w(relative(4.0)).h_full().flex();
         div().relative().h(px(30.0)).rounded(px(4.0)).overflow_hidden().child(light.child(half(faint, lit)).child(half(lit, faint)).child(half(faint, lit)).child(half(lit, faint)))
-    }))
+    })).into_any_element()
 }

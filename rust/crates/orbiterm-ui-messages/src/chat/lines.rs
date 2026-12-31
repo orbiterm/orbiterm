@@ -1,5 +1,6 @@
 //! The lines of a conversation: messages, rockets and nudges, day rules, the placeholders while one loads.
 use super::*;
+use orbiterm_ui::hand::either;
 use orbiterm_ui::motion::Shine;
 
 /// A 1 px dashed line the width of its box: dashes of 3 px, 2 px apart, as the page's border draws them.
@@ -23,22 +24,34 @@ pub(super) fn dashes() -> impl IntoElement {
 
 /// `.mb-empty`, in the list's own padding.
 pub(super) fn said(text: String) -> Div {
+    if hand::own() {
+        return div().w_full().pl(u(34.0)).pr(u(26.0)).py(u(40.0)).text_size(u(12.0)).line_height(u(18.0)).text_center().text_color(c("txt3")).child(text);
+    }
     div().w_full().pl(u(34.0)).pr(u(26.0)).py(u(40.0)).text_size(u(13.0)).line_height(u(18.0)).text_center().text_color(c("dim")).child(text)
 }
 
 pub(super) fn day_rule(at: i64, top: f32) -> Div {
+    if hand::own() {
+        return log::day_rule(at, top);
+    }
     let line = || div().h(px(1.0)).bg(ca("dim2", 0.85));
     div().flex().items_center().h(u(18.0)).mt(u(top)).mb(u(6.0)).gap(u(8.0)).text_size(u(10.0)).whitespace_nowrap().text_color(c("dim")).child(line().flex_none().w(relative(0.2))).child(data::day_line(at)).child(line().flex_1())
 }
 
 pub(super) fn new_marker(top: f32) -> Div {
-    let line = || div().h(px(1.0)).bg(ca("accent", 0.5));
+    if hand::own() {
+        return log::new_marker(top);
+    }
+    let line = || div().h(px(1.0)).bg(orbiterm_ui::hand::rim(0.5));
     let text = orbiterm_ui::shape::upper(&t("messages.newMessages"));
     div().flex().items_center().gap(u(8.0)).mt(u(top)).mb(u(2.0)).text_size(u(10.0)).line_height(u(18.0)).whitespace_nowrap().text_color(c("accent")).child(line().flex_none().w(relative(0.2))).child(orbiterm_ui::shape::spaced(&text, 0.06)).child(line().flex_1())
 }
 
 /// A rocket's line or a nudge's: a round mark, who did it, the time.
 pub(super) fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32, shake: (f32, f32), ring: Option<(f32, f32)>, rem: Pixels) -> Div {
+    if hand::own() {
+        return log::system_row(rocket, mine, at, name, top, shake);
+    }
     let key = format!("messages.sys.{}{}", if rocket { "atk" } else { "ndg" }, if mine { ".mine" } else { "" });
     let (hot, amber): (Hsla, Hsla) = (rgb(0xff6a1a).into(), rgb(0xffb020).into());
     let (ground, edge, ink) = match (rocket, mine) {
@@ -79,11 +92,14 @@ pub(super) fn system_row(rocket: bool, mine: bool, at: i64, name: &str, top: f32
 /// A faint shape of what is on its way, a light running over it (messages.css `fc-shimmer`).
 pub(super) fn shimmer(cx: &App) -> Div {
     let light = Shine { color: ca("accent", 0.097), part: 1.0, apart: 2.0, way: (0.0, 2.0), period: Duration::from_millis(1400), easing: Easing::Linear };
-    light.through(div().rounded(u(3.0)).bg(ca("accent", 0.07)), cx)
+    light.through(div().rounded(u(3.0)).bg(orbiterm_ui::hand::bone(0.07)), cx)
 }
 
 /// Three message blocks, while a conversation loads.
 fn skeleton(cx: &App) -> AnyElement {
+    if hand::own() {
+        return log::skeleton();
+    }
     let blocks: [(f32, &[f32]); 3] = [(92.0, &[0.64, 0.38]), (70.0, &[0.52]), (84.0, &[0.72, 0.58, 0.3])];
     let block = |(name, lines): (f32, &[f32])| {
         let words = div().flex().flex_col().flex_1().min_w_0().gap(u(8.0)).pt(u(6.0)).child(shimmer(cx).h(u(10.0)).w(u(name)));
@@ -149,7 +165,8 @@ impl ChatPage {
         if meta.day {
             col = col.child(day_rule(entry.at(), merge(12.0, 6.0)));
         } else if meta.gap {
-            col = col.child(div().h(u(1.0)).mt(u(merge(12.0, 4.0))).mb(u(4.0)).ml(u(33.0)).child(dashes()));
+            let line = if hand::own() { hand::dashes().into_any_element() } else { dashes().into_any_element() };
+            col = col.child(div().h(u(1.0)).mt(u(merge(12.0, 4.0))).mb(u(4.0)).ml(u(either(33.0, log::GUTTER))).child(line));
         }
         if meta.new_marker {
             col = col.child(new_marker(merge(10.0, 2.0)));
@@ -161,16 +178,16 @@ impl ChatPage {
                 // Reduce Motion: no jolt, one soft ring on the mark instead.
                 let ring = sliding.filter(|_| still && (rocket || !mine)).and_then(parts::ring);
                 let fresh_top = meta.day || meta.gap || meta.new_marker;
-                col = col.child(system_row(rocket, *mine, *at, &name, merge(if after_line && !fresh_top { 6.0 } else { 14.0 }, 4.0), shake, ring, window.rem_size()));
+                col = col.child(system_row(rocket, *mine, *at, &name, merge(if after_line && !fresh_top { either(6.0, 0.0) } else { either(14.0, 4.0) }, 4.0), shake, ring, window.rem_size()));
                 match hooks(cx).fire_back.filter(|_| last_rocket).and_then(|f| f(&id, cx)) {
-                    Some(b) => div().flex().flex_wrap().items_center().mt(u(2.0)).mb(u(10.0)).ml(u(33.0)).child(b),
+                    Some(b) => div().flex().flex_wrap().items_center().mt(u(2.0)).mb(u(10.0)).ml(u(either(33.0, log::GUTTER))).child(b),
                     None => div(),
                 }
             }
             Entry::Msg(m) => {
                 if meta.head {
                     let top = !(meta.day || meta.gap || meta.new_marker);
-                    col = col.child(self.head_row(&id, m, merge(if top { 16.0 } else { 2.0 }, 0.0), cx));
+                    col = col.child(self.head_row(&id, m, merge(if top { either(16.0, 10.0) } else { 2.0 }, 0.0), cx));
                 }
                 self.message_row(m, &name, window, cx)
             }
@@ -181,8 +198,10 @@ impl ChatPage {
 
     pub(super) fn head_row(&self, id: &str, m: &Msg, top: f32, cx: &mut Context<Self>) -> Div {
         let who = self.store.read(cx).who(if m.mine { "me" } else { id }, cx);
-        let faint = if m.mine { 0.72 } else { 1.0 };
-        let picture = div().id(SharedString::from(format!("p-{}", m.uuid))).relative().flex_none().size(u(23.0)).mr(u(10.0)).opacity(faint).child(pic(&who, 23.0, cx));
+        let faint = if m.mine { either(0.72, 1.0) } else { 1.0 };
+        let side = either(23.0, 24.0);
+        let picture = div().id(SharedString::from(format!("p-{}", m.uuid))).relative().flex_none().size(u(side)).opacity(faint).child(pic(&who, side, cx));
+        let picture = if hand::own() { picture.ml(u(8.0)).mr(u(log::GUTTER - 32.0)) } else { picture.mr(u(10.0)) };
         let name = div()
             .id(SharedString::from(format!("n-{}", m.uuid)))
             .relative()
@@ -192,7 +211,8 @@ impl ChatPage {
             .line_height(u(18.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(presence_color(&who.presence))
-            .hover(|s| s.underline())
+            .when(hand::own(), |d| d.text_size(u(12.0)).font_weight(FontWeight::BOLD).text_color(log::writer(m.mine)))
+            .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.underline() })
             .child(one_line(if m.mine && who.short.is_empty() { t("messages.me.short") } else { who.short.clone() }));
         let click = !who.gone;
         div()
@@ -200,7 +220,7 @@ impl ChatPage {
             .items_center()
             .min_w_0()
             .mt(u(top))
-            .pt(u(4.0))
+            .pt(u(either(4.0, 0.0)))
             .child(self.about(picture, &who.id, false, click, cx))
             .child(self.about(name, &who.id, false, click, cx))
             .when(who.admin, |d| d.child(admin_mark(Mark::Small)))
@@ -213,6 +233,7 @@ impl ChatPage {
                     .text_size(u(10.0))
                     .line_height(u(15.0))
                     .text_color(c("dim"))
+                    .when(hand::own(), |d| d.self_center().ml(u(8.0)).text_size(u(11.0)).text_color(c("txt3")))
                     .tooltip(ui::tip(data::full(m.at)))
                     .child(data::stamp(m.at)),
             )
@@ -222,6 +243,12 @@ impl ChatPage {
     fn quote(&self, key: &str, q: Quote, name: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let uuid = q.uuid.clone().unwrap_or_default();
         let who = if q.who == "me" { t("messages.you") } else { name.to_owned() };
+        let text = if q.text.is_empty() { "…".to_owned() } else { q.text.replace('\n', " ") };
+        let jump = cx.listener(move |this, _: &ClickEvent, _, cx| this.jump_to(uuid.clone(), 0, cx));
+        if hand::own() {
+            let quote = log::quoted(who, text).id(SharedString::from(format!("q-{key}"))).self_start().mt(u(2.0)).mb(u(3.0)).cursor(pointer()).hover(|s| s.bg(hand::touch(0.0)));
+            return quote.aria_label(t("messages.showThat")).tooltip(ui::tip(t("messages.showThat"))).on_click(jump);
+        }
         div()
             .id(SharedString::from(format!("q-{key}")))
             .flex()
@@ -245,8 +272,8 @@ impl ChatPage {
             .aria_label(t("messages.showThat"))
             .tooltip(ui::tip(t("messages.showThat")))
             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(who))
-            .child(one_line(if q.text.is_empty() { "…".to_owned() } else { q.text.replace('\n', " ") }).text_color(c("dim")))
-            .on_click(cx.listener(move |this, _, _, cx| this.jump_to(uuid.clone(), 0, cx)))
+            .child(one_line(text).text_color(c("dim")))
+            .on_click(jump)
     }
 
     pub(super) fn message_row(&mut self, m: &Msg, name: &str, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -277,6 +304,7 @@ impl ChatPage {
             if p < 0.3 { 1.0 } else { 1.0 - ease_out((p - 0.3) / 0.7) }
         });
         let retry = m.can_retry().then(|| m.uuid.clone());
+        let (own, sending) = (hand::own(), m.state == Sent::Sending);
         let (hover_key, down_key, menu_msg) = (key.clone(), key.clone(), m.clone());
         div().child(
             div()
@@ -289,8 +317,9 @@ impl ChatPage {
                 .pr(u(6.0))
                 .pl(u(33.0))
                 .rounded(u(3.0))
-                .when(over, |d| d.bg(ca("accent", 0.07)))
-                .when(lit > 0.0, |d| d.bg(ca("accent", 0.24 * lit)).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(ca("accent", lit))))
+                .when(over && !own, |d| d.bg(hand::touch(0.07)))
+                .when(own, |d| d.py_0().pr(u(8.0)).pl(u(log::Under::inset(m.mine))).children(log::Under { mine: m.mine, at: m.at, over, failed, led_to: lit > 0.5 }.pieces()))
+                .when(lit > 0.0 && !own, |d| d.bg(ca("accent", 0.24 * lit)).child(div().absolute().left_0().top_0().bottom_0().w(px(2.0)).bg(ca("accent", lit))))
                 .on_hover(cx.listener(move |this, inside: &bool, _, cx| {
                     if *inside {
                         this.over = Some(hover_key.clone());
@@ -304,8 +333,8 @@ impl ChatPage {
                 .child(
                     words
                         .id("words")
-                        .map(|d| if failed { d.text_color(c("red-soft")) } else if !m.sealed { d.text_color(c(if m.mine { "txt3" } else { "txt" })) } else { d })
-                        .when(m.state == Sent::Sending, |d| d.opacity(0.55))
+                        .map(|d| if failed { d.text_color(c(either("red-soft", "red"))) } else if m.sealed { d } else if own { d.text_color(c(if sending { "txt3" } else if m.mine && hand::characters() { "txt2" } else { "hi" })) } else { d.text_color(c(if m.mine { "txt3" } else { "txt" })) })
+                        .when(sending && !own, |d| d.opacity(0.55))
                         .cursor(if retry.is_some() { pointer() } else { CursorStyle::IBeam })
                         .when(!parts.is_empty(), |d| d.on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.pressed(&down_key, &parts, ev, window, cx))))
                         .when_some(retry, |d, uuid| {
@@ -320,10 +349,10 @@ impl ChatPage {
                 )
                 // Where the text of the selection is on the screen, for the mouse that drags over it.
                 .when_some(keep, |d, (slot, parts)| d.child(canvas(move |_, _, _| _ = slot.replace(parts), |_, _, _, _| {}).absolute().size_0()))
-                .when(over, |d| {
-                    d.child(div().absolute().left_0().top(u(3.0)).w(u(29.0)).flex().justify_end().whitespace_nowrap().font_family(ui::sysmono()).text_size(u(9.5)).line_height(u(14.0)).text_color(c("dim")).child(data::gutter(m.at))).children(self.tools(m, cx))
-                })
-                .children(note.map(|n| div().text_size(u(11.0)).line_height(u(15.0)).text_color(c("red")).child(n))),
+                .when(over && !own, |d| d.child(div().absolute().left_0().top(u(3.0)).w(u(29.0)).flex().justify_end().whitespace_nowrap().font_family(ui::sysmono()).text_size(u(9.5)).line_height(u(14.0)).text_color(c("dim")).child(data::gutter(m.at))))
+                .when(over, |d| d.children(self.tools(m, cx)))
+                .when(sending && own, |d| d.child(div().absolute().right(u(8.0)).bottom_0().text_color(c("txt3")).child("…")))
+                .children(note.map(|n| div().text_size(u(either(11.0, 12.0))).line_height(u(either(15.0, 18.0))).text_color(c("red")).child(n))),
         )
     }
 
@@ -358,8 +387,8 @@ impl ChatPage {
                 .size(u(24.0))
                 .rounded(u(3.0))
                 .cursor(pointer())
-                .text_color(c("txt3"))
-                .hover(|s| s.bg(ca("accent", 0.2)).text_color(c("hi")))
+                .text_color(c(either("txt3", "txt2")))
+                .hover(|s| if hand::own() { s.bg(hand::pick(0.0)).text_color(hand::on()) } else { s.bg(ca("accent", 0.2)).text_color(c("hi")) })
                 .aria_label(label.clone())
                 .tooltip(ui::tip(label))
                 .child(parts::drawing(svg, 16.0))
@@ -381,15 +410,20 @@ impl ChatPage {
                 .id("tools")
                 .occlude()
                 .absolute()
-                .top(u(-15.0))
                 .right(u(8.0))
                 .flex()
-                .gap(u(2.0))
-                .p(u(4.0))
-                .rounded(u(4.0))
-                .bg(ui::down(c("glass-top"), c("panel")))
-                .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.8)).blur_radius(px(32.0))])
-                .child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(ca("accent", 0.16)))
+                .map(|d| {
+                    if hand::own() {
+                        return d.top(u(-27.0)).border_1().as_float().p(px(2.0));
+                    }
+                    d.top(u(-15.0))
+                        .gap(u(2.0))
+                        .p(u(4.0))
+                        .rounded(u(4.0))
+                        .bg(ui::down(c("glass-top"), c("panel")))
+                        .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.8)).blur_radius(px(32.0))])
+                        .child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(ca("accent", 0.16)))
+                })
                 .on_hover(cx.listener(|this, inside: &bool, _, cx| {
                     this.on_tools = *inside;
                     if !inside {
@@ -425,13 +459,14 @@ impl ChatPage {
                     .py(u(3.0))
                     .rounded(u(10.0))
                     .border_1()
-                    .border_color(ca("accent", 0.3))
+                    .border_color(orbiterm_ui::hand::rim(0.3))
                     .text_size(u(11.0))
                     .line_height(u(18.0))
                     .text_color(c("dim"))
                     .cursor(pointer())
                     .when(older, |d| d.opacity(0.6))
-                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .when(hand::own(), |d| d.text_size(u(12.0)).text_color(c("sky")).as_key())
+                    .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")).text_color(c("hi")) })
                     .aria_label(t("messages.earlierTitle"))
                     .tooltip(ui::tip(t("messages.earlierTitle")))
                     .child(t("messages.earlier"))

@@ -56,7 +56,7 @@ fn pictures() -> Pair {
 /// The bloom behind the page: the first child of the window.
 pub fn ground() -> AnyElement {
     if super::shape::current().flat {
-        return div().into_any_element();
+        return super::hand::page_light().unwrap_or_else(|| div().into_any_element());
     }
     img(pictures().0).absolute().inset_0().size_full().object_fit(ObjectFit::Fill).into_any_element()
 }

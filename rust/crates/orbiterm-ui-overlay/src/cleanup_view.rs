@@ -9,6 +9,7 @@ use crate::motion::{bezier, mix, out, part, slowly};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand;
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{c, ca, layer, panel_numbered};
 use std::time::{Duration, Instant};
@@ -44,8 +45,8 @@ impl CleanupPage {
             .pb(r(3.0))
             .text_center()
             .child(planet(cx.reduce_motion()))
-            .child(div().mt(r(0.5)).text_color(c("hi")).text_size(r(1.375)).font_weight(FontWeight(750.0)).child(t("cleanup.empty.title")))
-            .child(div().max_w(r(30.0)).text_color(c("txt2")).text_size(r(0.9375)).child(tm("cleanup.empty.text", &[])))
+            .child(div().mt(r(0.5)).text_color(c(hand::either("hi", "accent"))).text_size(r(hand::either(1.375, 1.0))).font_weight(FontWeight(750.0)).child(t("cleanup.empty.title")))
+            .child(div().max_w(r(30.0)).text_color(c("txt2")).text_size(r(hand::either(0.9375, 0.8125))).child(tm("cleanup.empty.text", &[])))
     }
 
     fn bar(&self, narrow: bool, cx: &mut Context<Self>) -> Div {
@@ -101,7 +102,7 @@ impl CleanupPage {
         };
         let veil = |a: f32| ca("panel", a);
         let glow = BoxShadow { color: ca("accent", 0.6), offset: Point::default(), blur_radius: cpx(8.0), spread_radius: px(0.0), inset: false };
-        let words = div().min_w_0().text_size(r(0.875)).line_height(relative(1.4)).text_color(c("txt2")).child(words.el_runs(sans(), FontWeight::NORMAL, c("txt2")));
+        let words = div().min_w_0().text_size(r(hand::either(0.875, 0.75))).line_height(relative(1.4)).text_color(c("txt2")).child(words.el_runs(sans(), FontWeight::NORMAL, c("txt2")));
         let acts = div().flex().flex_none().gap(r(0.5)).children(acts);
         let row = div().w_full().max_w(r(68.0)).mx_auto().flex().py(r(0.75));
         div()
@@ -112,11 +113,11 @@ impl CleanupPage {
             .justify_center()
             .min_h(r(4.0))
             .pt(px(1.0))
-            .bg(veil(0.72))
+            .bg(hand::either(veil(0.72), c("bg")))
             // Its top line lies under the fade.
-            .child(div().absolute().left_0().right_0().top_0().h(px(1.0)).bg(hair()))
-            .child(div().absolute().left_0().right_0().bottom(relative(1.0)).mb(px(-1.0)).h(r(1.5)).bg(down(veil(0.0), veil(0.7))))
-            .children((share > 0.0).then(|| div().absolute().left_0().top_0().h(cpx(2.0)).w(relative(share)).bg(linear_gradient(90.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0))).shadow(vec![glow])))
+            .child(div().absolute().left_0().right_0().top_0().map(|d| if hand::own() { d.child(hand::dashes()) } else { d.h(px(1.0)).bg(hair()) }))
+            .when(!hand::own(), |d| d.child(div().absolute().left_0().right_0().bottom(relative(1.0)).mb(px(-1.0)).h(r(1.5)).bg(down(veil(0.0), veil(0.7)))))
+            .children((share > 0.0).then(|| div().absolute().left_0().top_0().h(cpx(2.0)).w(relative(share)).map(|d| if hand::own() { return d.bg(c("amber")) } else { d }).bg(linear_gradient(90.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0))).shadow(vec![glow])))
             .child(if narrow {
                 row.flex_col().gap(r(0.5)).px(r(1.0)).child(words).child(acts.justify_end())
             } else {

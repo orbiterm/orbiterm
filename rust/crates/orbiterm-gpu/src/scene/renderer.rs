@@ -59,6 +59,8 @@ pub struct Settings {
     pub pixel_ratio: f32,
     /// 1 or 4; used by `render_to_view` (a `RenderTarget` has its own).
     pub msaa: u32,
+    /// Only the nodes on this layer (`Node::layer`), without what is under them; None: all of them.
+    pub layer: Option<u8>,
 }
 
 impl Default for Settings {
@@ -70,6 +72,7 @@ impl Default for Settings {
             clear: Some(([0.0; 3], 0.0)),
             pixel_ratio: 1.0,
             msaa: 4,
+            layer: None,
         }
     }
 }
@@ -391,7 +394,7 @@ impl Renderer {
         let ids: Vec<NodeId> = (0..scene.nodes.len() as u32).map(NodeId).collect();
         for id in ids {
             let Some(n) = scene.get(id) else { continue };
-            if !n.visible || !self.node_visible(scene, id) {
+            if !n.visible || settings.layer.is_some_and(|l| l != n.layer) || !self.node_visible(scene, id) {
                 continue;
             }
             let order = n.render_order;

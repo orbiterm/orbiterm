@@ -9,6 +9,7 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_ui::controls::search_clear;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::{c, ca, icon, layer, line, mono, shape};
 
@@ -138,7 +139,17 @@ fn cap(text: String) -> Div {
         .text_size(u(12.0))
         .line_height(relative(1.2))
         .whitespace_nowrap()
+        .when(hand::own(), |d| d.min_w_0().px(u(8.0)).border_1().border_color(transparent_black()).text_color(c("accent")).font_weight(FontWeight::BOLD).as_key())
         .child(text)
+}
+
+/// A group's name, a line after it to the column's end in LuNiZz and Marcus7z.
+fn group_name(name: &str) -> Div {
+    if !hand::own() {
+        return kit::caps(name).line_height(u(13.0)).mb(u(6.0)).ml(u(2.0));
+    }
+    let name = shape::spaced(&shape::upper(name), if hand::blocks() { 0.14 } else { 0.04 }).flex_none().text_color(hand::heading(c("hi")));
+    div().flex().items_center().gap(u(8.0)).h(u(13.0)).mb(u(6.0)).ml(u(2.0)).font_weight(FontWeight::BOLD).text_size(u(12.0)).child(name).child(div().flex_1().h(px(1.0)).bg(orbiterm_ui::hair()))
 }
 
 fn row(l: &Line) -> Div {
@@ -162,10 +173,9 @@ fn row(l: &Line) -> Div {
         .min_h(u(32.0))
         .py(u(3.0))
         .px(u(2.0))
-        .border_t_1()
-        .border_color(ca("accent", 0.1))
+        .map(|d| if hand::own() { d.pt(u(4.0)).hover(|s| s.bg(hand::touch(0.0))) } else { d.border_t_1().border_color(hand::rim(0.1)) })
         // Keys too wide beside the name go under it, at the right.
-        .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(u(128.0)).min_w_0().text_size(u(13.0)).line_height(relative(1.35)).child(l.name.clone()))
+        .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(u(128.0)).min_w_0().text_size(u(hand::either(13.0, 12.0))).line_height(relative(1.35)).child(l.name.clone()))
         .child(div().ml_auto().flex().flex_none().items_center().gap(u(6.0)).children(keys))
 }
 
@@ -195,7 +205,7 @@ fn fill(blocks: &[Block], most: f32) -> Vec<Vec<usize>> {
 /// `columns: 3 17rem; column-gap: 28px`: the groups one after the other, in columns as low as they go.
 fn columns(groups: Vec<(String, Vec<Line>)>, window: &mut Window, cx: &mut App) -> Div {
     let one = f32::from(u(1.0).to_pixels(window.rem_size()));
-    let room = (f32::from(window.viewport_size().width) / one * 0.94).min(1060.0) - 40.0;
+    let room = (f32::from(window.viewport_size().width) / one * 0.94).min(1060.0) - if hand::characters() { 50.0 } else { 40.0 };
     let count = (((room + 28.0) / 300.0) as usize).clamp(1, 3);
     let wide = u((room - 28.0 * (count - 1) as f32) / count as f32);
     let mut tall = |part: &dyn Fn() -> Div| {
@@ -205,7 +215,7 @@ fn columns(groups: Vec<(String, Vec<Line>)>, window: &mut Window, cx: &mut App) 
     };
     let mut blocks: Vec<Block> = Vec::new();
     for (name, rows) in groups {
-        blocks.push(Block { head: true, height: 19.0, parts: vec![kit::caps(&name).line_height(u(13.0)).mb(u(6.0)).ml(u(2.0))] });
+        blocks.push(Block { head: true, height: 19.0, parts: vec![group_name(&name)] });
         for (i, l) in rows.iter().enumerate() {
             let height = tall(&|| row(l));
             match blocks.last_mut() {
@@ -248,7 +258,7 @@ impl Render for Cheatsheet {
         let columns = (!empty).then(|| columns(groups, window, cx));
 
         let typing = self.filter.focus_handle(cx).is_focused(window);
-        self.filter.update(cx, |f, _| f.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), caret: c("accent"), ..Default::default() }));
+        self.filter.update(cx, |f, _| f.set_editor_style(hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), caret: c("accent"), ..Default::default() })));
         let filter = div()
             .flex()
             .items_center()
@@ -259,10 +269,11 @@ impl Render for Cheatsheet {
             .border_1()
             .border_color(if typing { c("accent") } else { ca("accent", 0.35) })
             .when(typing, |d| d.shadow(vec![light(ca("accent", 0.25), 10.0)]))
-            .bg(black().opacity(0.3))
+            .bg(hand::well(0.3))
             .font_family(sans())
             .text_size(u(14.0))
-            .child(icon(mine::SEARCH, 1.2, c("txt3")))
+            .when(hand::own(), |d| d.gap(px(0.0)).px(u(6.0)).text_size(u(13.0)).border_color(if typing { hand::on() } else { line() }).as_field())
+            .child(hand::prompt(true).map_or_else(|| icon(mine::SEARCH, 1.2, c("txt3")).into_any_element(), IntoElement::into_any_element))
             .child(div().id("filter").aria_label(t("cheatsheet.filter.label")).flex_1().min_w_0().child(Input::new(&self.filter)))
             .children(search_clear(&self.filter, cx));
         let body = div()
@@ -275,7 +286,13 @@ impl Render for Cheatsheet {
             .pt(u(8.0))
             .pb(u(18.0))
             .font_family(sans())
-            .when(empty, |d| d.child(div().my(u(16.0)).mx(u(2.0)).text_color(c("txt3")).text_size(u(14.0)).child(tp("cheatsheet.nomatch", &[("q", self.query.trim())]))))
+            .when(empty, |d| d.child(div().my(u(16.0)).mx(u(2.0)).text_color(c("txt3")).text_size(u(hand::either(14.0, 12.0))).map(|d| {
+                let words = tp("cheatsheet.nomatch", &[("q", self.query.trim())]);
+                match hand::waits(&words, false) {
+                    Some(words) => d.child(words),
+                    None => d.child(words),
+                }
+            })))
             .children(columns);
         let change = div()
             .id("cheat-change")
@@ -292,8 +309,9 @@ impl Render for Cheatsheet {
             .tab_index(0)
             .role(Role::Link)
             .aria_label(t("cheatsheet.change"))
-            .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")).underline())
-            .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+            .when(hand::own(), |d| d.border_1().border_color(transparent_black()).text_color(c("sky")).text_size(u(12.0)).font_weight(FontWeight::BOLD).as_key())
+            .hover(|s| if hand::own() { s.as_key_over() } else { s.bg(hand::touch(0.12)).text_color(c("hi")).underline() })
+            .focus_visible(|s| s.bg(hand::touch(0.12)).text_color(c("hi")))
             .on_click(|_, window, cx| {
                 layer::close_sheet(window, cx);
                 crate::open_settings(Some("shortcuts"), window, cx);

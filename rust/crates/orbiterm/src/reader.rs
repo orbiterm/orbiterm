@@ -6,7 +6,7 @@ mod text;
 
 use crate::head;
 use crate::hub::Hub;
-use crate::ui::{self, c, icon, icons, online};
+use crate::ui::{self, c, hand, icon, icons, online};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
@@ -416,6 +416,8 @@ impl Reader {
 
     fn face(style: Style) -> Font {
         match style {
+            Style::Bold if hand::own() => font(ui::mono()).bold(),
+            _ if hand::own() => font(ui::mono()),
             Style::Code => font(ui::mono()),
             Style::Bold => font("Georgia").bold(),
             _ => font("Georgia"),
@@ -439,7 +441,7 @@ impl Reader {
             .w(px(18.0))
             .h(px(10.0))
             .cursor_pointer()
-            .hover(|s| s.bg(ui::ca("accent", 0.2)))
+            .hover(|s| s.bg(ui::hand::touch(0.2)))
             .tooltip(ui::tip(t(help)))
             .on_click(cx.listener(move |r, _, _, cx| {
                 cx.stop_propagation();
@@ -449,7 +451,7 @@ impl Reader {
     }
 
     fn button(id: &'static str, svg: &'static str, help: &'static str, act: fn(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) -> Stateful<Div> {
-        ui::icon_button(id, svg, t(help)).on_click(cx.listener(move |r, _, _, cx| {
+        ui::icon_button_in(id, svg, t(help), c(hand::either("txt3", "txt2"))).on_click(cx.listener(move |r, _, _, cx| {
             cx.stop_propagation();
             act(r, cx);
         }))
@@ -458,8 +460,10 @@ impl Reader {
     fn top_bar(&self, w: f32, cx: &mut Context<Self>) -> Div {
         let minutes = self.units.get(self.index).map_or(0.0, |u| (self.words.len() - u.end) as f64 / self.wpm as f64);
         let left = if minutes < 1.0 { t("chat.reader.lessThanMin") } else { tp("chat.reader.minutes", &[("n", &format!("{minutes:.0}"))]) };
+        let (own, faint) = (hand::own(), faint());
         let value = |label: &str, value: i64| {
-            div().flex().flex_none().items_center().gap(px(6.0)).child(div().text_color(c("dim")).child(t(label))).child(value.to_string())
+            let number = div().when(own, |d| d.text_color(c("amber"))).child(value.to_string());
+            div().flex().flex_none().items_center().gap(px(6.0)).child(div().text_color(faint).child(t(label))).child(number)
         };
         let pair = |a: Stateful<Div>, b: Stateful<Div>| div().flex().flex_col().child(a).child(b);
         div()
@@ -471,9 +475,9 @@ impl Reader {
             .flex()
             .items_center()
             .gap(px(18.0))
-            .text_size(px(13.0))
+            .text_size(px(hand::either(13.0, 12.0)))
             .text_color(c("txt"))
-            .when(w >= 300.0, |d| d.child(div().flex_none().italic().text_color(c("dim")).child(left)))
+            .when(w >= 300.0, |d| d.child(div().flex_none().when(!own, |d| d.italic()).text_color(faint).child(left)))
             .child(value("chat.reader.wpm", self.wpm).child(pair(
                 Self::step("faster", true, "chat.reader.faster", |r, cx| r.pace(25, cx), cx),
                 Self::step("slower", false, "chat.reader.slower", |r, cx| r.pace(-25, cx), cx),
@@ -523,9 +527,7 @@ impl Reader {
                         }
                     }))
                     .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(div().absolute().top(px(11.0)).w_full().h(px(2.0)).bg(c("dim")))
-                    .child(div().absolute().top(px(11.0)).w(px(track * share)).h(px(2.0)).bg(c("txt")))
-                    .child(div().absolute().top(px(6.0)).left(px(track * share - 6.0)).size(px(12.0)).rounded_full().bg(c("txt"))),
+                    .children(place_line(share, track)),
             )
             .child(
                 div()
@@ -548,9 +550,9 @@ impl Reader {
             .whitespace_nowrap()
             .font(Self::face(word.style))
             .text_size(size)
-            .text_color(c("txt").opacity(0.5))
+            .text_color(hand::either(c("txt").opacity(0.5), c("txt3")))
             .cursor_pointer()
-            .hover(|s| s.text_color(c("hi")))
+            .hover(|s| s.text_color(hand::either(c("hi"), hand::on())))
             .on_click(cx.listener(move |r, _, _, cx| {
                 cx.stop_propagation();
                 r.go(r.unit_of(i), cx);
@@ -568,6 +570,22 @@ impl Reader {
         }
         out
     }
+}
+
+/// The words beside the one that is read, and those of the bars.
+fn faint() -> Hsla {
+    c(hand::either("dim", "txt3"))
+}
+
+/// The line that shows how far it is, so many points long, with what stands at that place.
+fn place_line(share: f32, track: f32) -> Vec<Div> {
+    let part = |top: f32, high: f32| div().absolute().top(px(top)).h(px(high));
+    // Marcus7z has a checkpoint every 40 points.
+    if let Some(bar) = hand::bar(share, c("accent"), hand::Rail((track / 40.0).round().max(1.0), 7.0)) {
+        return vec![part(8.0, 8.0).w_full().child(bar), part(4.0, 16.0).left(px(track * share - 1.0)).w(px(2.0)).bg(c("amber"))];
+    }
+    let knob = part(6.0, 12.0).left(px(track * share - 6.0)).w(px(12.0)).rounded_full().bg(c("txt"));
+    vec![part(11.0, 2.0).w_full().bg(c("dim")), part(11.0, 2.0).w(px(track * share)).bg(c("txt")), knob]
 }
 
 fn at(middle: f32, x: Pixels, size: Pixels) -> Div {
@@ -592,11 +610,12 @@ impl Reader {
             .id("reader")
             .track_focus(&self.focus)
             .key_context("Reader")
+            // With its place given: without one it would come after the terminal, out of sight.
             .absolute()
-            .size_full()
+            .inset_0()
             .overflow_hidden()
             .occlude()
-            .bg(c("code-bg").opacity(1.0))
+            .bg(c(hand::either("code-bg", "bg")).opacity(1.0))
             .text_color(c("txt"))
             .on_key_down(cx.listener(|r, ev, _, cx| r.key(ev, cx)))
             .on_scroll(cx.listener(|r, ev, _, cx| r.scrolled(ev, cx)))
@@ -683,10 +702,10 @@ impl Render for Reader {
             return out;
         }
         if self.empty {
-            return out.child(div().absolute().top(px(middle - 20.0)).w_full().text_center().font_family("Georgia").text_size(px((base * 0.55).max(12.0))).text_color(c("dim")).child(t("chat.reader.empty")));
+            return out.child(div().absolute().top(px(middle - 20.0)).w_full().text_center().font(Self::face(Style::Normal)).text_size(px((base * 0.55).max(12.0))).text_color(faint()).child(t("chat.reader.empty")));
         }
         let Some(u) = self.units.get(self.index) else {
-            return out.when(self.busy, |d| d.child(div().absolute().top(px(middle - base * 0.7)).w_full().text_center().font_family("Georgia").text_size(px(base)).child("\u{2026}")));
+            return out.when(self.busy, |d| d.child(div().absolute().top(px(middle - base * 0.7)).w_full().text_center().font(Self::face(Style::Normal)).text_size(px(base)).child("\u{2026}")));
         };
 
         // The word: its focus letter on the middle, smaller when it wouldn't fit.
@@ -703,13 +722,15 @@ impl Render for Reader {
         }
         let total = measured(&u.text, size);
         let left = if card { w / 2.0 - total / 2.0 } else { w / 2.0 - measured(pre, size) - measured(mid, size) / 2.0 };
-        let ink = if card || u.style == Style::Code { c("accent") } else { c("txt") };
+        let flat = card || u.style == Style::Code;
+        let ink = if flat { c("accent") } else { c("txt") };
+        let letter = c(if hand::own() && !flat { "orange" } else { "accent" });
         let word = at(px(left), px(size))
             .font(Self::face(face))
             .text_color(ink)
             .flex()
             .child(pre.to_owned())
-            .child(div().text_color(c("accent")).child(mid.to_owned()))
+            .child(div().text_color(letter).child(mid.to_owned()))
             .child(post.to_owned())
             .when(self.at_end && self.busy, |d| d.child(" \u{2026}"));
 
@@ -720,7 +741,7 @@ impl Render for Reader {
             .when(show_top && (!self.playing || self.over_top), |d| d.child(self.top_bar(w, cx)))
             .when(show_bottom && (!self.playing || self.over_bottom), |d| d.child(self.bottom_bar(w, cx)))
             .when_some(self.hint.as_ref().filter(|_| self.playing), |d, (hint, _)| {
-                d.child(div().absolute().top(px(middle + base * 1.2)).w_full().text_center().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(hint.clone()))
+                d.child(div().absolute().top(px(middle + base * 1.2)).w_full().text_center().text_size(px(11.0)).when(!hand::own(), |d| d.font_weight(FontWeight::SEMIBOLD)).text_color(faint()).child(hint.clone()))
             })
     }
 }

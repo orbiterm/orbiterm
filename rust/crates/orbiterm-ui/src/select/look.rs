@@ -4,6 +4,9 @@ use gpui::*;
 /// Behind the letters, and the letters' own if they change, in this window as it is now.
 pub fn colors(window: &Window) -> (Hsla, Option<Hsla>) {
     let active = window.is_window_active();
+    if active && crate::hand::own() {
+        return (crate::hand::marked(white()), Some(white()));
+    }
     #[cfg(target_os = "macos")]
     return (over_white(system(active).unwrap_or(if active { [179.0, 215.0, 255.0] } else { [220.0; 3] })), None);
     #[cfg(not(target_os = "macos"))]

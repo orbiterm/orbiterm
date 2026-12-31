@@ -6,7 +6,7 @@ use super::ghost;
 use super::moving::{Landing, TabDrag};
 use crate::{accounts, desk, head, native};
 use crate::ui::scope::{self, cpx};
-use crate::ui::{self, c, ca, fmt, menu};
+use crate::ui::{self, c, ca, fmt, hand, menu};
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_engine::view::SessionBrief;
@@ -372,7 +372,7 @@ impl Workspace {
             .flex_none()
             .items_center()
             .font_family(ui::sysmono())
-            .map(|d| if windows { d.h(cpx(30.0)).px(cpx(6.0)).py(cpx(3.0)).bg(ui::down(ca("accent", 0.08), ca("accent", 0.0))) } else { d.h(cpx(high)).mt(cpx(ABOVE)).ml(cpx(14.0)).mr(cpx(10.0)) })
+            .map(|d| if windows { d.h(cpx(30.0)).px(cpx(6.0)).py(cpx(3.0)).when(!hand::own(), |d| d.bg(ui::down(ca("accent", 0.08), ca("accent", 0.0)))) } else { d.h(cpx(high)).mt(cpx(ABOVE)).ml(cpx(14.0)).mr(cpx(10.0)) })
             .child(
                 div()
                     .relative()
@@ -397,10 +397,10 @@ impl Workspace {
             .flex_none()
             .items_center()
             .justify_center()
-            .map(|d| if cfg!(windows) { d.ml(cpx(GAP)).size(cpx(22.0)).cursor_pointer().hover(|s| s.text_color(c("hi"))) } else { d.ml(cpx(2.0)).mr(cpx(2.0)).size(cpx(20.0)) })
+            .map(|d| if cfg!(windows) { d.ml(cpx(GAP)).size(cpx(22.0)).cursor_pointer().hover(|s| s.text_color(hand::either(c("hi"), hand::on()))) } else { d.ml(cpx(2.0)).mr(cpx(2.0)).size(cpx(20.0)) })
             .font_weight(FontWeight::SEMIBOLD)
             .text_size(cpx(14.0))
-            .text_color(c("accent-soft"))
+            .text_color(c(hand::either("accent-soft", "txt2")))
             .aria_label(SharedString::from(t("tabs.allTabs")))
             .tooltip(ui::tip(t("tabs.allTabs")))
             // Over the button on the Mac, under it on Windows.

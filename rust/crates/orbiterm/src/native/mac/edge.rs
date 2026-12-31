@@ -55,13 +55,16 @@ pub fn edge(window: &Window, edge: &Edge, anew: bool) -> bool {
         let _: () = msg_send![class!(CATransaction), setDisableActions: true];
         let mut strips = found(picture);
         let first = strips.is_empty();
+        let corner = if edge.plain { 0.0 } else { CORNER };
+        if anew || first {
+            let _: () = msg_send![picture, setCornerRadius: corner];
+        }
         if first {
-            let _: () = msg_send![picture, setCornerRadius: CORNER];
             let _: () = msg_send![picture, setMasksToBounds: true];
             strips = (0..4).map(|_| made(picture)).collect();
         }
         let area: Rect = msg_send![content, bounds];
-        place(&strips, area.1);
+        place(&strips, area.1, corner);
         if anew || first {
             paint(&strips, edge);
         }
@@ -123,7 +126,7 @@ unsafe fn made(picture: *mut AnyObject) -> Strip {
 }
 
 /// Each strip shows its part of a ring round the whole window.
-unsafe fn place(strips: &[Strip], Size(w, h): Size) {
+unsafe fn place(strips: &[Strip], Size(w, h): Size, corner: f64) {
     let (high, wide) = (STRIP.min(h / 2.0), STRIP.min(w / 2.0));
     let between = (h - 2.0 * high).max(0.0);
     // The upper and the lower one take the full width, so that nothing is drawn twice.
@@ -131,7 +134,7 @@ unsafe fn place(strips: &[Strip], Size(w, h): Size) {
     let across = w.hypot(h) * 1.05;
     let whole = Size(w, h);
     unsafe {
-        let path = CGPathCreateWithRoundedRect(Rect(Pair(1.25, 1.25), Size((w - 2.5).max(2.0 * CORNER), (h - 2.5).max(2.0 * CORNER))), CORNER, CORNER, std::ptr::null());
+        let path = CGPathCreateWithRoundedRect(Rect(Pair(1.25, 1.25), Size((w - 2.5).max(2.0 * CORNER), (h - 2.5).max(2.0 * CORNER))), corner, corner, std::ptr::null());
         let lit = CGPathCreateCopyByStrokingPath(path, std::ptr::null(), 2.0, 1, 1, 1.0);
         for (s, (x, y, pw, ph)) in strips.iter().zip(parts) {
             let seen = Rect(Pair(-x, -y), whole);
@@ -160,6 +163,9 @@ unsafe fn paint(strips: &[Strip], edge: &Edge) {
             if edge.turn > 0.0 {
                 move_on(s.turning, "transform.rotation.z", (0.0, -std::f64::consts::TAU), edge.turn, false, start);
             }
+            let _: () = msg_send![s.line, setHidden: edge.plain];
+            let _: () = msg_send![s.ring, setOpacity: if edge.plain { 0.75f32 } else { 1.0 }];
+            let _: () = msg_send![s.mask, setLineWidth: if edge.plain { 1.5f64 } else { 2.5 }];
             let _: () = msg_send![s.line, setStrokeColor: colour(edge.light, 0.5)];
             let _: () = msg_send![s.line, setShadowColor: colour(edge.light, 1.0)];
             let _: () = msg_send![s.line, removeAnimationForKey: ns_string(OURS)];

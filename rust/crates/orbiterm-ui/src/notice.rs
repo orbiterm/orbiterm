@@ -2,9 +2,11 @@
 //! its scan lines, and the strip at their top with the slanted plate. A message, a moment and a new version all look like this.
 
 use crate::ease::{bezier, ease_in, ease_out};
-use crate::{c, ca, lit, mono, pt, shape};
+use crate::{c, ca, glyphs, hand, lit, mono, pt, shape};
 use gpui::prelude::*;
 use gpui::*;
+
+mod own;
 
 /// The room round a card for its glow, in points of a page.
 pub const ROOM: f32 = 8.0;
@@ -68,11 +70,23 @@ pub struct Look {
     pub edge: Vec<Hsla>,
     pub seconds: f32,
     pub light: f32,
+    /// It waits for you, or something went wrong: the two themes with a hand of their own have its frame in its colour too.
+    pub loud: bool,
+    /// It is a strip and nothing under it.
+    pub strip: bool,
 }
 
 impl Look {
     pub fn new(glow: Hsla) -> Look {
-        Look { glow, edge: Vec::new(), seconds: 6.0, light: 1.0 }
+        Look { glow, edge: Vec::new(), seconds: 6.0, light: 1.0, loud: false, strip: false }
+    }
+
+    pub fn loud(self) -> Look {
+        Look { loud: true, ..self }
+    }
+
+    pub fn strip(self) -> Look {
+        Look { strip: true, ..self }
     }
 
     pub fn edge(self, colors: impl IntoIterator<Item = Hsla>, seconds: f32) -> Look {
@@ -82,7 +96,10 @@ impl Look {
 
 /// A card round `inside`.
 pub fn card(look: Look, inside: impl IntoElement) -> Div {
-    let Look { glow, edge, seconds, light } = look;
+    if hand::own() {
+        return own::card(look, inside);
+    }
+    let Look { glow, edge, seconds, light, .. } = look;
     let glass = |token: &str| lit(ca(token, 0.8), light);
     let colors = if edge.is_empty() { vec![c("accent"), c("amber"), c("cyan"), c("accent")] } else { edge };
     let colors: Vec<Hsla> = colors.into_iter().map(|c| lit(c, light)).collect();
@@ -175,16 +192,47 @@ impl Tag {
 
 /// `.mb-who`: who or what a card is about, cut where the strip ends.
 pub fn whose() -> Div {
-    div().relative().flex().items_center().gap(pt(6.0)).min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD)
+    own::cut(div().relative().flex().items_center().gap(pt(6.0)).min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("hi")).font_weight(FontWeight::BOLD))
+}
+
+/// When it was, at the strip's right end.
+pub fn clock(at: f64) -> Div {
+    let clock = div().relative().ml_auto().flex_none().whitespace_nowrap().text_size(pt(10.8)).text_color(c("dim")).child(stamp(at));
+    if hand::own() { own::cut(clock.flex().items_center()).text_size(pt(12.0)).text_color(c("txt3")) } else { clock }
+}
+
+/// `.mb-actions button`: one of a card's answers, `main` the one to press; `glow` is the card's.
+pub fn action(id: &'static str, label: String, main: bool, glow: Hsla) -> Stateful<Div> {
+    let key = div().id(id).role(Role::Button).aria_label(label.clone()).flex().flex_none().items_center().h(pt(26.0)).px(pt(12.0)).rounded(pt(4.0)).border_1().whitespace_nowrap();
+    let key = if main { key.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { key.border_color(hand::either(glow.opacity(0.5), hand::rim(0.5))).text_color(c("txt")) };
+    let key = if hand::own() { hand::foot_key(key, main).font_weight(FontWeight::BOLD) } else { key };
+    key.cursor(shape::pointer())
+        .hover(move |s| {
+            if hand::own() {
+                return hand::foot_key_over(s, main);
+            }
+            let s = s.border_color(c("accent")).shadow(vec![light(glow.opacity(0.4), 10.0)]);
+            if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
+        })
+        .child(label)
 }
 
 /// The words of a plate: `letter-spacing: .1em`.
 pub fn tag_words(text: &str) -> Div {
+    // A rocket before them is one more of the theme's icons where it has its own.
+    if hand::own()
+        && let Some(rest) = text.strip_prefix('\u{1F680}')
+    {
+        return div().flex().items_center().gap(pt(8.0)).child(glyphs::sign("rocket", "\u{1F680}", 16.0)).child(shape::spaced(rest.trim_start(), 0.1));
+    }
     shape::spaced(text, 0.1)
 }
 
 /// The strip at a card's top: the plate, then what `rest` puts beside it.
 pub fn head(tag: Tag, rest: impl IntoIterator<Item = AnyElement>) -> Div {
+    if hand::own() {
+        return own::head(tag, rest);
+    }
     let Tag { text, ground, ink, glow, alone, light } = tag;
     let ground: Vec<Hsla> = ground.into_iter().map(|c| lit(c, light)).collect();
     let glow = lit(glow, light);
@@ -248,7 +296,8 @@ pub fn button(id: &'static str, label: String, glow: Hsla, mark: impl IntoElemen
         .text_color(c("dim"))
         .text_size(pt(14.0))
         .line_height(relative(1.0))
-        .hover(move |s| s.bg(glow.opacity(0.2)).text_color(c("hi")))
+        .when(hand::own(), own::button)
+        .hover(move |s| if hand::own() { s.text_color(hand::on()) } else { s.bg(glow.opacity(0.2)).text_color(c("hi")) })
         .aria_label(label.clone())
         .tooltip(crate::tip(label))
         .child(mark)

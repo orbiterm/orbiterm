@@ -7,8 +7,9 @@ use gpui::*;
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::State;
+use orbiterm_ui::hand;
 use orbiterm_ui::online::Online;
-use orbiterm_ui::{c, ca, layer, motion, shape};
+use orbiterm_ui::{c, layer, motion, shape};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -119,6 +120,9 @@ fn links(text: &str) -> Vec<(Range<usize>, String)> {
 
 /// `.hk-h`
 fn heading(title: &str) -> Div {
+    if let Some(own) = hand::section(title) {
+        return own.mb(u(7.0)).text_size(u(12.0));
+    }
     shape::spaced(title, 0.18).mb(u(7.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(u(9.84)).line_height(relative(1.4))
 }
 
@@ -144,8 +148,8 @@ impl Render for UpdateSheet {
                 .mb(u(7.0))
                 .pl(u(16.0))
                 .line_height(relative(1.45))
-                .child(div().text_selectable(false).absolute().top_0().left(u(2.0)).text_color(c("green")).font_weight(FontWeight::BOLD).child("\u{203a}"))
-                .child(div().text_color(c("hi")).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
+                .child(div().text_selectable(false).absolute().top_0().left(u(hand::either(2.0, 0.0))).text_color(c("green")).font_weight(FontWeight::BOLD).child(hand::either("\u{203a}", "+")))
+                .child(div().text_color(c(hand::either("hi", "txt"))).child(kit::linked(("note", i), line, ranges, move |i, _, cx| host(cx).open_url(&urls[i], cx))))
         });
         let now = kit::foot_button("update-now", t(if busy { "cloud.update.updatingDots" } else { "cloud.update.now" }), Look::Main, !busy, |_, _, cx| {
             if let Some(o) = Online::global(cx) {
@@ -172,9 +176,12 @@ impl Render for UpdateSheet {
                     .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
                     .children(state.update_progress.filter(|_| busy).map(|p| {
                         let far = motion::toward("update-bar", p as f32, Duration::from_millis(300), |k| {
+                            if let Some(bar) = hand::bar(k, c("accent"), hand::RAIL) {
+                                return bar;
+                            }
                             div().h_full().w(relative(k)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))).into_any_element()
                         });
-                        div().mt(u(12.0)).mb(u(4.0)).h(u(6.0)).rounded(u(3.0)).overflow_hidden().bg(ca("accent", 0.15)).child(far)
+                        div().mt(u(12.0)).mb(u(4.0)).h(u(hand::either(6.0, 8.0))).rounded(u(3.0)).overflow_hidden().when(!hand::own(), |d| d.bg(hand::bone(0.15))).child(far)
                     }))
                     // `.hk-status`: a line of its own (1.4em) even when empty.
                     .child(

@@ -1,6 +1,7 @@
 //! The small pieces the screens share: action labels, file icons, the card with its lit corners.
 
 use orbiterm_ui::codicon::ci;
+use orbiterm_ui::hand::{self, Looks};
 use crate::look::{self, u};
 use gpui::prelude::*;
 use gpui::*;
@@ -40,7 +41,11 @@ pub fn hot(icon: Div) -> Div {
 
 /// A toggle: an action label whose icon is lit while it is on.
 pub fn al_toggle(id: impl Into<ElementId>, name: &str, label: String, on: bool) -> Stateful<Div> {
-    if on { bare(id, label).bg(look::selected()).child(ci(name, c("accent"))) } else { al(id, name, label) }
+    match on {
+        true if hand::own() => bare(id, label).text_color(hand::on()).as_key().bg(look::selected()).child(ci(name, hand::on())),
+        true => bare(id, label).bg(look::selected()).child(ci(name, c("accent"))),
+        _ => al(id, name, label),
+    }
 }
 
 /// What a button in a row or a header does: the row under it doesn't take the click too.
@@ -79,13 +84,19 @@ pub fn file_icon(path: &str) -> impl IntoElement {
     div().flex_none().w(u(16.0)).h(u(22.0)).mr(u(6.0)).flex().items_center().child(img(image).size(u(16.0)))
 }
 
-/// One of the page's two panels: its frame. `shape::brackets` go in last, over everything.
-pub fn frame() -> Div {
+/// One of the page's two panels: its frame. `shape::brackets` go in last, over everything. `open`: its first row holds its name or tabs.
+pub fn frame(open: bool) -> Div {
+    if hand::own() {
+        return crate::own::card(open);
+    }
     div().relative().flex().min_w_0().min_h_0().border_1().border_color(line())
 }
 
 /// A count in a round badge (Changes: 12).
 pub fn count_badge(n: usize) -> Div {
+    if hand::own() {
+        return div().flex_none().pr(u(4.0)).text_color(c("amber")).text_size(u(11.0)).font_weight(FontWeight::BOLD).child(n.to_string());
+    }
     div()
         .flex()
         .flex_none()

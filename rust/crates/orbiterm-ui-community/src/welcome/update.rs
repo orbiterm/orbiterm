@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{State, Updating};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, ca};
@@ -101,8 +102,9 @@ impl Render for UpdateButton {
             .font_weight(FontWeight::BOLD)
             .whitespace_nowrap()
             .aria_label(tip.clone())
-            .tooltip(ui::tip(tip));
-        let part = move |svg: &'static str| ui::icon(svg, side, tint).group_hover("update", move |s| if busy { s } else { s.text_color(c("ink")) });
+            .tooltip(ui::tip(tip))
+            .when(hand::own(), |d| d.border_color(transparent_black()).as_key());
+        let part = move |svg: &'static str| ui::icon(svg, side, tint).group_hover("update", move |s| if busy || hand::own() { s } else { s.text_color(c("ink")) });
         if busy {
             // `upd-drop`
             let ease = ui::ease::ease_in;
@@ -114,11 +116,14 @@ impl Render for UpdateButton {
         }
         let button = button
             .cursor_pointer()
-            .hover(|d| d.bg(tint).text_color(c("ink")).border_color(tint))
+            .hover(|d| if hand::own() { d.bg(hand::touch(0.0)).text_color(c("hi")) } else { d.bg(tint).text_color(c("ink")).border_color(tint) })
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenUpdate)))
             .child(div().relative().flex_none().child(part(TRAY)).child(div().absolute().inset_0().child(part(DROP))))
             .child(label);
+        if hand::own() {
+            return button.into_any_element();
+        }
         // `hk-glow`, over the frame's line, which is outside of what `inset_0` is.
         let glow = BoxShadow::new(px(0.0), px(0.0), ca("green", 0.5)).blur_radius(cpx(14.0));
         let glow = ui::motion::breathing(Duration::from_millis(2200), div().size_full().shadow(vec![glow]));

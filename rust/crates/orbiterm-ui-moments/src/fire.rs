@@ -7,6 +7,8 @@ use crate::{sans, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::glyphs;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::Item;
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, mono, tip};
@@ -152,12 +154,15 @@ fn on_row(base: Stateful<Div>, words: Words, moments: Entity<Moments>, id: Share
     let Words { busy: text, dim, .. } = words;
     base.h(u(28.0))
         .map(|d| if text.is_some() { d.px(u(10.0)).text_size(u(12.0)) } else { d.w(u(35.0)).text_size(u(13.0)) })
-        .border_color(ca("accent", 0.35))
+        .border_color(hand::rim(0.35))
         .bg(black().opacity(0.4))
         .text_color(c("hi"))
+        .when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("warn")).as_key())
         .when(dim, |d| d.opacity(0.45))
-        .hover(|s| s.border_color(c("accent")).shadow(vec![orbiterm_ui::notice::light(ca("accent", 0.35), 10.0)]))
-        .child(text.map_or_else(|| ROCKET.to_owned(), |text| format!("{ROCKET} {text}")))
+        .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")).shadow(vec![orbiterm_ui::notice::light(ca("accent", 0.35), 10.0)]) })
+        .gap(u(6.0))
+        .child(rocket())
+        .children(text)
         .child(
             canvas(
                 move |b, window, cx| {
@@ -172,10 +177,15 @@ fn on_row(base: Stateful<Div>, words: Words, moments: Entity<Moments>, id: Share
         )
 }
 
+/// The rocket, as large as the words beside it.
+pub(crate) fn rocket() -> Div {
+    glyphs::sign("rocket", ROCKET, 16.0)
+}
+
 /// Fire back, with its words and price or only the rocket.
 fn on_card(base: Stateful<Div>, words: Words, mini: bool) -> Stateful<Div> {
     let Words { busy: text, small, dim, stranger, .. } = words;
-    let (hot, amber) = (crate::hex(0xff6a1a), crate::hex(0xffb020));
+    let (hot, amber) = (crate::hex(0xff6a1a), if hand::own() { c("amber") } else { crate::hex(0xffb020) });
     base.h(u(28.0))
         .map(|d| if mini { d.w(u(28.0)) } else { d.px(u(12.0)) })
         .gap(u(6.0))
@@ -183,6 +193,10 @@ fn on_card(base: Stateful<Div>, words: Words, mini: bool) -> Stateful<Div> {
         .font_weight(FontWeight::BOLD)
         .text_size(u(12.0))
         .map(|d| {
+            if hand::own() {
+                let d = d.border_color(transparent_black()).font_family(mono()).text_color(c(if dim { "txt3" } else { "warn" })).as_key();
+                return d.when(!dim, |d| d.hover(|s| s.as_key_over()));
+            }
             if dim {
                 d.border_color(crate::hex(0xffb057).opacity(0.35)).text_color(c("txt3")).when(mini, |d| d.opacity(0.6))
             } else {
@@ -194,14 +208,14 @@ fn on_card(base: Stateful<Div>, words: Words, mini: bool) -> Stateful<Div> {
         })
         .map(|d| {
             if mini {
-                return d.child(ROCKET);
+                return d.child(rocket());
             }
             let said = match text {
                 Some(text) => text,
                 None if stranger => orbiterm_ui::tagged::plain(&t("messages.fired.fireBack"), &[]).trim().to_owned(),
                 None => t("attack.fireBack"),
             };
-            d.child(format!("{ROCKET} {said}")).children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
+            d.child(rocket()).child(said).children(small.map(|s| div().text_size(u(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(if dim { c("txt3") } else { amber }).child(format!("\u{b7} {s}"))))
         })
 }
 
@@ -232,7 +246,7 @@ impl RenderOnce for Shield {
             return div().into_any_element();
         }
         let min = m.world.orb.shield_min.filter(|n| *n > 0).unwrap_or(30);
-        let color = c("accent-pale");
+        let color = c(hand::either("accent-pale", "green"));
         div()
             .id("shield")
             .flex()
@@ -245,7 +259,7 @@ impl RenderOnce for Shield {
             .text_size(u(12.0))
             .text_color(color)
             .tooltip(tip(tp("attack.shield.tip", &[("min", &min.to_string())])))
-            .child(orbiterm_ui::icon(SHIELD, 13.0 / orbiterm_ui::TEXT, color))
+            .child(orbiterm_ui::icon(SHIELD, hand::either(13.0, 16.0) / orbiterm_ui::TEXT, color))
             .child(tp("attack.shielded", &[("time", &mmss(left))]))
             .into_any_element()
     }

@@ -13,6 +13,7 @@ use orbiterm_env::files::Kind;
 use orbiterm_env::kit::os_key;
 use orbiterm_env::{EnvSync, files};
 use orbiterm_ui::ask;
+use orbiterm_ui::hand::{self, Looks, Pieces};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::{c, ca, hair, layer, mix, one_line, shape, sysmono as mono, tip};
 use std::cell::Cell;
@@ -22,7 +23,7 @@ use std::sync::Arc;
 mod bands;
 mod list;
 mod strip;
-use list::centred;
+use list::{centred, quiet};
 
 /// The view wants the terminal back.
 pub struct Closed;
@@ -384,6 +385,11 @@ impl EnvEditor {
     }
 }
 
+/// What the view stands on: the code's own ground, or the window's where the theme draws everything on one.
+fn ground() -> Hsla {
+    if hand::own() { c("bg") } else { c("code-bg") }
+}
+
 impl Render for EnvEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bands: Vec<_> = self.st.bands.clone().iter().enumerate().map(|(i, b)| self.band(i, b, cx)).collect();
@@ -425,7 +431,7 @@ impl Render for EnvEditor {
             .flex_col()
             .size_full()
             .overflow_hidden()
-            .bg(c("code-bg"))
+            .bg(ground())
             .map(|d| if cfg!(windows) { d.font_family(kit::sans()).text_size(r(0.8125)) } else { d.rounded(px(6.0)).font_family(mono()).text_size(u(11.5)) })
             .line_height(kit::lines(0.0, 1.45))
             .text_color(c("txt"))

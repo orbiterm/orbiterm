@@ -1,10 +1,10 @@
 //! The second row of a terminal window's head: the chat's figures and what it does now, and the window's buttons.
 use super::signs::{self, Sign};
-use super::{Facts, act, copies_reply, env_facts, folder, frame, keyed, pin, starred};
+use super::{Facts, act, copies_reply, env_facts, faint, folder, frame, keyed, pin, starred};
 use crate::home::panels::cat_color;
 use crate::hub::Hub;
 use crate::ui::scope::cpx;
-use crate::ui::{self, c, ca, fmt, one_line};
+use crate::ui::{self, c, ca, fmt, hand, one_line};
 use crate::workspace::Workspace;
 use gpui::prelude::*;
 use gpui::*;
@@ -15,18 +15,14 @@ use orbiterm_model::streamer;
 pub(super) fn row(f: &Facts, front: &Facts, per_tab: bool, split: bool, color: Hsla, cx: &mut Context<Workspace>) -> Div {
     // The row's own ground is as high as its buttons; its lines run over them.
     let line = |top: f32, strength: f32| div().absolute().left_0().right_0().top(cpx(top)).h(cpx(1.0)).bg(color.opacity(strength));
-    div()
-        .relative()
-        .flex()
-        .items_center()
-        .gap(cpx(14.0))
-        .h(cpx(30.0))
-        .px(cpx(12.0))
-        .text_size(cpx(10.5))
-        .text_color(c("dim"))
-        .child(div().absolute().left_0().right_0().top(cpx(5.0)).h(cpx(20.0)).bg(black().opacity(0.16)))
-        .child(figures(f, color, per_tab, split))
-        .children(buttons(f, front, per_tab, split, color, cx))
+    let row = div().relative().flex().items_center().gap(cpx(14.0)).h(cpx(30.0)).px(cpx(12.0)).text_size(cpx(10.5)).text_color(faint());
+    let (told, buttons) = (figures(f, color, per_tab, split), buttons(f, front, per_tab, split, color, cx));
+    if hand::own() {
+        return row.child(told).children(buttons).child(line(29.0, 1.0).bg(ui::line()));
+    }
+    row.child(div().absolute().left_0().right_0().top(cpx(5.0)).h(cpx(20.0)).bg(black().opacity(0.16)))
+        .child(told)
+        .children(buttons)
         .child(line(5.0, 0.18))
         .child(line(24.0, 0.35))
 }
@@ -62,7 +58,7 @@ fn figures(f: &Facts, color: Hsla, per_tab: bool, split: bool) -> Div {
 
 fn context_told(b: &SessionBrief) -> Div {
     let light = BoxShadow { color: ca("accent", 0.7), offset: point(px(0.0), px(0.0)), blur_radius: cpx(8.0), spread_radius: px(0.0), inset: false };
-    let bar = context(b, 110.0).child(div().absolute().inset_0().w(relative(share(b))).shadow(vec![light]));
+    let bar = context(b, (110.0, 6.0)).child(div().absolute().inset_0().w(relative(share(b))).shadow(vec![light]));
     let of = if b.ctx_max > 0.0 { format!(" / {}", fmt::tokens(b.ctx_max)) } else { String::new() };
     div().flex().flex_none().items_center().gap(cpx(6.0)).child(t("chat.hud.ctx")).child(bar).child(div().text_color(c("txt")).child(format!("{}{of}", fmt::tokens(b.ctx as f64))))
 }
@@ -71,15 +67,21 @@ fn share(b: &SessionBrief) -> f32 {
     if b.ctx_max > 0.0 { (b.ctx as f64 / b.ctx_max).clamp(0.0, 1.0) as f32 } else { 0.0 }
 }
 
-/// How full the chat's context is, as a bar so many points wide.
-pub fn context(b: &SessionBrief, width: f32) -> Div {
+/// How full the chat's context is, as a bar so many points wide and high.
+pub fn context(b: &SessionBrief, (width, high): (f32, f32)) -> Div {
+    let place = div().relative().flex_none().w(cpx(width));
+    let color = c(if share(b) < 0.5 { "accent" } else if share(b) < 0.8 { "amber" } else { "red" });
+    let rail = if width >= 90.0 { hand::Rail(10.0, 7.0) } else { hand::Rail(4.0, 5.0) };
+    if let Some(bar) = hand::bar(share(b), color, rail) {
+        return place.h(cpx(if hand::blocks() { 7.0 } else { 8.0 })).child(bar);
+    }
     let full = div().h_full().w(relative(share(b))).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0)));
-    div().relative().flex_none().w(cpx(width)).h(cpx(6.0)).bg(white().opacity(0.08)).child(full)
+    place.h(cpx(high)).bg(white().opacity(0.08)).child(full)
 }
 
 pub fn counts(b: &SessionBrief) -> Div {
     let n = |n: i64, color: Hsla| div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(n.to_string());
-    let word = |key: &str, end: &str| div().text_color(c("dim")).child(format!(" {}{end}", t(key)));
+    let word = |key: &str, end: &str| div().text_color(faint()).child(format!(" {}{end}", t(key)));
     div()
         .flex()
         .flex_none()
@@ -106,10 +108,13 @@ fn action(b: &SessionBrief) -> Div {
 
 /// Its last minutes, a bar for each.
 fn bars(values: &[i64], color: Hsla) -> Div {
+    if hand::blocks() {
+        return div().flex_none().w(cpx(96.0)).h(cpx(18.0)).child(hand::dots(values.iter().map(|v| *v as f64).collect(), color, false));
+    }
     let most = values.iter().copied().max().unwrap_or(1).max(1) as f32;
     div().flex().flex_none().items_end().w(cpx(96.0)).h(cpx(18.0)).children(values.iter().map(|v| {
         let high = if *v > 0 { (*v as f32 / most * 16.0).max(3.0) } else { 2.0 };
-        div().flex_1().px(cpx(0.5)).child(div().h(cpx(high)).bg(color.opacity(if *v > 0 { 0.85 } else { 0.18 })))
+        div().flex_1().px(cpx(0.5)).child(div().h(cpx(high)).child(hand::column(color.opacity(if *v > 0 { 0.85 } else { 0.18 }))))
     }))
 }
 
@@ -120,8 +125,14 @@ enum Face {
 
 /// A button of the row: `active` it is filled with its colour, `dot` marks something to look at.
 fn square(id: &'static str, face: Face, active: bool, dot: bool, help: String, color: Hsla) -> Stateful<Div> {
-    let ink = if active { c("ink") } else { c("dim") };
-    let over = if active { c("ink") } else { c("hi") };
+    let (ink, over, ground) = match (hand::own(), active) {
+        (false, true) => (c("ink"), c("ink"), color),
+        (false, false) => (c("dim"), c("hi"), transparent_black()),
+        (true, true) if hand::blocks() => (c("ink"), c("ink"), hand::on()),
+        (true, true) => (hand::on(), hand::on(), hand::pick(0.0)),
+        (true, false) => (c("txt2"), hand::on(), transparent_black()),
+    };
+    let color = if hand::own() && active { hand::on() } else { color };
     let light = BoxShadow { color: color.opacity(if active { 0.6 } else { 0.12 }), offset: point(px(0.0), px(0.0)), blur_radius: cpx(12.0), spread_radius: px(0.0), inset: false };
     let (wide, face) = match face {
         Face::Sign(sign) => (24.0, sign.draw(ink).group_hover(id, |s| s.text_color(over)).into_any_element()),
@@ -137,14 +148,14 @@ fn square(id: &'static str, face: Face, active: bool, dot: bool, help: String, c
         .justify_center()
         .w(cpx(wide))
         .h(cpx(20.0))
-        .when(active, |d| d.bg(color))
+        .bg(ground)
         .text_color(ink)
         .cursor_pointer()
-        .hover(|s| s.text_color(over).shadow(vec![light]))
+        .hover(|s| if hand::own() && !active { s.text_color(over).bg(hand::touch(0.0)) } else { s.text_color(over).shadow(vec![light]) })
         .aria_label(SharedString::from(help.clone()))
         .tooltip(ui::tip(help))
         .child(face)
-        .child(frame(color.opacity(if active { 1.0 } else { 0.4 })).group_hover(id, |s| s.border_color(color)))
+        .child(frame(color.opacity(if active { 1.0 } else { hand::either(0.4, 0.55) })).group_hover(id, |s| s.border_color(color).text_color(color)))
         .when(dot, |d| d.child(div().absolute().top(cpx(-2.0)).right(cpx(-2.0)).size(cpx(6.0)).rounded_full().bg(c("amber"))))
 }
 

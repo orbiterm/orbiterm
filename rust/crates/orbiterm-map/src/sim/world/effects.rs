@@ -54,7 +54,7 @@ impl World {
         }
     }
     pub(super) fn cat_index(c: &str) -> Option<usize> {
-        CATS.iter().position(|x| x.0 == c)
+        CATS.iter().position(|x| *x == c)
     }
 
     /// One thing the engine saw. `texts` gives the words the map shows (they come from the app's catalogs).
@@ -70,7 +70,7 @@ impl World {
                 self.wire_hit(ev, now);
                 let (Some(n), Some(si)) = (node.clone(), Self::cat_index(&ev.c)) else { return };
                 let labelled = self.bolts.iter().filter(|b| b.label.is_some()).count() < 6;
-                let col = color(CATS[si].1);
+                let col = self.stations[si].col;
                 let text = Self::part_label(ev);
                 let dur = 1100.0 + self.rng.next() as f64 * 450.0;
                 self.bolts.push(Bolt { a: n.clone(), b: Ref::Station(si), col, t0: now, dur, size: 4.4, dir: 1, text: text.clone(), ok: None, label: labelled.then(|| (text, col)) });
@@ -79,8 +79,8 @@ impl World {
                     self.sessions[i].kick = (self.sessions[i].kick + 0.6).min(1.5);
                 }
                 if ev.n == "Agent" || ev.n == "Task" {
-                    self.ripple(n, color(CATS[6].1), 70.0, 1400.0, now, true);
-                    self.float_text(&o, t("orbit.spawn", &[("what", clip(&ev.l, 40))]), color(CATS[6].1), 3400.0, true, now);
+                    self.ripple(n, self.stations[AGENT].col, 70.0, 1400.0, now, true);
+                    self.float_text(&o, t("orbit.spawn", &[("what", clip(&ev.l, 40))]), self.stations[AGENT].col, 3400.0, true, now);
                 }
             }
             "result" => {

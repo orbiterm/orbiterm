@@ -76,6 +76,11 @@ impl Flame {
         self.params.dress.radius = css_px;
         self
     }
+    /// Burning in cells, as in a terminal's characters: 5 by 7 CSS pixels each with one between, from the upper left.
+    pub fn in_cells(mut self, on: bool) -> Self {
+        self.params.dress.gap = if on { 1.0 } else { 0.0 };
+        self
+    }
     /// Where in the noise it starts (it is random: no two cards burn alike) and, for looking, the one moment to draw, in ms.
     pub fn frozen(mut self, seed: f32, ms: f32) -> Self {
         self.params.seed = Some(seed);
@@ -240,7 +245,7 @@ impl Burn {
         let per = self.per;
         let reach = p.reach_at.as_ref().map_or(p.reach, |f| f(ms)) * per * look.tall;
         let t = self.seed + ms / 1000.0;
-        let draw = Draw { look, reach: [reach, 0.0, 0.0], mound: p.mound, scale: p.scale * per, t, k: self.caught(ms), dress: Dress { radius: p.dress.radius * per, ..p.dress } };
+        let draw = Draw { look, reach: [reach, 0.0, 0.0], mound: p.mound, scale: p.scale * per, t, k: self.caught(ms), dress: Dress { radius: p.dress.radius * per, gap: p.dress.gap * per, ..p.dress } };
         if painter.draw(screen, card, &draw) {
             self.drawn = true;
         }
@@ -259,7 +264,7 @@ impl Burn {
             let p = &self.params;
             let per = self.per;
             let reach = p.reach_at.as_ref().map_or(p.reach, |f| f(600.0)) * per;
-            let mut image = maths::still(w, h, reach, p.scale * per, look(p.hot), self.seed + 1.0, p.mound, Dress { radius: p.dress.radius * per, ..p.dress });
+            let mut image = maths::still(w, h, reach, p.scale * per, look(p.hot), self.seed + 1.0, p.mound, Dress { radius: p.dress.radius * per, gap: p.dress.gap * per, ..p.dress });
             for px in image.pixels_mut() {
                 px.0.swap(0, 2);
             }

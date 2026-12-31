@@ -36,7 +36,7 @@ fn ticker(hub: &Hub) -> impl IntoElement {
     let track = shape::current().flat;
     let label = |text: String| {
         let words = div().flex_none().text_color(c("dim2"));
-        if track { words.text_size(em(0.72)).child(shape::spaced(&shape::upper(&text), 0.1)) } else { words.text_size(em(0.85)).child(text) }
+        if track && !orbiterm_ui::hand::own() { words.text_size(em(0.72)).child(shape::spaced(&shape::upper(&text), 0.1)) } else { words.text_size(em(0.85)).child(text) }
     };
     let (w, h, strength) = if track { (4.0, 12.0, 1.0) } else { (5.0, 11.0, 0.9) };
     div()

@@ -28,6 +28,20 @@ impl Side {
     }
 }
 
+/// A place's number: at its corner, in the two themes with a hand of their own standing in its top line.
+fn number(i: usize) -> Div {
+    let number = div().absolute().font_weight(FontWeight::BOLD).child((i + 1).to_string());
+    if hand::own() {
+        return number.top(px(-8.0)).left(px(8.0)).px(px(5.0)).bg(c("bg")).text_color(c("amber")).text_size(px(11.0)).line_height(px(14.0));
+    }
+    number.top(px(6.0)).left(px(9.0)).text_size(px(8.5)).line_height(tall(&mono(), px(8.5))).text_color(c("dim"))
+}
+
+/// A place's frame on the plain ground, for those two.
+fn on_ground(tile: Stateful<Div>, assigning: bool, lit: bool) -> Stateful<Div> {
+    tile.border_color(if lit { hand::on() } else { orbiterm_ui::line() }).bg(if assigning { hand::pick(0.18) } else { c("bg") })
+}
+
 impl Picker {
     /// The picker's window with the places round it. A press between two of them does nothing, one beside them all leaves.
     pub(super) fn with_places(&self, window_el: Div, (w, h): (f32, f32), calm: bool, cx: &mut Context<Self>) -> Div {
@@ -108,7 +122,7 @@ impl Picker {
                 cx.stop_propagation();
                 this.tile_menu(i, ev.position, window, cx);
             }))
-            .child(div().absolute().top(px(6.0)).left(px(9.0)).text_size(px(8.5)).line_height(tall(&mono(), px(8.5))).font_weight(FontWeight::BOLD).text_color(c("dim")).child((i + 1).to_string()));
+            .child(number(i));
         match &slot {
             Some(s) => self.filled(tile, i, s, assigning, warm, cx),
             None => self.empty(tile, i, assigning, hot, calm),
@@ -124,7 +138,7 @@ impl Picker {
             one_line(text).map(|d| if wide > TILE_W - 26.0 { d.w_full() } else { d.max_w_full() })
         };
         let flash = self.flash.filter(|f| f.0 == i).map_or(0.0, |f| 1.0 - out(part(f.1, 0.0, FLASH)));
-        let seen = |d: Div| d.opacity(if s.missing { 0.4 } else { 1.0 });
+        let seen = |d: Div| d.opacity(if s.missing { hand::either(0.4, 0.6) } else { 1.0 });
         let ground = linear_gradient(
             160.0,
             linear_color_stop(blend(ca("glass-top", 0.92), ca("accent", 0.3), warm), 0.0),
@@ -138,9 +152,14 @@ impl Picker {
             .child(icon(crate::icons::FOLDER_FILL, 0.0, ca("accent", 0.18)).size(px(30.0)))
             .child(div().absolute().inset_0().child(icon(crate::icons::FOLDER_LINE, 0.0, blend(c("accent"), c("hi"), warm)).size(px(30.0))))
             .child(div().absolute().inset_0().flex().items_center().justify_center().pt(px(6.0)).text_size(px(6.5)).line_height(px(8.0)).font_weight(FontWeight::BOLD).text_color(c("accent-soft")).child(">_"));
+        let lit = assigning || (hand::own() && warm > 0.5);
+        let folder = if hand::own() { div().child(icon(crate::icons::FOLDER_LINE, 0.0, if lit { hand::on() } else { c("sky") }).size(px(24.0))) } else { folder };
         tile.map(|d| {
+            if hand::own() {
+                return on_ground(d, assigning, lit);
+            }
             if assigning {
-                return d.border_color(c("accent-soft")).bg(ca("accent", 0.18));
+                return d.border_color(c("accent-soft")).bg(hand::pick(0.18));
             }
             let edge = blend(ca("accent", 0.55), c("accent-soft"), warm).blend(c("hi").opacity(flash));
             let over = div().absolute().inset_0().rounded(px(11.0)).shadow(vec![light]).when(flash > 0.0, |d| d.bg(ca("accent", 0.85 * flash)));
@@ -149,7 +168,11 @@ impl Picker {
         .aria_label(s.display.clone())
         .tooltip(orbiterm_ui::tip(format!("{}{}", s.display, if s.missing { t("picker.tile.missing") } else { String::new() })))
         .child(seen(folder))
-        .child(seen(words(s.name.clone(), 11.0)).text_color(if assigning { c("hi") } else { c("txt") }))
+        .child(seen(words(s.name.clone(), 11.0)).when(hand::own() && s.missing, |d| d.line_through()).text_color(match () {
+            _ if hand::own() && lit => hand::on(),
+            _ if assigning => c("hi"),
+            _ => c("txt"),
+        }))
         .child(seen(words(parent(&s.display), 9.0)).text_size(px(9.0)).line_height(tall(&mono(), px(9.0))).font_weight(FontWeight::NORMAL).text_color(c("dim")))
     }
 
@@ -165,6 +188,11 @@ impl Picker {
             .child(part(ring.with_transformation(Transformation::rotate(percentage(turn)))))
             .child(part(icon(crate::icons::PLUS, 0.0, c("accent")).size(px(26.0))));
         let tip = tp("picker.tile.tip", &[("n", &(i + 1).to_string())]);
+        if hand::own() {
+            let plus = icon(crate::icons::PLUS, 0.0, if live { hand::on() } else { c("accent") }).size(px(16.0));
+            let said = div().text_color(if live { hand::on() } else { c("dim") }).child(t(if assigning { "picker.tile.pick" } else { "picker.tile.add" }));
+            return on_ground(tile, assigning, live).when(!assigning, |d| d.border_dashed()).aria_label(tip.clone()).tooltip(orbiterm_ui::tip(tip)).child(plus).child(said);
+        }
         tile.when(!live, |d| d.border_dashed())
             .border_color(if assigning { c("accent-soft") } else { ca("accent", 0.45) })
             .bg(if assigning {

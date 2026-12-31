@@ -13,7 +13,8 @@ use orbiterm_env::people::{AddCard, AddStage, Ask, Danger, PeopleModel, Who};
 use orbiterm_env::streamer;
 use orbiterm_env::types::OnlyMeFile;
 use orbiterm_ui::menu::{ButtonPlace, Item, Place};
-use orbiterm_ui::{c, ca, one_line, shape, sysmono as mono, tip};
+use orbiterm_ui::hand;
+use orbiterm_ui::{c, one_line, picture, shape, sysmono as mono, tip};
 use std::sync::Arc;
 
 type Model = Arc<PeopleModel>;
@@ -27,7 +28,6 @@ fn on(m: &Model, f: impl Fn(&Model) + 'static) -> impl Fn(&ClickEvent, &mut Wind
 pub(crate) fn pane(m: &Model, share: &str, page: &mut HubPage, window: &Window, cx: &mut Context<HubPage>) -> AnyElement {
     let Some(st) = m.state() else { return div().into_any_element() };
     let can_add = st.manager && st.adding.is_none();
-    let title = |d: Div| d.px(r(0.25)).pb(r(0.625));
     let [inside, waiting] = &mut page.left;
     let key = |w: &Who| w.person.id.clone();
     let inside = inside.rows(share, &st.inside, key, window, cx);
@@ -36,31 +36,32 @@ pub(crate) fn pane(m: &Model, share: &str, page: &mut HubPage, window: &Window, 
     let mut rows = |all: &[(Who, kit::Stands)], from: usize| -> Vec<AnyElement> { all.iter().enumerate().map(|(i, (w, how))| kit::leaves(row(m, from + i, i + 1 == all.len(), w, cx), *how, 3.5)).collect() };
     let (inside, waiting) = (rows(&inside, 0), rows(&waiting, first));
     let adding = st.adding.as_ref().map(|a| add_card(m, a, page, window, cx));
+    // With nothing to add, the list's name stands in its own line where the theme puts it there.
+    let none = adding.is_none() && hand::characters();
     let adding = if cfg!(windows) {
         div().children(adding.map(|a| kit::risen("people-adding", Move::Glide(0.24), 0.0, a))).into_any_element()
     } else {
         kit::unfold("people-adding", adding.is_some(), Move::Out(0.24), kit::Opens::Rises, move |_| div().children(adding).into_any_element()).into_any_element()
     };
     div()
-        .child(
-            title(div().flex().items_center().gap(r(0.75)).min_h(r(1.75)))
-                .child(kit::section(t(if cfg!(windows) { "env.hub.tab.people" } else { "env.share.manage.people" }), Some(st.inside.len().to_string()), false, false).flex_1())
-                .when(can_add, |d| d.child(btn("people-add", t("env.people.add"), Kind::Primary, Size::Sm).icon(icons::PERSON_ADD).click(on(m, |m| m.set_adding(true))))),
-        )
-        .child(adding)
-        .child(kit::card(inside))
+        .child(kit::listed(
+            0.0,
+            kit::section(t(if cfg!(windows) { "env.hub.tab.people" } else { "env.share.manage.people" }), Some(st.inside.len().to_string()), false, false),
+            can_add.then(|| btn("people-add", t("env.people.add"), Kind::Primary, Size::Sm).icon(icons::PERSON_ADD).click(on(m, |m| m.set_adding(true))).into_any_element()),
+            (!none).then_some(adding),
+            kit::card(inside),
+        ))
         // With the last of them the whole part goes, at once.
-        .when(many > 0, |d| {
-            d.child(title(kit::section(t("env.share.manage.waiting"), Some(many.to_string()), false, false).pt(r(1.75)))).child(kit::card(waiting))
-        })
+        .when(many > 0, |d| d.child(kit::listed(1.75, kit::section(t("env.share.manage.waiting"), Some(many.to_string()), false, false), None, None, kit::card(waiting))))
         .when(!st.manager, |d| d.child(kit::note(icons::INFO, tp("env.people.notManager", &[("name", &st.owner_name)])).px(r(0.25)).pt(r(0.625))))
         .when(!st.only_me.is_empty(), |d| {
-            d.child(
-                title(div().flex().items_center().gap(r(0.75)).pt(r(1.75)))
-                    .child(kit::section(t("env.share.manage.onlyMe.title"), None, false, false).flex_1())
-                    .child(one_line(t("env.people.onlyMe.sub")).text_size(r(0.75)).text_color(c("txt3"))),
-            )
-            .child(kit::card(st.only_me.iter().enumerate().map(|(i, f)| only_me(m, i, f, cx)).collect()))
+            d.child(kit::listed(
+                1.75,
+                kit::section(t("env.share.manage.onlyMe.title"), None, false, false),
+                Some(one_line(t("env.people.onlyMe.sub")).text_size(r(0.75)).text_color(c("txt3")).into_any_element()),
+                None,
+                kit::card(st.only_me.iter().enumerate().map(|(i, f)| only_me(m, i, f, cx)).collect()),
+            ))
             .child(kit::note(icons::INFO, t("env.people.onlyMe.note")).px(r(0.25)).pt(r(0.625)))
         })
         .child(danger(m, &st.danger).mt(r(1.75)))
@@ -160,9 +161,9 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
                         .flex()
                         .items_baseline()
                         .gap(r(0.375))
-                        .child(one_line(w.person.name.clone()).text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(if waits { c("txt") } else { c("hi") }))
+                        .child(one_line(w.person.name.clone()).text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(if waits { c("txt") } else { kit::name_ink() }))
                         .children(tag.map(|tag| div().flex_none().font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(r(0.6875)).text_color(c("txt3")).child(tag)))
-                        .when(w.me, |d| d.child(div().flex_none().text_size(r(0.6875)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(t("env.kit.you")))),
+                        .when(w.me, |d| d.child(div().flex_none().text_size(r(0.6875)).font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::NORMAL)).text_color(hand::either(c("accent-soft"), c("accent"))).child(t("env.kit.you")))),
                 )
                 .child(
                     div()
@@ -171,7 +172,7 @@ fn row(m: &Model, i: usize, last: bool, w: &Who, cx: &mut Context<HubPage>) -> A
                         .gap(r(0.375))
                         .pt(r(0.1875))
                         .child(kit::role_chip(w.role))
-                        .children(w.detail.as_ref().map(|d| one_line(d.render()).text_size(r(0.75)).text_color(c("txt2")))),
+                        .children(w.detail.as_ref().map(|d| one_line(d.render()).text_size(r(0.75)).text_color(hand::either(c("txt2"), c("txt3"))))),
                 )
                 .children(w.error.as_ref().map(|e| {
                     div()
@@ -308,11 +309,14 @@ fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> An
                 .rounded(r(0.25))
                 .cursor(shape::pointer())
                 .tab_index(0)
-                .focus_visible(|s| s.bg(ca("accent", 0.3)))
-                .hover(|s| s.bg(ca("accent", 0.18)))
+                .focus_visible(|s| s.bg(hand::touch(0.3)))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(move |_, _, _| m.set_only_me(&path, &name, false))
-                .child(ic(icons::CROSS, os(0.5625, 0.6875), c("txt3"))),
+                .map(|d| match hand::own() {
+                    // The sign takes the colour of what it stands in.
+                    true => d.text_color(c("txt3")).hover(|s| s.text_color(c("red"))).child(picture(icons::CROSS).size(r(0.75))),
+                    false => d.hover(|s| s.bg(hand::touch(0.18))).child(ic(icons::CROSS, os(0.5625, 0.6875), c("txt3"))),
+                }),
         )
     });
     div()
@@ -327,14 +331,14 @@ fn only_me(m: &Model, i: usize, f: &OnlyMeFile, cx: &mut Context<HubPage>) -> An
                 .items_center()
                 .gap(r(0.4375))
                 .child(ic(icons::DOC, os(0.75, 0.875), c("txt2")))
-                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&f.path), c("txt"), c("txt"))))
+                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&f.path), hand::either(c("txt"), c("txt3")), hand::either(c("txt"), c("sky")))))
                 .children(keep),
         )
         .map(|d| {
             if f.mine.is_empty() {
                 d.child(div().text_size(r(0.75)).text_color(c("txt3")).child(t("env.people.onlyMe.none")))
             } else {
-                d.child(div().flex().flex_wrap().gap(r(0.375)).children(names))
+                d.child(div().flex().flex_wrap().gap(r(0.375)).when(hand::own(), |d| d.gap_x(r(1.0))).children(names))
             }
         })
         .into_any_element()
@@ -355,7 +359,7 @@ fn danger(m: &Model, d: &Danger) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(d.label.render()))
+                .child(div().text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(kit::name_ink()).child(d.label.render()))
                 .child(div().pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3")).child(kit::sentence(d.text.render()))),
         )
         .child(btn("end", d.label.render(), Kind::Danger, Size::Sm).icon(icon).click(on(m, move |m| m.set_ask(Some(ask.clone())))));

@@ -9,7 +9,8 @@ use crate::{hex, rgb, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
-use orbiterm_ui::{TEXT, notice};
+use orbiterm_ui::{TEXT, c, ca, notice};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::tagged::plain;
 
@@ -49,17 +50,23 @@ impl Render for Alarm {
         let pulse = ease_in_out(if beat > 1.0 { 2.0 - beat } else { beat });
         let sign = if (ms / 250.0) as i64 % 2 == 1 { 0.2 } else { 1.0 };
         window.request_animation_frame();
-        let red = hex(0xff2e2e);
-        let size = u(40.0).to_pixels(window.rem_size()).as_f32();
+        let own = hand::own();
+        let red = if own { c("red") } else { hex(0xff2e2e) };
+        let size = u(hand::either(40.0, 32.0)).to_pixels(window.rem_size()).as_f32();
         let mut big = |place, text: String| {
             let light = Shade::new(size * 0.45, rgb(255, 40, 40).opacity(0.9));
             let look = || Look { family: orbiterm_ui::mono(), size, weight: FontWeight::EXTRA_BOLD, apart: 0.22, tall: 1.1, shades: vec![light], blur: 0.0, fine: 1.0 };
-            self.shelf.words(("alarm", place), &[(text, hex(0xff4d4d))], look, size, window).view(Pose::default())
+            self.shelf.words(("alarm", place), &[(text, if own { red } else { hex(0xff4d4d) })], look, size, window).view(Pose::default())
         };
         let (mark, danger) = (big(0, "\u{26A0}\u{fe0e}".into()), big(1, format!(" {}", t("messages.danger.big"))));
         let edge: Hsla = Rgba { r: 1.0, g: (46.0 + 92.0 * pulse) / 255.0, b: (46.0 + 92.0 * pulse) / 255.0, a: 1.0 }.into();
         let button = |id: &'static str, key: &str, main: bool| {
             let label = t(key);
+            if own {
+                let key = div().id(id).flex().items_center().justify_center().h(u(30.0)).min_w(u(104.0)).px(u(14.0)).border_1().border_color(transparent_black()).cursor(pointer()).text_size(u(12.0)).font_weight(FontWeight::BOLD);
+                let key = key.text_color(if main { red } else { c("txt2") }).as_key().hover(|s| if main { s.bg(ca("red", 0.14)) } else { s.as_key_over() });
+                return key.aria_label(label.clone()).child(label);
+            }
             div()
                 .id(id)
                 .flex()
@@ -106,9 +113,11 @@ impl Render for Alarm {
                         BoxShadow { inset: true, ..notice::light(rgb(255, 30, 30).opacity(0.2 + 0.15 * pulse), 30.0 + 10.0 * pulse) },
                     ])
                     .text_color(hex(0xf5e0e0))
+                    // Its frame blinks.
+                    .when(own, |d| d.border_1().shadow(Vec::new()).as_sheet(if beat.fract() >= 0.5 { c("warn") } else { red }))
                     .aria_label(format!("{} {line}", t("messages.danger.big")))
                     .child(div().flex().child(mark.opacity(sign)).child(danger))
-                    .child(div().mt(u(10.0)).text_size(u(14.0)).line_height(relative(1.45)).text_center().text_color(hex(0xffd6d6)).child(line))
+                    .child(div().mt(u(10.0)).text_size(u(hand::either(14.0, 12.0))).line_height(relative(1.45)).text_center().text_color(if own { c("hi") } else { hex(0xffd6d6) }).child(line))
                     .child(
                         div()
                             .flex()

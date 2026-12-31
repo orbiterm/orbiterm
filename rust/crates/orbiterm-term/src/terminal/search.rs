@@ -1,4 +1,6 @@
 //! The find bar: at the terminal's top right, on the Mac SwiftTerm's and on Windows the terminal page's.
+pub(super) mod own;
+
 use super::*;
 use orbiterm_base::t;
 
@@ -169,11 +171,27 @@ impl TerminalView {
 
     pub(super) fn find_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let input = self.finder.input.clone().filter(|_| self.finder.open)?;
+        if let Some(look) = own::Look::of_theme() {
+            return Some(self.own_bar(look, input, window, cx).into_any_element());
+        }
         Some(if cfg!(windows) { self.windows_bar(input, window, cx).into_any_element() } else { self.mac_bar(input, window, cx).into_any_element() })
     }
 
     fn bar(&self) -> Stateful<Div> {
         div().id("find").absolute().flex().items_center().occlude().cursor_default().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    }
+
+    /// Which one is in front and of how many, and whether there is none.
+    fn counted(&self) -> (String, bool) {
+        let empty = self.finder.needle.is_none();
+        let (front, total) = self.finder.count;
+        let count = match front {
+            _ if empty => String::new(),
+            _ if total == 0 => t("chat.find.noMatch"),
+            Some(front) => format!("{}/{total}", front + 1),
+            None => format!("{total}{}", if total >= vt::MOST { "+" } else { "" }),
+        };
+        (count, !empty && total == 0)
     }
 
     fn windows_bar(&self, input: Entity<InputState>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -183,14 +201,7 @@ impl TerminalView {
             input.set_editor_style(InputEditorStyle { foreground: hi, muted_foreground: dim, background: gpui::transparent_black(), selection: accent.opacity(0.45), caret: hi, ..Default::default() });
         });
         let focused = input.read(cx).focus_handle(cx).is_focused(window);
-        let empty = self.finder.needle.is_none();
-        let (front, total) = self.finder.count;
-        let count = match front {
-            _ if empty => String::new(),
-            _ if total == 0 => t("chat.find.noMatch"),
-            Some(front) => format!("{}/{total}", front + 1),
-            None => format!("{total}{}", if total >= vt::MOST { "+" } else { "" }),
-        };
+        let (count, none) = self.counted();
         let button = |id: &'static str, lines, hint: &'static str| {
             div()
                 .id(id)
@@ -239,7 +250,7 @@ impl TerminalView {
                     .bg(gpui::black().opacity(0.35))
                     .child(Input::new(&input)),
             )
-            .child(div().flex_none().min_w(px(54.0)).text_right().whitespace_nowrap().text_size(px(10.5)).text_color(if !empty && total == 0 { color("red") } else { dim }).child(count))
+            .child(div().flex_none().min_w(px(54.0)).text_right().whitespace_nowrap().text_size(px(10.5)).text_color(if none { color("red") } else { dim }).child(count))
             .child(button("find-prev", UP, "chat.find.prev").on_click(cx.listener(|this, _, _, cx| this.find(true, false, cx))))
             .child(button("find-next", DOWN, "chat.find.next").on_click(cx.listener(|this, _, _, cx| this.find(false, false, cx))))
             .child(button("find-close", CROSS, "chat.find.close").on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))))
@@ -247,6 +258,7 @@ impl TerminalView {
 
     /// A tick with its name: it changes how the finder looks, and looks again.
     fn tick(&self, id: &'static str, name: String, hint: &'static str, on: bool, flip: fn(&mut vt::Look), cx: &mut Context<Self>) -> Stateful<Div> {
+        let own = own::Look::of_theme().map(|look| look.tick(on));
         let square = div().flex().items_center().justify_center().size(px(14.0)).rounded(px(4.0)).text_color(gpui::white());
         div()
             .id(id)
@@ -255,7 +267,7 @@ impl TerminalView {
             .items_center()
             .gap(px(4.0))
             .text_size(px(11.0))
-            .child(if on { square.bg(gpui::rgb(BLUE)).child(sign(TICK, 11.0, 1.6)) } else { square.bg(white(0.1)) })
+            .child(own.unwrap_or_else(|| if on { square.bg(gpui::rgb(BLUE)).child(sign(TICK, 11.0, 1.6)) } else { square.bg(white(0.1)) }))
             .child(name)
             .tooltip(move |_, cx| cx.new(|_| Hint(t(hint).into())).into())
             .on_click(cx.listener(move |this, _, _, cx| {

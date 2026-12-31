@@ -1,6 +1,7 @@
 //! What lies over a window: a sheet with a screen of its own in the middle, and short notes at the bottom.
 
 use super::{backdrop::{self, BackdropExt}, c, ca, ease, em, mono, crt::{Crt, OFF, crt}, scope::{self, cpx}};
+use super::hand::{self, Looks};
 use gpui::prelude::*;
 use gpui::*;
 use std::time::{Duration, Instant};
@@ -291,7 +292,8 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
                     .items_center()
                     .justify_center()
                     .p(em(2.0))
-                    .bg(if s.deep { ca("deep", s.veil.0) } else { black().opacity(s.veil.0) })
+                    .bg(hand::dimmed(if s.deep { ca("deep", s.veil.0) } else { black().opacity(s.veil.0) }))
+                    .children(hand::veil())
                     .font_family(mono())
                     // The pages' dialogs close on the press, the others on the click.
                     .map(|d| match s.screen {
@@ -338,6 +340,7 @@ fn said(t: &Toast) -> AnyElement {
         .border_1()
         .border_color(c("accent-soft"))
         .bg(ca("surface", 0.8))
+        .as_float()
         .text_color(c("txt"))
         .text_size(em(1.0))
         .line_height(relative(1.35))
@@ -365,6 +368,9 @@ pub fn dialog_ground_solid(d: Div, corner: Pixels) -> Div {
 }
 
 fn ground(d: Div, a: f32, r: Pixels) -> Div {
+    if hand::own() {
+        return hand::window_ground(d.relative());
+    }
     let stop = |color: Hsla, at: f32| linear_color_stop(color, at);
     // (`overflow_hidden` cuts to a rectangle.)
     d.relative().overflow_hidden().child(

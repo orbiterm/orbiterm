@@ -1,7 +1,7 @@
 //! The head of a terminal window, and its first row: the chat's name and title, and what it is doing.
 use super::{Facts, dark_second, figures, names, signs, status_color, status_label, ticks, waits_for};
 use crate::ui::scope::cpx;
-use crate::ui::{self, c, ca, fmt, glow, one_line, shape};
+use crate::ui::{self, c, ca, fmt, glow, hand, one_line, shape};
 use crate::workspace::Workspace;
 use crate::{accounts, native, ride, windrag, worktrees};
 use gpui::prelude::*;
@@ -36,15 +36,18 @@ fn moves_window(row: Div, cx: &mut Context<Workspace>) -> Div {
 fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> Div {
     let (name, title) = names(f);
     let narrow = f.width * ui::TEXT < 640.0;
+    let letter = name.chars().next().map_or_else(|| "?".into(), |l| shape::upper(&l.to_string()));
     let (worktree, account, ship) = (worktrees::chip(f, narrow, cx), accounts::chip(front, narrow, cx), worktrees::button(f, cx));
     let name = (!(narrow && worktree.is_some())).then(|| fmt::clip(&name, 40));
     let row = div().relative().flex().items_center().gap(cpx(8.0)).h(cpx(32.0)).px(cpx(12.0)).text_size(cpx(12.0));
     // Where the branch and the title are both too long, each has about half of what the rest leaves (a letter is 7.2 wide). Windows
     // gives the branch what it needs, up to two fifths of the row.
     let width = f.width * ui::TEXT;
-    let half = (width - 372.0 - 7.2 * name.as_ref().map_or(0, |n| n.chars().count()) as f32) / 2.0;
+    let (own, letter_wide) = (hand::own(), if hand::blocks() { 10.1 } else { 7.2 });
+    let rest = 372.0 + if own && !narrow { accounts::chip_room(&front.session, cx) } else { 0.0 };
+    let half = (width - rest - letter_wide * name.as_ref().map_or(0, |n| n.chars().count()) as f32) / 2.0;
     let title_room = if cfg!(windows) { 0.0 } else { (7.25 * title.chars().count() as f32).min(half).max(0.0) };
-    let worktree = worktree.map(|chip| if cfg!(windows) { pressed(chip).max_w(cpx(width * 0.4)) } else { pressed(chip).flex_shrink(1.0).min_w_0() });
+    let worktree = worktree.map(|chip| if cfg!(windows) { pressed(chip).max_w(cpx(width * 0.4)) } else { pressed(chip).flex_shrink(1.0).min_w_0().when(own, |d| d.overflow_hidden()) });
     // MUR47: its mark in place of the hexagon, the name in stencil on the walnut.
     let (row, line) = match (shape::title_ground(), shape::current().stamp) {
         (Some(ground), Some(mark)) => {
@@ -62,6 +65,16 @@ fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> 
                 .child(div().flex_none().text_color(hi.opacity(0.6)).child("\u{b7}"));
             (row, shadowed(hi, 0.6, move || one_line(title.clone())))
         }
+        _ if own => {
+            let row = row
+                .child(div().absolute().left_0().right_0().bottom_0().h(cpx(1.0)).bg(ui::hair()))
+                .child(own_mark(letter, color))
+                .children(name.map(|name| own_name(&name)))
+                .children(worktree)
+                .children(account.map(pressed))
+                .child(div().flex_none().text_color(c("dim2")).child("\u{b7}"));
+            (row, one_line(title).text_color(c("hi")))
+        }
         _ => {
             let row = row
                 .child(light(color))
@@ -74,6 +87,21 @@ fn title(f: &Facts, front: &Facts, color: Hsla, cx: &mut Context<Workspace>) -> 
         }
     };
     row.child(line.flex_1().min_w(cpx(title_room)).mr(cpx(16.0))).children(ship.map(pressed)).child(pill(f, color))
+}
+
+/// What stands for the chat in the two themes with a hand of their own: its hexagon, or its first letter on the state's colour.
+fn own_mark(letter: String, color: Hsla) -> Div {
+    if hand::blocks() {
+        let square = div().flex().flex_none().items_center().justify_center().w(cpx(18.0)).h(cpx(16.0)).bg(color).text_color(c("ink"));
+        return square.font_family(ui::mono()).text_size(cpx(11.0)).font_weight(FontWeight::BOLD).child(letter);
+    }
+    ui::glyphs::sign("hex", "\u{2b21}", 16.0).text_color(color)
+}
+
+fn own_name(name: &str) -> Div {
+    let name = shape::upper(name);
+    let words = div().flex_none().font_family(ui::mono()).font_weight(FontWeight::BOLD);
+    if hand::blocks() { words.text_color(c("hi")).child(shape::spaced(&name, 0.24)) } else { words.text_color(c("accent")).child(name) }
 }
 
 /// Something in the title row that is pressed itself: the window isn't dragged by it.
@@ -124,6 +152,12 @@ fn pill(f: &Facts, color: Hsla) -> Stateful<Div> {
         .font_weight(FontWeight::BOLD)
         .when_some(waits_for(f), |d, w| d.tooltip(ui::tip(w)));
     let spacing = 1.2 / 10.5;
+    if hand::own() {
+        let k = if status == "waiting" && dark_second(now) { 0.45 } else { 1.0 };
+        let filled = hand::blocks() || status == "waiting";
+        let pill = if filled { ui::faded(pill, color, c("ink"), c("code-bg"), k) } else { pill.px_0().text_color(hand::letters(color)) };
+        return pill.child(shape::spaced(&words, spacing));
+    }
     let framed = |pill: Stateful<Div>, color: Hsla| pill.child(super::frame(color).rounded(cpx(3.5)));
     let around = |light: f32| vec![BoxShadow { color: color.opacity(light), offset: point(px(0.0), px(0.0)), blur_radius: cpx(16.0), spread_radius: px(0.0), inset: false }];
     if status == "waiting" {

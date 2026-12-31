@@ -8,9 +8,9 @@ impl ShipSheet {
         let lines = |text: String, color: &str| Piece { color: Some(c(color)), family: Some(mono()), scale: Some(0.92), ..piece(text) };
         let text = vec![
             piece(format!("{} \u{00b7} {} \u{00b7} ", pl(d.s.ahead as usize, "commit"), pl(d.s.files as usize, "file"))),
-            lines(format!("+{}", d.s.add), "accent-soft"),
+            lines(format!("+{}", d.s.add), hand::either("accent-soft", "green")),
             piece(" ".into()),
-            lines(format!("\u{2212}{}", d.s.del), "red-soft"),
+            lines(format!("\u{2212}{}", d.s.del), hand::either("red-soft", "red")),
             piece(" \u{00b7}\u{00a0}".into()),
         ];
         let f = self.stops.get("changes", true, cx);
@@ -64,7 +64,7 @@ impl ShipSheet {
         if !self.busy() {
             self.stops.add(focus.clone());
         }
-        let field = field(focus.is_focused(window), false).h(u(36.0)).px(u(12.0)).text_size(u(14.0)).line_height(line::normal(&shape::sans(), 14.0));
+        let field = field(focus.is_focused(window), false).h(u(hand::either(36.0, 28.0))).px(u(if hand::characters() { 6.0 } else { 12.0 })).when(hand::characters(), |d| d.children(crate::own::prompt())).text_size(u(14.0)).line_height(line::normal(&shape::sans(), 14.0));
         field.when(self.busy(), |d| d.opacity(0.7)).child(div().flex_1().min_w_0().child(Input::new(&self.line))).into_any_element()
     }
 
@@ -85,7 +85,7 @@ impl ShipSheet {
                 this.enter(window, cx);
             }
         }));
-        let corner = div().id("area-corner").absolute().right_0().bottom_0().cursor_ns_resize().child(art(CORNER, 16.0, black().opacity(0.45)));
+        let corner = div().id("area-corner").absolute().right_0().bottom_0().cursor_ns_resize().child(art(CORNER, 16.0, hand::either(black().opacity(0.45), c("dim"))));
         let corner = corner.on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
             this.pull = Some(ev.position.y - cpx(this.area));
@@ -102,7 +102,7 @@ impl ShipSheet {
             body.push(self.opened(d, *number, url, page.has_workflows, cx));
             let f = self.stops.get("go", true, cx);
             let foot = foot().child(self.cancel_btn("ship.done", cx));
-            let open = btn("go", Btn::Go, Some(art(OUT, 12.8, c("ink")).into_any_element()), t("ship.openOnGitHub"), &f, false).child(enter_key());
+            let open = btn("go", Btn::Go, Some(art(OUT, 12.8, hand::either(c("ink"), hand::main_ink())).into_any_element()), t("ship.openOnGitHub"), &f, false).child(enter_key());
             return (body, foot.child(open.on_click(Self::press(cx, |this, _, cx| this.open_pr(cx)))).into_any_element());
         }
         let busy = self.busy();
@@ -208,20 +208,21 @@ impl ShipSheet {
             .pr(u(8.0))
             .rounded(u(6.4))
             .border_1()
-            .border_color(ca("accent", 0.38))
-            .bg(black().opacity(0.34))
+            .border_color(hand::rim(0.38))
+            .bg(hand::well(0.34))
             .text_color(c("hi"))
             .font_family(mono())
             .line_height(line::normal(&mono(), 13.0))
             .focus_visible(|s| s.shadow(focus_ring()))
-            .child(art(BRANCH, 12.8, c("accent-soft")))
+            .when(hand::own(), |d| d.h(u(26.0)).text_size(u(12.0)).text_color(c("violet")).border_color(transparent_black()).as_key())
+            .child(art(BRANCH, hand::either(12.8, 16.0), c(hand::either("accent-soft", "violet"))))
             .child(d.nm(&self.into))
             .child(art(DOWN, 10.0, c("txt3")));
         let pop = with_tip(pop, &t("ship.field.intoTip")).map(|x| {
             if busy {
                 return x.opacity(0.7);
             }
-            x.cursor(shape::pointer()).hover(|s| s.border_color(c("accent-soft"))).on_click(cx.listener(|this, _, window, cx| {
+            x.cursor(shape::pointer()).hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent-soft")) }).on_click(cx.listener(|this, _, window, cx| {
                 cx.stop_propagation();
                 this.open_into(window, cx);
             }))
@@ -234,7 +235,7 @@ impl ShipSheet {
     fn into_menu(&self, d: &Data, page: &CreatePage, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows = page.into.iter().zip(&self.rows).enumerate().map(|(i, (name, focus))| {
             let on = *name == self.into;
-            let lit = |s: StyleRefinement| s.bg(ca("accent", 0.16)).text_color(c("hi"));
+            let lit = |s: StyleRefinement| s.bg(hand::touch(0.16)).text_color(c("hi"));
             div()
                 .id(("into", i))
                 .role(Role::ListBoxOption)
@@ -252,7 +253,8 @@ impl ShipSheet {
                 .when(on, |x| x.font_weight(FontWeight::SEMIBOLD))
                 .hover(lit)
                 .focus_visible(lit)
-                .child(art(BRANCH, 12.0, c("accent-soft")))
+                .when(on && hand::own(), |x| x.as_picked())
+                .child(art(BRANCH, hand::either(12.0, 16.0), c(hand::either("accent-soft", "violet"))))
                 .child(d.nm(name))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -271,8 +273,9 @@ impl ShipSheet {
             .min_w(u(192.0))
             .rounded(u(8.0))
             .border_1()
-            .border_color(ca("accent", 0.42))
-            .shadow(vec![BoxShadow { color: black().opacity(0.5), offset: point(px(0.0), cpx(12.0)), blur_radius: cpx(32.0), spread_radius: px(0.0), inset: false }])
+            .border_color(hand::rim(0.42))
+            .as_float()
+            .when(!hand::own(), |d| d.shadow(vec![BoxShadow { color: black().opacity(0.5), offset: point(px(0.0), cpx(12.0)), blur_radius: cpx(32.0), spread_radius: px(0.0), inset: false }]))
             .font_family(mono())
             .line_height(line::normal(&mono(), 13.0))
             .whitespace_nowrap()
@@ -280,7 +283,7 @@ impl ShipSheet {
                 this.menu = false;
                 cx.notify();
             }))
-            .child(ground)
+            .when(!hand::own(), |d| d.child(ground))
             .child(div().id("into-list").flex().flex_col().max_h(u(190.0)).overflow_y_scroll().p(u(4.0)).children(rows))
     }
 

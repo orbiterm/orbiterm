@@ -1,52 +1,53 @@
 //! What the console is drawn with: its fixed colours (the admin plate's: terminal black, cream, orange, like the plate and
-//! DANGER, not themed), its icons, the plate and the choice of a few.
+//! DANGER, not themed but in the two themes with a look of their own), its icons, the plate and the choice of a few.
 
 use crate::common::read_font;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::ease;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::motion::{ms, toward};
-use orbiterm_ui::{down, em, shape};
+use orbiterm_ui::{c, ca, down, em, shape};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::scope::cpx;
 use std::rc::Rc;
 use std::time::Duration;
 
 pub fn bg() -> Hsla {
-    rgb(0x0f0907).into()
+    if hand::own() { transparent_black() } else { rgb(0x0f0907).into() }
 }
 pub fn cream(a: f32) -> Hsla {
-    Hsla::from(rgb(0xfff1de)).opacity(a)
+    if hand::own() { ca("txt", a) } else { Hsla::from(rgb(0xfff1de)).opacity(a) }
 }
 pub fn orange() -> Hsla {
-    rgb(0xff8a1a).into()
+    if hand::own() { c("amber") } else { rgb(0xff8a1a).into() }
 }
 pub fn ink() -> Hsla {
-    rgb(0x1a0d00).into()
+    if hand::own() { c("bg") } else { rgb(0x1a0d00).into() }
 }
 pub fn txt2() -> Hsla {
-    rgb(0xd9c3a8).into()
+    if hand::own() { c("txt2") } else { rgb(0xd9c3a8).into() }
 }
 pub fn txt3() -> Hsla {
-    rgb(0xb39a82).into()
+    if hand::own() { c("txt3") } else { rgb(0xb39a82).into() }
 }
 pub fn amber() -> Hsla {
-    rgb(0xffd23f).into()
+    if hand::own() { c("amber") } else { rgb(0xffd23f).into() }
 }
 pub fn red_text() -> Hsla {
-    rgb(0xff8a8a).into()
+    if hand::own() { orbiterm_ui::mix(c("hi"), c("red"), 0.78) } else { rgb(0xff8a8a).into() }
 }
 pub fn redc(a: f32) -> Hsla {
-    Hsla::from(rgb(0xff4d4d)).opacity(a)
+    if hand::own() { ca("red", a) } else { Hsla::from(rgb(0xff4d4d)).opacity(a) }
 }
 pub fn line() -> Hsla {
-    cream(0.16)
+    if hand::own() { orbiterm_ui::line() } else { cream(0.16) }
 }
 pub fn hair() -> Hsla {
-    cream(0.09)
+    if hand::own() { orbiterm_ui::hair() } else { cream(0.09) }
 }
 pub fn raise() -> Hsla {
-    cream(0.045)
+    if hand::own() { transparent_black() } else { cream(0.045) }
 }
 
 /// The page's rem is 16 px and the app's text 12.5 pt: CSS rem to the kit's em.
@@ -221,7 +222,7 @@ pub fn choice<T: Clone + PartialEq + 'static>(
     focus: &FocusHandle,
     pick: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let pick = Rc::new(pick);
+    let (pick, own) = (Rc::new(pick), hand::own());
     let at = all.iter().position(|(v, _)| v == now).unwrap_or(0);
     let (next, before) = (all[(at + 1) % all.len()].0.clone(), all[(at + all.len() - 1) % all.len()].0.clone());
     let (step, focused) = (pick.clone(), focus.clone());
@@ -249,13 +250,10 @@ pub fn choice<T: Clone + PartialEq + 'static>(
         })
         .flex()
         .flex_none()
-        .p(rem(0.1875))
-        .rounded_full()
-        .bg(cream(0.06))
-        .shadow(vec![ring(line())])
+        .when(!own, |d| d.p(rem(0.1875)).rounded_full().bg(cream(0.06)).shadow(vec![ring(line())]))
         .role(Role::RadioGroup)
         .aria_label(label)
-        .child(div().relative().flex().child(thumb.curve(ease::spring).calm()).children(all.iter().enumerate().map(|(i, (value, text))| {
+        .child(div().relative().flex().when(!own, |d| d.child(thumb.curve(ease::spring).calm())).children(all.iter().enumerate().map(|(i, (value, text))| {
             let on = value == now;
             let (v, pick) = (value.clone(), pick.clone());
             // Every button is as wide as the widest label (a grid of equal columns in main).
@@ -274,7 +272,12 @@ pub fn choice<T: Clone + PartialEq + 'static>(
                 .font_weight(FontWeight::SEMIBOLD)
                 .aria_label(text.clone())
                 .transition(ms(150))
-                .map(|d| if on { d.text_color(cream(1.0)) } else { d.text_color(txt2()).hover(|s| s.text_color(cream(1.0))) })
+                .when(own && i > 0, |d| d.border_l_1().border_color(hair()))
+                .map(|d| match on {
+                    true if own => d.text_color(if heavy { red_text() } else { hand::on() }).as_chosen_word(),
+                    true => d.text_color(cream(1.0)),
+                    false => d.text_color(txt2()).hover(move |s| if own { s.bg(hand::touch(0.0)).text_color(hand::on()) } else { s.text_color(cream(1.0)) }),
+                })
                 .child(sizer)
                 .child(div().absolute().inset_0().flex().items_center().justify_center().child(text.clone()))
                 .on_click(move |_, window, cx| pick(&v, window, cx))

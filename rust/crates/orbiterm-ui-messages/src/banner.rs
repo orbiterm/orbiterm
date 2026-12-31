@@ -9,6 +9,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::controls::Look;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{c, ca, one_line};
 use std::time::Duration;
 
@@ -92,9 +93,10 @@ impl Render for RequestBanner {
             .h(u(64.0))
             .px(u(12.0))
             .rounded(u(14.0))
-            .border(px(1.5))
+            .border(px(hand::either(1.5, 1.0)))
             .border_color(c("accent"))
             .bg(linear_gradient(170.0, linear_color_stop(c("glass-top"), 0.0), linear_color_stop(c("surface"), 0.55)))
+            .as_float()
             .shadow(vec![
                 BoxShadow { color: black().opacity(0.5), offset: point(px(0.0), px(18.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
                 BoxShadow { color: ca("accent", 0.4), offset: point(px(0.0), px(0.0)), blur_radius: px(34.0), spread_radius: px(0.0), inset: false },
@@ -108,7 +110,7 @@ impl Render for RequestBanner {
                     .flex_col()
                     .gap(u(2.0))
                     .min_w_0()
-                    .child(one_line(tp("cloud.friends.wantsYou", &[("handle", &p.handle())])).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).line_height(u(19.0)).text_color(c("hi")))
+                    .child(one_line(tp("cloud.friends.wantsYou", &[("handle", &p.handle())])).font_weight(FontWeight::SEMIBOLD).when(hand::own(), |d| d.font_weight(FontWeight::BOLD)).text_size(u(14.0)).line_height(u(19.0)).text_color(hand::heading(c("hi"))))
                     .when(!bits.is_empty(), |d| d.child(one_line(bits.join(" · ")).text_size(u(12.0)).line_height(u(16.0)).text_color(c("txt3")))),
             )
             .child(

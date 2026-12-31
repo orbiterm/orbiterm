@@ -1,5 +1,6 @@
 //! The map's camera: where it is, what it sees, the maths of picking, and its flights (home, shake).
 use super::base::*;
+use super::plan::Plan;
 use orbiterm_gpu::glam::{Mat4, Quat, Vec2, Vec3};
 
 pub const FOV: f32 = 40.0;
@@ -40,6 +41,7 @@ pub struct Cam {
     pub dist: f32,
     pub focal: f32,
     pub fit: f32,
+    pub plan: Plan,
     view_proj: Mat4,
 }
 
@@ -57,6 +59,7 @@ impl Default for Cam {
             dist: 1.0,
             focal: 1.0,
             fit: 800.0,
+            plan: Plan::Atom,
             view_proj: Mat4::IDENTITY,
         };
         c.update();
@@ -127,8 +130,11 @@ impl Cam {
         let vf = (FOV / 2.0).to_radians();
         let hf = (vf.tan() * self.aspect()).atan();
         let d_h = (k::STATION_R + 30.0) / (hf.tan() * 0.74);
-        let d_v = (k::ATOM_R + 3.0 * k::ATOM_STEP + k::HEX + 30.0) / (vf.tan() * 0.86);
-        clamp(d_h.max(d_v), 320.0, 2200.0)
+        clamp(d_h.max(self.plan.fit(vf.tan())), 320.0, 2200.0)
+    }
+    /// Where the default view is seen from.
+    pub fn home(&self) -> Vec3 {
+        Cam::view_at(self.fit, self.plan.polar(), 0.0)
     }
     pub fn view_at(dist: f32, polar: f32, az: f32) -> Vec3 {
         spherical(dist, polar, az)

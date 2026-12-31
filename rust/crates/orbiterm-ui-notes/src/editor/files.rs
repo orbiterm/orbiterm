@@ -9,6 +9,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_notes::attachments::{self, MAX_FILE};
 use orbiterm_notes::document::{Block, Focus};
 use orbiterm_notes::store::Store;
+use orbiterm_ui::hand::{self, Looks};
 use serde_json::{Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -493,7 +494,8 @@ impl NoteEditor {
                 .cursor_pointer()
                 .role(Role::Button)
                 .aria_label(label)
-                .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
+                .when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("txt2")).as_key())
+                .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(ca("accent", 0.6)).text_color(c("hi")) })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         div()
@@ -555,7 +557,7 @@ impl NoteEditor {
             .min_w_0()
             .text_size(px(11.05 * u))
             .line_height(relative(1.35))
-            .text_color(c("dim"))
+            .text_color(c(hand::either("dim", "txt3")))
             .child(div().flex_none().child(format!("{} · {}", kind_text(&name), size_text(f.get("size").and_then(Value::as_u64).unwrap_or(0)))))
             .when_some(note, |d, (n, warn)| d.child(div().flex_none().mx(em(0.3)).child("·")).child(orbiterm_ui::one_line(n).when(warn, |d| d.text_color(c("red")))));
         let row = div()
@@ -563,7 +565,7 @@ impl NoteEditor {
             .items_center()
             .gap(px(10.0 * u))
             .min_w_0()
-            .when(picture.is_none(), |d| d.child(div().flex().flex_none().items_center().justify_center().size(px(28.0 * u)).rounded(px(6.0 * u)).bg(ca("accent", 0.16)).text_color(c("accent")).child(glyph::sign(glyph::PAPER, 16.0))))
+            .when(picture.is_none(), |d| d.child(div().flex().flex_none().items_center().justify_center().size(px(28.0 * u)).rounded(px(6.0 * u)).bg(hand::either(ca("accent", 0.16), transparent_black())).text_color(c(hand::either("accent", "sky"))).child(glyph::sign(glyph::PAPER, 16.0))))
             .child(
                 div()
                     .flex_1()
@@ -587,9 +589,9 @@ impl NoteEditor {
             .px(px(if picture.is_some() { 6.0 } else { 10.0 } * u))
             .rounded(px(8.0 * u))
             .border_1()
-            .border_color(crate::line())
-            .bg(ca("accent", 0.05))
-            .hover(|s| s.border_color(ca("accent", 0.45)))
+            .border_color(hand::either(crate::line(), crate::hair()))
+            .bg(hand::either(ca("accent", 0.05), transparent_black()))
+            .hover(|s| s.border_color(hand::rim(0.45)))
             .when_some(picture, |d, image| {
                 // As big as it is, at most the page's width and 320 px tall.
                 let px_of = image.size(0);

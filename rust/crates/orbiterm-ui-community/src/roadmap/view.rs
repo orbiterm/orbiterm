@@ -10,10 +10,11 @@ use crate::common::{iso_ms, people, upper};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand::{self, Looks, Pieces, State, either};
 use orbiterm_ui::line::{CssFont, holding};
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::shape::spaced;
-use orbiterm_ui::{c, ca, fmt, icon, one_line, panel_numbered};
+use orbiterm_ui::{c, ca, em, fmt, icon, one_line, panel_numbered};
 use std::time::Duration;
 
 const WIDE: f32 = 1240.0;
@@ -116,7 +117,7 @@ impl Roadmap {
                 page = page.child(head).child(centered(self.poll_rows(po, Row::Big, width, cx))).child(centered(div()).child(self.made(po)));
             }
         }
-        let idea = centered(div().mt(p(34.0)).mb(p(18.0)).flex().items_center().justify_between().gap(p(18.0)).px(p(18.0)).py(p(14.0)).rounded(p(12.0)).border_1().border_dashed().border_color(ca("accent", 0.32)))
+        let idea = centered(div().mt(p(34.0)).mb(p(18.0)).flex().items_center().justify_between().gap(p(18.0)).px(p(18.0)).py(p(14.0)).rounded(p(12.0)).border_1().map(|d| if hand::own() { d } else { d.border_dashed() }).border_color(hand::rim(either(0.32, 0.13))))
             .child(rich(&t("roadmap.idea.box"), &[], &IDEA).flex_1())
             .child(self.ghost("idea-box", cx));
         page = page.child(idea);
@@ -136,13 +137,14 @@ impl Roadmap {
             .px(p(16.0))
             .rounded(p(8.0))
             .border_1()
-            .border_color(ca("accent", 0.5))
-            .text_color(c("accent-soft"))
+            .border_color(hand::rim(0.5))
+            .text_color(either(c("accent-soft"), c("accent")))
             .text_size(p(14.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .font_weight(either(FontWeight::SEMIBOLD, FontWeight::BOLD))
+            .as_key()
             .cursor_pointer()
             .aria_label(t("roadmap.idea.btn"))
-            .hover(|s| s.border_color(c("accent")).text_color(c("hi")).shadow(glow(ca("accent", 0.35), 12.0)))
+            .hover(|s| s.border_color(c("accent")).text_color(c("hi")).shadow(glow(ca("accent", 0.35), 12.0)).as_key_over())
             .child(t("roadmap.idea.btn"))
             .on_click(cx.listener(|this, _, window, cx| this.idea(window, cx)))
     }
@@ -155,16 +157,22 @@ impl Roadmap {
         let size = if short { 13.0 } else { 16.0 };
         let dots = div().flex().gap(p(5.0)).children((0..n).map(|i| {
             let on = i < k;
-            div().size(p(11.0)).rounded_full().border(px(1.5)).border_color(c("accent")).when(on, |d| d.bg(c("accent")).shadow(glow(ca("accent", 0.7), 8.0)))
+            div().size(p(11.0)).rounded_full().border(px(either(1.5, 1.0))).border_color(if on { c("accent") } else { either(c("accent"), orbiterm_ui::line()) }).when(on, |d| d.bg(c("accent")).shadow(glow(ca("accent", 0.7), 8.0)))
         }));
         let base = div().flex().when(!short, |d| d.w_full()).items_center().gap(p(if short { 7.0 } else { 9.0 })).mt(p(if short { 0.0 } else { 14.0 })).text_size(p(size)).text_color(c("txt2")).when(!short, |d| d.justify_center());
-        let status = if self.nudge {
+        let status = if hand::own() && short && !self.nudge && !(poll.revealed && k >= n) {
+            // In these letters the words run on after the dots.
+            let said = if k > 0 { count("roadmap.status.more", poll.left()) } else { count("roadmap.status.choose", n) };
+            let rest = t(if poll.revealed { "roadmap.status.toUse" } else { "roadmap.status.toSee" });
+            let word = |w: &str, strong: bool| div().when(strong, |d| d.text_color(c("hi")).font_weight(FontWeight::BOLD)).child(w.to_owned());
+            div().flex().flex_wrap().items_center().gap_x(em(0.6)).text_size(p(size)).text_color(c("txt2")).child(dots).children(said.split(' ').map(|w| word(w, true)).chain(rest.split(' ').map(|w| word(w, false))).collect::<Vec<_>>())
+        } else if self.nudge {
             // A shake of the head, once for every tap too many.
             let line = base.text_color(c("amber")).child(dots.flex_none()).child(div().min_w_0().child(t("roadmap.status.free"))).with_animation(("rm-shake", self.nudges), Animation::new(Duration::from_millis(350)), |d, at| d.relative().left(px(5.0 * -(at * 5.0 * std::f32::consts::PI).sin() * (1.0 - at))));
             div().child(line)
         } else if poll.revealed && k >= n {
             base.text_color(c("green"))
-                .child(icon(CHECK, if short { 15.0 } else { 20.0 } / orbiterm_ui::TEXT, c("green")))
+                .child(icon(CHECK, either(if short { 15.0 } else { 20.0 }, 16.0) / orbiterm_ui::TEXT, c("green")))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(t("roadmap.status.thanks")))
                 .when(!short, |d| d.child(div().text_color(c("txt2")).child(t("roadmap.status.change"))))
         } else {
@@ -218,7 +226,12 @@ impl Roadmap {
                 .transition(ms(150))
                 .when(!it.mine, |d| d.group_hover("opt", |s| s.border_color(c("accent"))))
                 .when(it.mine, |d| d.child(icon(CHECK, (if small { 12.0 } else { 15.0 }) / orbiterm_ui::TEXT, c("ink"))));
-            let title = div().text_color(c("hi")).text_size(p(tsz)).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.35)).child(it.title.clone());
+            let check = match hand::check(it.mine) {
+                // As high as the title's line, so that it stands beside its first one.
+                Some(sign) => div().flex_none().flex().items_center().justify_center().w(p(if small { 24.0 } else { 26.0 })).h(p(cs)).text_size(p(if small { 13.0 } else { 14.0 })).child(sign),
+                None => check,
+            };
+            let title = div().text_color(c("hi")).text_size(p(tsz)).font_weight(either(FontWeight::SEMIBOLD, FontWeight::BOLD)).line_height(relative(1.35)).when(hand::own(), |d| d.group_hover("opt", |s| s.text_color(hand::on()))).child(it.title.clone());
             let why = (!it.why.is_empty() || it.by.is_some()).then(|| {
                 // 64ch of the system's font at the two sizes.
                 let (lines, widest) = if small { (1.4, 484.0) } else { (1.5, 590.0) };
@@ -227,7 +240,11 @@ impl Roadmap {
             });
             let meter = poll.revealed.then(|| {
                 let (high, round) = if small { (6.0, 3.0) } else { (8.0, 4.0) };
-                div().h(p(high)).w_full().rounded(p(round)).overflow_hidden().bg(ca("accent", 0.12)).child({
+                div().h(p(high)).w_full().rounded(p(round)).overflow_hidden().when(!hand::own(), |d| d.bg(ca("accent", 0.12))).child({
+                    if hand::own() {
+                        let own = move |k: f32| hand::bar(k, c(if top { "amber" } else { "accent" }), hand::RAIL).unwrap_or_else(|| div().into_any_element());
+                        return div().size_full().child(toward("far", share as f32, Duration::from_millis(600), own).calm());
+                    }
                     let bar = div().h_full().rounded(p(round)).bg(if top { c("amber") } else { c("accent-soft") });
                     let bar = bar.when(top, |d| d.shadow(glow(ca("amber", 0.5), 8.0)));
                     if grow {
@@ -240,7 +257,7 @@ impl Roadmap {
             let num = poll.revealed.then(|| {
                 let pct = div().text_color(c("hi")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(if small { 14.0 } else { 17.0 })).child(fmt::percent(share, 0));
                 let tail = if top {
-                    div().px(p(7.0)).py(p(1.0)).rounded(p(5.0)).bg(ca("amber", 0.16)).text_color(c("amber")).font_family(orbiterm_ui::mono()).text_size(p(if small { 11.0 } else { 12.0 })).font_weight(FontWeight::EXTRA_BOLD).child(format!("#{rank}"))
+                    div().px(p(7.0)).py(p(1.0)).rounded(p(5.0)).bg(ca("amber", 0.16)).text_color(c("amber")).as_word(c("amber")).font_family(orbiterm_ui::mono()).text_size(p(if small { 11.0 } else { 12.0 })).font_weight(FontWeight::EXTRA_BOLD).child(format!("#{rank}"))
                 } else {
                     div().text_color(c("dim")).text_size(p(bsz)).whitespace_nowrap().child(count("roadmap.votes", it.votes))
                 };
@@ -271,7 +288,7 @@ impl Roadmap {
             };
             let (above, aside, below) = match variant {
                 Row::Big => (17.0, 20.0, 17.0),
-                Row::Column => (10.0, 11.0, 11.0),
+                Row::Column => (10.0, either(11.0, 4.0), 11.0),
                 Row::Across => (10.0, 14.0, 10.0),
             };
             let on = it.mine;
@@ -283,25 +300,31 @@ impl Roadmap {
                 .pt(p(above))
                 .pb(p(below))
                 .rounded(p(12.0))
-                .border_1()
+                .when(!hand::own(), |d| d.border_1())
+                .relative()
                 .cursor_pointer()
                 .aria_label(format!("{}. {}", it.title, t(if it.mine { "roadmap.opt.mine" } else { "roadmap.opt.vote" })))
                 .tooltip(orbiterm_ui::tip(t(if it.mine { "roadmap.opt.mine" } else { "roadmap.opt.vote" })))
                 .map(|d| {
-                    if on && small {
-                        d.border_color(ca("accent", 0.5)).bg(ca("accent", 0.07))
+                    if hand::own() {
+                        let picked = on && hand::blocks();
+                        d.bg(if picked { ca("accent", 0.12) } else { hand::wash(0.035) }).when(picked, |d| d.shadow(edge(ca("accent", 0.6))))
+                    } else if on && small {
+                        d.border_color(orbiterm_ui::hand::rim(0.5)).bg(orbiterm_ui::hand::wash(0.07))
                     } else if on {
-                        d.border_color(c("accent")).bg(ca("accent", 0.12))
+                        d.border_color(c("accent")).bg(orbiterm_ui::hand::pick(0.12))
                     } else {
-                        d.border_color(ca("accent", 0.2)).bg(ca("accent", 0.035))
+                        d.border_color(orbiterm_ui::hand::rim(0.2)).bg(orbiterm_ui::hand::wash(0.035))
                     }
                 })
                 .transition(ms(150))
-                .hover(|s| if on { s } else { s.border_color(ca("accent", 0.6)).bg(ca("accent", 0.07)) })
+                .hover(|s| if hand::own() { if on && hand::blocks() { s } else { s.bg(hand::tile_over()) } } else if on { s } else { s.border_color(orbiterm_ui::hand::rim(0.6)).bg(orbiterm_ui::hand::touch(0.07)) })
                 .child(body)
+                .children(hand::under_row())
                 .on_click(cx.listener(move |this, _, window, cx| this.vote(id, window, cx)))
         });
-        div().flex().flex_col().gap(p(if small { 6.0 } else { 10.0 })).children(rows)
+        let gap = if hand::characters() { 0.0 } else if small || hand::blocks() { 6.0 } else { 10.0 };
+        div().flex().flex_col().gap(p(gap)).children(rows)
     }
 
     /// What the votes made: coming next, and shipped.
@@ -313,9 +336,9 @@ impl Roadmap {
                 .gap(p(14.0))
                 .px(p(4.0))
                 .py(p(11.0))
-                .border_b_1()
-                .border_color(ca("accent", 0.09))
-                .child(div().flex_none().w(p(112.0)).flex().child(div().px(p(9.0)).py(px(2.0)).rounded(p(10.0)).bg(bg).text_color(color).font_family(orbiterm_ui::mono()).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(spaced(&pill, 0.05))))
+                .relative()
+                .map(|d| if hand::own() { d.child(hand::dashes().absolute().bottom_0().left_0()) } else { d.border_b_1().border_color(ca("accent", 0.09)) })
+                .child(div().flex_none().w(p(112.0)).flex().child(div().px(p(9.0)).py(px(2.0)).rounded(p(10.0)).bg(bg).text_color(color).as_word(color).font_family(orbiterm_ui::mono()).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(spaced(&pill, 0.05))))
                 .child(one_line(it.title.clone()).flex_1().text_color(c("hi")).text_size(p(15.0)).font_weight(FontWeight::SEMIBOLD))
                 .child(
                     div()
@@ -329,7 +352,7 @@ impl Roadmap {
                         .when(it.mine, |d| d.child(" · ").child(div().text_color(c("accent-soft")).child(t("roadmap.made.yours")))),
                 )
         };
-        let h3 = |text: String, first: bool| div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(12.0)).child(spaced(&upper(&text), 0.14));
+        let h3 = |text: String, first: bool| if let Some(own) = hand::section(&upper(&text)) { own.mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_size(p(12.0)) } else { div().mt(p(if first { 0.0 } else { 22.0 })).mb(p(6.0)).text_color(c("dim")).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(12.0)).child(spaced(&upper(&text), 0.14)) };
         let next: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "progress" || i.status == "planned").collect();
         let shipped: Vec<&Moved> = poll.moved.iter().filter(|i| i.status == "shipped").collect();
         if next.is_empty() && shipped.is_empty() {
@@ -340,7 +363,7 @@ impl Roadmap {
             .when(!next.is_empty(), |d| {
                 d.child(h3(t("roadmap.made.next"), true)).children(next.iter().map(|it| {
                     let prog = it.status == "progress";
-                    line(it, t(if prog { "roadmap.made.progress" } else { "roadmap.made.planned" }), if prog { c("cyan") } else { c("accent-soft") }, if prog { ca("cyan", 0.14) } else { ca("accent", 0.16) })
+                    line(it, t(if prog { "roadmap.made.progress" } else { "roadmap.made.planned" }), if prog { either(c("cyan"), c("amber")) } else { either(c("accent-soft"), c("sky")) }, if prog { ca("cyan", 0.14) } else { ca("accent", 0.16) })
                 }))
             })
             .when(!shipped.is_empty(), |d| {
@@ -380,6 +403,9 @@ pub(crate) fn size(n: i64) -> String {
 
 /// The page's heading.
 pub(crate) fn headline(text: String) -> Div {
+    if hand::own() {
+        return div().text_color(hand::heading(c("hi"))).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(text);
+    }
     // Word by word, so that it can wrap; a space at this size is 5.2 wide.
     let words = text.split(' ').map(|word| spaced(word, -0.01));
     div().text_color(c("hi")).text_size(p(26.0)).font_weight(FontWeight::BOLD).child(div().flex().flex_wrap().gap_x(p(5.2)).children(words))

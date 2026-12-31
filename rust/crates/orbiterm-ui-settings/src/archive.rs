@@ -8,8 +8,9 @@ use orbiterm_base::{t, tp};
 use orbiterm_model::sidebar::SidebarModel;
 use orbiterm_model::trash::Roots;
 use orbiterm_ui::crt::crt;
+use orbiterm_ui::hand::{self, Looks, Pieces};
 use orbiterm_ui::hub::{Hub, HubEvent};
-use orbiterm_ui::{ask, c, ca, fmt, layer, line, one_line, shape, tip};
+use orbiterm_ui::{ask, c, fmt, layer, line, one_line, shape, tip};
 use serde_json::Value;
 use std::rc::Rc;
 use std::time::Instant;
@@ -18,6 +19,8 @@ use std::time::Instant;
 const KEPT_DAYS: &str = "30";
 /// A chat's line, a folder's with nothing to press and with its button (in the page's pixels), and the room under a folder's chats.
 const CHAT: f32 = 21.0;
+/// The same in the two themes.
+const CHAT_OWN: f32 = 26.0;
 const FOLDER: f32 = 24.0;
 const FOLDER_ACT: f32 = 25.0;
 const APART: f32 = 8.0;
@@ -87,7 +90,7 @@ impl ArchiveSheet {
     /// How high the whole list is, in the page's pixels.
     fn tall(&self) -> f32 {
         let folder = if self.tab == Tab::Deleted { FOLDER } else { FOLDER_ACT };
-        self.rows.iter().map(|r| if matches!(r, Row::Folder { .. }) { folder + APART } else { CHAT }).sum()
+        self.rows.iter().map(|r| if matches!(r, Row::Folder { .. }) { folder + APART } else { hand::either(CHAT, CHAT_OWN) }).sum()
     }
 }
 
@@ -144,14 +147,21 @@ fn small(id: impl Into<ElementId>, label: String, bad: bool, press: impl Fn(&mut
         .text_size(u(11.0))
         .line_height(u(13.0))
         .whitespace_nowrap()
+        .when(hand::own(), |d| d.border_0().py(u(3.0)).text_color(c("txt2")).as_key())
         .cursor(shape::pointer())
         .tab_index(0)
         .role(Role::Button)
         .aria_label(label.clone())
-        .hover(lit)
+        .hover(move |s| if !hand::own() { lit(s) } else if bad { s.text_color(c("red")) } else { s.as_key_over() })
         .focus_visible(lit)
         .on_click(move |_, window, cx| press(window, cx))
         .child(label)
+}
+
+/// The branch a chat hangs from its folder with, down to the next one or not.
+fn branch(last: bool) -> Div {
+    let line = || div().absolute().bg(hand::tree());
+    div().absolute().top_0().left(u(5.0)).w(u(13.0)).h(u(CHAT_OWN)).child(line().top_0().left_0().w(px(1.0)).h(if last { relative(0.5) } else { relative(1.0) })).child(line().left_0().top(relative(0.5)).h(px(1.0)).w_full())
 }
 
 /// `last`: the last of its folder, with the room to the next under it.
@@ -169,10 +179,10 @@ fn row(i: usize, row: &Row, deleted: bool, last: bool) -> AnyElement {
                     .min_w_0()
                     .flex()
                     .gap(u(6.0))
-                    .text_color(c("accent-soft"))
+                    .text_color(c(hand::either("accent-soft", "sky")))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(one_line(label.clone()))
-                    .child(div().flex_none().text_color(c("dim2")).font_weight(FontWeight::NORMAL).child(count.to_string())),
+                    .child(div().flex_none().text_color(c(hand::either("dim2", "txt3"))).font_weight(FontWeight::NORMAL).child(count.to_string())),
             )
             .when(!deleted, |d| {
                 d.child(small(("folder", i), t("cloud.archive.folder"), false, move |_, cx| {
@@ -192,9 +202,10 @@ fn row(i: usize, row: &Row, deleted: bool, last: bool) -> AnyElement {
             let name = if title.is_empty() { t("cloud.chat.untitled") } else { title.clone() };
             let (back, gone, title) = (id.clone(), id.clone(), title.clone());
             let name = div().id(("name", i)).min_w_0().when(!title.is_empty(), |d| d.tooltip(tip(title.clone()))).child(one_line(name));
-            base(CHAT).pl(u(14.0))
+            base(hand::either(CHAT, CHAT_OWN)).pl(u(hand::either(14.0, 24.0)))
+                .when(hand::own(), |d| d.relative().child(branch(last)))
                 .child(div().flex_1().min_w_0().flex().items_center().gap(u(8.0)).child(name).when(deleted, |d| {
-                    d.children(tool.map(|tool| div().flex_none().px(u(4.0)).rounded(px(2.0)).bg(ca("accent", 0.12)).text_color(c("accent")).text_size(u(9.6)).child(tool)))
+                    d.children(tool.map(|tool| div().flex_none().px(u(4.0)).rounded(px(2.0)).bg(hand::wash(0.12)).text_color(c("accent")).text_size(u(9.6)).when(hand::own(), |d| d.text_size(u(12.0))).as_word(c("violet")).child(tool)))
                 }))
                 .when(deleted, |d| {
                     let left = if *days <= 1 { t("cloud.trash.lastDay") } else { tp("cloud.trash.left", &[("count", &days.to_string())]) };

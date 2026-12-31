@@ -8,11 +8,17 @@ fn round() -> Div {
 
 /// Curbing is red, and never filled: the red fills only as far as the press has gone.
 fn red(b: Stateful<Div>) -> Stateful<Div> {
+    if hand::own() {
+        return b.text_color(red_text()).as_key().hover(|s| s.bg(redc(0.12)));
+    }
     b.bg(redc(0.16)).shadow(vec![ring(redc(0.7))]).text_color(rgb(0xffd0d0)).hover(|s| s.bg(redc(0.26)).text_color(white()))
 }
 
 /// Helping is the app's own orange button.
 fn helping(b: Stateful<Div>) -> Stateful<Div> {
+    if hand::own() {
+        return b.as_main_key().hover(|s| s.as_main_key_over());
+    }
     let glow = BoxShadow { offset: point(px(0.0), rem_px(0.375)), ..light(Hsla::from(rgb(0xf88008)).opacity(0.3), 18.0) };
     let b = b.bg(down(rgb(0xff9a2a).into(), rgb(0xf88008).into())).shadow(vec![glow, lip(white().opacity(0.4))]).text_color(ink());
     b.hover(|s| s.bg(down(rgb(0xffad4d).into(), rgb(0xff8a14).into())))
@@ -31,6 +37,7 @@ impl Console {
                 .bg(cream(0.05))
                 .shadow(vec![ring(line())])
                 .text_color(txt3())
+                .when(hand::own(), |d| hand::resting(d).shadow(Vec::new()))
                 .cursor_not_allowed()
                 .aria_label(text_.clone())
                 .child(text_)
@@ -94,10 +101,10 @@ impl Console {
         let p = self.progress;
         self.wide(red(round().id("hold")))
             .track_focus(&self.go)
-            .when(self.hold.is_some(), |d| d.text_color(white()))
+            .when(self.hold.is_some(), |d| d.text_color(if hand::own() { orbiterm_ui::c("hi") } else { white() }))
             .role(Role::Button)
             .aria_label(label.clone())
-            .child(filling(18.0, None, p, linear_gradient(90.0, linear_color_stop(rgb(0xb82a26), 0.0), linear_color_stop(rgb(0xd63a30), 1.0))))
+            .child(filling(18.0, None, p, if hand::own() { redc(0.45).into() } else { linear_gradient(90.0, linear_color_stop(rgb(0xb82a26), 0.0), linear_color_stop(rgb(0xd63a30), 1.0)) }))
             .child(div().relative().child(label))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.hold_start(window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.hold_end(cx)))

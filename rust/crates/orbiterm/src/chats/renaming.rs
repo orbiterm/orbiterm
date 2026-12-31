@@ -73,6 +73,6 @@ impl ChatsView {
                 }
             }))
             .child(Input::new(&renamed.input));
-        Some(if card { field.absolute().left(em(0.9)).right(em(0.7)).top(em(2.3)).bg(c("panel")) } else { field.flex_1().min_w_0().bg(ca("accent", 0.08)) })
+        Some(if card { field.absolute().left(em(0.9)).right(em(0.7)).top(em(2.3)).bg(c("panel")) } else { field.flex_1().min_w_0().bg(orbiterm_ui::hand::wash(0.08)) })
     }
 }

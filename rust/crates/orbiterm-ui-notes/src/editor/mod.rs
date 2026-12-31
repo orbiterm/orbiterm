@@ -4,7 +4,7 @@
 //! `edit` changes the text, `moves` takes the caret about, `mouse` and `keys` say what the user did, `draw` paints.
 
 mod clip;
-mod draw;
+pub(crate) mod draw;
 mod edit;
 mod files;
 mod keys;
@@ -218,6 +218,8 @@ pub struct NoteEditor {
     /// The blocks an AI changed last: marked until the change is kept or undone.
     pub(crate) marks: Option<others::AiMarks>,
     pub(crate) family: SharedString,
+    /// Somebody else has the note too: then it is written in the same font for everybody.
+    shared: bool,
     pub(crate) mono: SharedString,
     /// The note can't be written in now: it is in a window of its own, or a shared note has not arrived.
     pub read_only: bool,
@@ -319,7 +321,8 @@ impl NoteEditor {
             names_served: HashMap::new(),
             seen_files: HashMap::new(),
             marks: None,
-            family: ".SystemUIFont".into(),
+            family: crate::ink::family(false),
+            shared: false,
             mono: orbiterm_ui::mono(),
             read_only: false,
             waiting: false,
@@ -598,7 +601,7 @@ impl NoteEditor {
         if let Some(s) = self.cache.get(&b.id).filter(|s| s.key == key) {
             return s.clone();
         }
-        let family = if g.mono { crate::CODE_FONT.into() } else { self.family.clone() };
+        let family = if g.mono { crate::ink::code_family(self.shared) } else { self.family.clone() };
         let s = Rc::new(Shaped::build(window, b, &look, key, &family));
         if g.fixed.is_none() {
             // An empty block has the height its line is written with (`min-height`), a little more than whole points.
@@ -614,12 +617,7 @@ impl NoteEditor {
     }
 
     fn color_of(&self, b: &Block) -> Hsla {
-        crate::c(match b.kind.as_str() {
-            "h1" | "h2" | "h3" | "quote" => "hi",
-            "todo" if b.checked => "dim",
-            "code" => "code-fg",
-            _ => "txt",
-        })
+        crate::ink::words(b)
     }
 
     /// The caret's place: x from the page's left, y from the note's top, and how tall its line is.
@@ -751,6 +749,14 @@ impl Render for NoteEditor {
         let u = Self::unit(window);
         if (u - self.unit).abs() > 0.001 {
             self.unit = u;
+            self.guess_all();
+        }
+        self.shared = !self.shared_id().is_empty();
+        let family = crate::ink::family(self.shared);
+        if family != self.family {
+            // Another theme, or the note is shared now: every line is as long as the font makes it.
+            self.family = family;
+            self.cache.clear();
             self.guess_all();
         }
         if (self.scroll_y() - self.seen_at).abs() > 0.1 {

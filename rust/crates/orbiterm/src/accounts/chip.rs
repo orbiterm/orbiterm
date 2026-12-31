@@ -4,7 +4,7 @@ use super::{Accounts, near, open_menu};
 use crate::head::Facts;
 use crate::marks::{self, cut};
 use crate::ui::scope::cpx;
-use crate::ui::{self, c, ease, menu, one_line, shape, sysmono};
+use crate::ui::{self, c, ease, hand, menu, one_line, shape, sysmono};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t};
@@ -22,8 +22,9 @@ fn color(m: &AcctMark) -> Hsla {
     rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).into()
 }
 
-/// The account's letter on its colour.
+/// The account's letter on its colour; in the two themes with a hand of their own in a square of its colour.
 fn circle(m: &AcctMark, side: f32, letter: f32, ink: Hsla) -> Div {
+    let (ground, ink, letter) = if hand::own() { (transparent_black(), color(m), letter.min(9.0)) } else { (color(m), ink, letter) };
     div()
         .relative()
         .flex()
@@ -32,8 +33,9 @@ fn circle(m: &AcctMark, side: f32, letter: f32, ink: Hsla) -> Div {
         .justify_center()
         .size(cpx(side))
         .rounded_full()
-        .bg(color(m))
-        .font_family(shape::family_of("system"))
+        .bg(ground)
+        .when(hand::own(), |d| d.border(cpx(1.0)).border_color(ink))
+        .font_family(shape::system())
         .text_size(cpx(letter))
         .line_height(relative(1.0))
         .font_weight(FontWeight::EXTRA_BOLD)
@@ -44,7 +46,8 @@ fn circle(m: &AcctMark, side: f32, letter: f32, ink: Hsla) -> Div {
 /// The account as a small disc, so many points wide, with a dark line: within its edge on the Mac, round it on Windows.
 pub(crate) fn disc(m: &AcctMark, side: f32) -> Div {
     let (letter, ink, out) = if cfg!(windows) { (side * 8.5 / 14.0, rgb(0x180e07).into(), -1.0) } else { (side * 0.6, c("ink"), 0.0) };
-    circle(m, side, letter, ink).child(div().absolute().inset(cpx(out)).rounded_full().border(cpx(1.0)).border_color(black().opacity(0.35)))
+    let round = circle(m, side, letter, ink);
+    if hand::own() { round } else { round.child(div().absolute().inset(cpx(out)).rounded_full().border(cpx(1.0)).border_color(black().opacity(0.35))) }
 }
 
 /// The one of a tab and of a pane's bar. The Mac has a picture there, without the line and a little smaller than its place.
@@ -61,6 +64,13 @@ pub fn mark(session: &str, cx: &App) -> Option<AcctMark> {
     Some(cx.try_global::<Accounts>()?.0.get(session)?.chip.as_ref()?.mark.clone())
 }
 
+/// About how much of the head a chip that isn't narrow takes, in points: more while it says something after the name.
+pub fn chip_room(session: &str, cx: &App) -> f32 {
+    let Some(state) = cx.try_global::<Accounts>().and_then(|a| a.0.get(session)?.chip.as_ref()) else { return 0.0 };
+    let told = if state.pending.is_some() { 156.0 } else if state.out || state.low_number().is_some() { 44.0 } else { 0.0 };
+    54.0 + 6.8 * state.mark.label.chars().count() as f32 + told
+}
+
 /// The chip in a terminal's head. `narrow`: only its disc.
 pub fn chip(f: &Facts, narrow: bool, cx: &mut App) -> Option<AnyElement> {
     let hud = cx.try_global::<Accounts>()?.0.get(&f.session)?;
@@ -69,6 +79,7 @@ pub fn chip(f: &Facts, narrow: bool, cx: &mut App) -> Option<AnyElement> {
     let place = menu::ButtonPlace::default();
     let under = place.clone();
     let (edge, ground) = if state.out { (red.opacity(0.7), red.opacity(0.1)) } else { (hue.opacity(0.55), hue.opacity(0.1)) };
+    let own = hand::own();
     let help = if cfg!(windows) { state.spoken() } else { t("claudeAccounts.chip.help") };
     let widest = f.width * ui::TEXT * 0.46;
     // The line is part of the padding on the Mac, beside it on Windows.
@@ -88,11 +99,10 @@ pub fn chip(f: &Facts, narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .pr(cpx(right))
         .rounded_full()
         .border(cpx(1.0))
-        .when(state.pending.is_some(), |d| d.border_dashed())
-        .border_color(edge)
-        .bg(ground)
+        .map(|d| if own { d.border_color(transparent_black()).hover(|s| s.bg(hand::touch(0.0))) } else { d.border_color(edge).bg(ground) })
+        .when(!own && state.pending.is_some(), |d| d.border_dashed())
         // The Mac's stays red while the limit is reached.
-        .when(cfg!(windows) || !state.out, |d| d.hover(move |s| s.bg(hue.opacity(0.2)).border_color(hue)))
+        .when(!own && (cfg!(windows) || !state.out), |d| d.hover(move |s| s.bg(hue.opacity(0.2)).border_color(hue)))
         .cursor_pointer()
         .whitespace_nowrap()
         .font_family(sysmono())
@@ -106,7 +116,8 @@ pub fn chip(f: &Facts, narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .child(disc(&state.mark, if cfg!(windows) { 14.0 } else { 16.0 }))
         .when(!narrow, |d| d.child(one_line(state.mark.label.clone()).text_color(hue).font_weight(FontWeight::SEMIBOLD)))
         .children(words(&state, hue, narrow))
-        .child(marks::DOWN.draw(cut(8.0, FontWeight::BOLD, 8.0, 1.5), if cfg!(windows) { hue } else { hue.opacity(0.85) }));
+        .child(marks::DOWN.draw(cut(8.0, FontWeight::BOLD, 8.0, 1.5), if cfg!(windows) { hue } else { hue.opacity(0.85) }))
+        .when(own, |d| d.child(marks::edge(0.0, edge)));
     if !cfg!(windows) || now_ms() - went_at >= FLASH.as_secs_f64() * 1000.0 {
         return Some(chip.into_any_element());
     }
@@ -122,10 +133,10 @@ fn words(state: &AcctChipState, hue: Hsla, narrow: bool) -> Vec<AnyElement> {
         let waits = state.pending.as_ref().filter(|_| !windows);
         return waits.map_or_else(Vec::new, |to| vec![marks::CLOCK.draw(cut(10.0, FontWeight::NORMAL, 0.0, 0.0), color(to)).into_any_element(), disc(to, 12.0).into_any_element()]);
     }
-    let line = |strength: f32| div().flex_none().w(cpx(1.0)).h(cpx(if windows { 10.0 } else { 12.0 })).bg(hue.opacity(strength)).into_any_element();
+    let line = |strength: f32| div().flex_none().w(cpx(1.0)).h(cpx(if windows { 10.0 } else { 12.0 })).bg(if hand::own() { ui::line() } else { hue.opacity(strength) }).into_any_element();
     if let Some(to) = &state.pending {
-        let (ink, late) = if windows { (c("txt2"), c("txt2")) } else { (c("txt"), white().opacity(0.55)) };
-        let next = div().flex().flex_none().items_center().gap(cpx(if windows { 4.0 } else { 5.0 })).when(windows, |d| d.font_weight(FontWeight::MEDIUM)).when(!windows, |d| d.font_family(shape::family_of("system")));
+        let (ink, late) = if windows { (c("txt2"), c("txt2")) } else { (c("txt"), hand::either(white().opacity(0.55), c("txt3"))) };
+        let next = div().flex().flex_none().items_center().gap(cpx(if windows { 4.0 } else { 5.0 })).when(windows, |d| d.font_weight(FontWeight::MEDIUM)).when(!windows, |d| d.font_family(shape::system()));
         let next = next
             .child(marks::CLOCK.draw(cut(11.0, FontWeight::NORMAL, 11.0, 1.4), color(to)))
             .child(div().text_color(ink).child("\u{2192}"))

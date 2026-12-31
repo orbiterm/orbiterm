@@ -1,6 +1,6 @@
 //! Pieces of window chrome that several screens share.
 
-use crate::{ca, front, motion::phase};
+use crate::{ca, front, hand, motion::phase};
 use gpui::prelude::*;
 use gpui::*;
 use std::sync::OnceLock;
@@ -30,6 +30,9 @@ fn picture() -> &'static str {
 
 impl RenderOnce for TitleGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if hand::own() {
+            return div().into_any_element();
+        }
         const PERIOD: Duration = Duration::from_secs(3);
         let moves = front::app(window, cx);
         let scale = f32::from(self.0);
@@ -58,5 +61,6 @@ impl RenderOnce for TitleGrid {
         )
         .absolute()
         .inset_0()
+        .into_any_element()
     }
 }

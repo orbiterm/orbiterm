@@ -15,6 +15,11 @@ pub(super) const FRAME: f32 = 224.0;
 
 const KNOB: f32 = 16.0;
 
+/// The zoom's knob, narrower in the two themes.
+fn knob_wide() -> f32 {
+    hand::either(KNOB, 10.0)
+}
+
 pub struct Crop {
     pub(super) img: Arc<DynamicImage>,
     pub(super) preview: Arc<RenderImage>,
@@ -130,10 +135,18 @@ impl Crop {
                 this.sliding = true;
                 this.dragged(ev.position, window, cx);
             }))
-            .child(div().absolute().top(u(12.0)).left_0().right_0().h(u(4.0)).rounded(u(2.0)).bg(ca("accent", 0.25)))
-            .child(div().absolute().top(u(12.0)).left_0().w(relative(frac)).h(u(4.0)).rounded(u(2.0)).bg(c("accent")))
-            // Its knob stays inside the track's ends.
-            .child(div().absolute().top(u(6.0)).left(relative(frac)).ml(u(-KNOB * frac)).size(u(KNOB)).rounded_full().border_2().border_color(c("ink")).bg(c("accent-pale")).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(c("accent"), 0.0) }]))
+            .group("pe-range")
+            .map(|d| {
+                // Its knob stays inside the track's ends.
+                let knob = div().absolute().left(relative(frac)).ml(u(-knob_wide() * frac)).w(u(knob_wide()));
+                if let Some(bar) = hand::bar(frac, c("accent"), hand::RAIL) {
+                    let knob = knob.top(u(4.0)).h(u(20.0)).bg(c("hi")).shadow(vec![BoxShadow { spread_radius: px(2.0), ..light(c("bg"), 0.0) }]).group_hover("pe-range", |s| s.bg(hand::on()));
+                    return d.child(div().absolute().top(u(10.0)).left_0().right_0().h(u(8.0)).child(bar)).child(knob);
+                }
+                let knob = knob.top(u(6.0)).h(u(KNOB)).rounded_full().border_2().border_color(c("ink")).bg(c("accent-pale")).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(c("accent"), 0.0) }]);
+                let track = || div().absolute().top(u(12.0)).left_0().h(u(4.0)).rounded(u(2.0));
+                d.child(track().right_0().bg(ca("accent", 0.25))).child(track().w(relative(frac)).bg(c("accent"))).child(knob)
+            })
             .child(canvas(move |b, _, cx| { let _ = me.update(cx, |s, _| s.track = b); }, |_, _, _, _| {}).absolute().size_full())
     }
 
@@ -148,10 +161,10 @@ impl Crop {
                 .flex_col()
                 .items_center()
                 .gap(u(6.0))
-                .child(div().relative().size(u(css)).overflow_hidden().rounded(u(2.0)).bg(black()).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(self.rc.opacity(0.7), 0.0) }]).child(img(self.preview.clone()).absolute().left(u(-bx * f)).top(u(-by * f)).w(u(self.w * f)).h(u(self.h * f))))
+                .child(div().relative().size(u(css)).overflow_hidden().rounded(u(2.0)).bg(black()).shadow(vec![BoxShadow { spread_radius: px(1.0), ..light(if hand::own() { line() } else { self.rc.opacity(0.7) }, 0.0) }]).child(img(self.preview.clone()).absolute().left(u(-bx * f)).top(u(-by * f)).w(u(self.w * f)).h(u(self.h * f))))
                 .child(div().text_color(c("txt3")).text_size(u(11.0)).line_height(u(14.0)).whitespace_nowrap().child(label))
         };
-        div().flex().items_end().gap(u(24.0)).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"))).child(thumb(40.0, t("profile.crop.sizeList"))).child(thumb(24.0, t("profile.crop.sizeBar")))
+        div().flex().items_end().gap(u(hand::either(24.0, 12.0))).mt(u(16.0)).child(thumb(96.0, t("profile.crop.sizeCard"))).child(thumb(40.0, t("profile.crop.sizeList"))).child(thumb(24.0, t("profile.crop.sizeBar")))
     }
 
     fn sheet(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -214,13 +227,14 @@ impl Crop {
             .border_color(line())
             .bg(c("panel"))
             .shadow(vec![BoxShadow { offset: point(px(0.0), px(24.0)), ..light(black().opacity(0.7), 60.0) }, light(ca("accent", 0.18), 24.0)])
+            .as_sheet(line())
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
             .text_color(c("txt"))
             .role(Role::Dialog)
             .aria_label(t("profile.crop.title"))
-            .child(div().mb(u(16.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(15.0)).line_height(u(20.0)).child(t("profile.crop.title")))
+            .child(div().mb(u(16.0)).text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(hand::either(15.0, 13.0))).line_height(u(20.0)).child(t("profile.crop.title")))
             .child(self.stage(cx))
             .child(hint(t("profile.crop.hint")))
             .child(
@@ -236,7 +250,7 @@ impl Crop {
             )
             .child(self.sizes())
             .when(self.side() < 256.0, |d| d.child(warn_line(t("profile.edit.small"), c("amber"))))
-            .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), rgb(ERR).into())))
+            .when(!self.err.is_empty(), |d| d.child(warn_line(self.err.clone(), err_ink())))
             .child(div().flex().justify_end().gap(u(8.0)).mt(u(20.0)).child(tall(button("c-cancel", t("common.cancel"), Kind::Plain, true)).on_click(cx.listener(|_, _, _, cx| cx.emit(CropEvent::Cancel)))).child(tall(button("c-apply", t("profile.crop.apply"), Kind::Main, true)).on_click(cx.listener(|this, _, _, cx| this.apply(cx)))))
             .focus_trap("crop-trap", &self.focus)
     }
@@ -282,7 +296,7 @@ impl Crop {
     /// The pointer while something is held: the picture follows it, or the zoom.
     pub(super) fn dragged(&mut self, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         if self.sliding {
-            let knob = u(KNOB).to_pixels(window.rem_size());
+            let knob = u(knob_wide()).to_pixels(window.rem_size());
             let k = (at.x - self.track.left() - knob / 2.0) / (self.track.size.width - knob).max(px(1.0));
             return self.zoom_to(1.0 + k.clamp(0.0, 1.0) * 3.0, false, cx);
         }

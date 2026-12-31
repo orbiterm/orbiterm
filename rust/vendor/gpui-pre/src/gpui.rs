@@ -50,6 +50,8 @@ mod platform_scheduler;
 mod scene;
 mod shared_uri;
 mod spring;
+mod rim; // ORBITERM
+mod square; // ORBITERM
 mod style;
 mod styled;
 mod subscription;
@@ -143,6 +145,8 @@ pub use refineable::*;
 pub use scene::*;
 pub use shared_uri::*;
 pub use spring::*;
+pub use rim::*; // ORBITERM
+pub use square::*; // ORBITERM
 pub use style::*;
 pub use styled::*;
 pub use subscription::*;

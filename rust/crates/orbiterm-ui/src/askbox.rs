@@ -3,7 +3,8 @@
 use crate::backdrop::BackdropExt;
 use crate::notice::light;
 use crate::scope::{cpx, em_size, zoom};
-use crate::{c, ca, mono, shape};
+use crate::hand::{self, Looks};
+use crate::{c, ca, line, mono, shape};
 use gpui::prelude::*;
 use gpui::*;
 
@@ -40,7 +41,14 @@ pub fn button(id: &'static str, label: String, tone: Tone) -> Stateful<Div> {
         .border_color(edge)
         .text_color(ink)
         .cursor(shape::pointer())
+        .when(hand::own(), |d| {
+            let d = d.border_color(transparent_black()).font_weight(FontWeight::BOLD);
+            if tone == Tone::Go { d.as_main_key() } else { d.text_color(c(if tone == Tone::Plain { "txt2" } else { "red" })).as_key() }
+        })
         .hover(move |s| match tone {
+            Tone::Go if hand::own() => s.as_main_key_over(),
+            Tone::Plain if hand::own() => s.as_key_over(),
+            _ if hand::own() => s.bg(ca("red", 0.12)).text_color(c("red-soft")),
             Tone::Plain => s.border_color(c("accent")).text_color(c("hi")).shadow(vec![light(ca("accent", 0.35), 10.0)]),
             Tone::Go => s.bg(c("green")).text_color(c("ink")),
             Tone::Danger => s.bg(c("red")).text_color(c("ink")).shadow(vec![light(ca("red", 0.45), 12.0)]),
@@ -72,6 +80,7 @@ pub fn shell(width: f32, edge: Hsla, glow: Hsla, size: f32) -> Div {
         .border_1()
         .border_color(edge)
         .bg(ca("surface", 0.8))
+        .when(hand::own(), |d| d.as_sheet(if hand::characters() { line() } else { hand::on().opacity(0.6) }))
         .font_family(mono())
         .text_size(cpx(size))
         .text_color(c("txt"))
@@ -94,13 +103,13 @@ pub const VEIL: (f32, f32) = (0.62, 3.0);
 
 /// `VEIL` drawn by a question that a click beside it doesn't close.
 pub fn veiled(question: impl IntoElement) -> impl IntoElement {
-    div().size_full().flex().items_center().justify_center().p(cpx(16.0)).bg(black().opacity(VEIL.0)).child(question).backdrop(VEIL.1, 1.0, px(0.0))
+    div().size_full().flex().items_center().justify_center().p(cpx(16.0)).relative().bg(hand::dimmed(black().opacity(VEIL.0))).children(hand::veil()).child(question).backdrop(VEIL.1, 1.0, px(0.0))
 }
 
 pub fn head(title: String, size: f32) -> Div {
-    div().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(cpx(size * 1.08)).line_height(relative(1.35)).child(title)
+    div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(cpx(size * 1.08)).line_height(relative(1.35)).child(title)
 }
 
 pub fn text(body: String) -> Div {
-    div().mt(cpx(8.0)).mb(cpx(14.0)).text_color(c("dim")).line_height(relative(1.5)).child(body)
+    div().mt(cpx(8.0)).mb(cpx(14.0)).text_color(c(hand::either("dim", "txt2"))).line_height(relative(1.5)).child(body)
 }

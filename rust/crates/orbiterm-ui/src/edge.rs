@@ -14,12 +14,15 @@ pub fn ring(turn: f32, radius: f32, width: f32) -> impl IntoElement {
     conic(Vec::new(), turn, 0.0, radius, width)
 }
 
-/// An edge of your own colours (first to last, evenly round the box), turning once in `seconds` (0 for one that stays at
+/// (The themes with a hand of their own have frames that stand still, and none of these.) An edge of your own colours (first to last, evenly round the box), turning once in `seconds` (0 for one that stays at
 /// `turn`). The window presents it by itself, so only the angle changes; it stands still with reduced motion.
 pub fn conic(colors: Vec<Hsla>, turn: f32, seconds: f32, radius: f32, width: f32) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |b, _, window, cx| {
+            if crate::hand::own() {
+                return;
+            }
             let own = [c("accent"), c("amber"), c("cyan"), c("accent")];
             let colors = if colors.is_empty() { &own[..] } else { &colors[..] };
             let seconds = if cx.reduce_motion() { 0.0 } else { seconds };

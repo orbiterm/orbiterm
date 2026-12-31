@@ -1,6 +1,7 @@
 //! "How XP and ranks work", at the foot of your own profile.
 
 use super::*;
+use orbiterm_ui::hand::Pieces;
 use orbiterm_ui::shape::pointer;
 use std::time::Duration;
 
@@ -14,6 +15,10 @@ const TURN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 6 6"
 fn how_title(open: Option<bool>, cx: &App) -> Stateful<Div> {
     let out = open == Some(true);
     let turned = move |mark: Svg, k: f32| mark.with_transformation(Transformation::rotate(percentage(0.25 * if out { k } else { 1.0 - k })));
+    if hand::own() {
+        let row = div().id("how-xp").self_start().flex().items_center().gap(u(8.0)).min_h(u(28.0)).cursor(pointer()).text_color(c("txt2")).hover(|s| s.text_color(hand::on())).role(Role::Button).tab_index(0);
+        return row.focus_visible(|s| s.text_color(hand::on())).aria_label(t("profile.how.title")).aria_expanded(out).child(hand::fold_sign(out)).child(t("profile.how.title"));
+    }
     let mark = svg().data(TURN.as_bytes()).size(u(6.0)).text_color(c("accent"));
     let mark = if open.is_none() || cx.reduce_motion() {
         turned(mark, 1.0).into_any_element()
@@ -50,6 +55,16 @@ fn rank_row(k: &xp::Rank, level: i64, cx: &mut App) -> Div {
     let gem = if behind || yours { common::shining(GEM, (13.0, 13.0), raw, 3.4, raw, 0.7, cx).into_any_element() } else { svg().data(HOLLOW.as_bytes()).size(u(13.0)).text_color(color.opacity(0.6 * seen)).into_any_element() };
     let end = if behind { "✓".to_owned() } else if yours { t("profile.how.you") } else { String::new() };
     let quiet = c("dim").opacity(seen);
+    let levels = tp("profile.how.levels", &[("from", &k.from.to_string()), ("to", &k.to.to_string())]);
+    if hand::own() {
+        let ink = if yours { hand::on() } else if behind { c("txt") } else { c("txt3") };
+        let square = div().flex_none().size(u(8.0)).border_1().border_color(color).when(behind || yours, |d| d.bg(color));
+        let row = div().flex().items_center().gap(u(10.0)).h(u(28.0)).px(u(8.0)).line_height(u(18.0)).when(yours, |d| d.as_your_row()).child(square);
+        return row
+            .child(div().flex_1().min_w_0().text_color(ink).font_weight(if yours { FontWeight::BOLD } else { FontWeight::NORMAL }).child(k.name()))
+            .child(div().flex_none().text_size(u(12.0)).text_color(if yours { c("hi") } else { c("txt3") }).child(levels))
+            .child(div().min_w(u(34.0)).flex_none().text_right().whitespace_nowrap().text_color(if yours { hand::on() } else { c("green") }).font_weight(FontWeight::BOLD).child(end));
+    }
     div()
         .flex()
         .items_center()
@@ -61,7 +76,7 @@ fn rank_row(k: &xp::Rank, level: i64, cx: &mut App) -> Div {
         .when(yours, |d| d.bg(color.opacity(0.12)))
         .child(div().w(u(12.0)).flex_none().child(div().ml(u(-2.0)).size(u(13.0)).child(gem)))
         .child(div().flex_1().min_w_0().text_color(if yours { color } else if behind { c("txt") } else { quiet }).font_weight(FontWeight::BOLD).child(k.name()))
-        .child(div().flex_none().text_size(u(11.7)).text_color(if yours { c("hi") } else { quiet }).child(tp("profile.how.levels", &[("from", &k.from.to_string()), ("to", &k.to.to_string())])))
+        .child(div().flex_none().text_size(u(11.7)).text_color(if yours { c("hi") } else { quiet }).child(levels))
         .child(div().w(u(34.0)).flex_none().text_right().whitespace_nowrap().text_color(color).font_weight(FontWeight::BOLD).child(end))
 }
 
@@ -72,7 +87,7 @@ pub fn how_xp(level: i64, goal: i64, open: Option<bool>, narrow: bool, toggle: i
         return col;
     }
     let ranks = div().flex().flex_col().gap(u(2.0)).children(xp::RANKS.iter().map(|k| rank_row(k, level, cx)).collect::<Vec<_>>());
-    let rule = |text: String| div().relative().pl(u(18.0)).line_height(u(20.0)).text_color(c("txt2")).child(div().absolute().left(u(2.5)).top(u(8.0)).size(u(5.0)).rounded_full().bg(c("accent"))).child(text);
+    let rule = |text: String| div().relative().pl(u(18.0)).line_height(u(20.0)).text_color(c("txt2")).child(div().absolute().left(u(2.5)).top(u(8.0)).size(u(hand::either(5.0, 4.0))).rounded_full().bg(c(hand::either("accent", "txt3")))).child(text);
     let rules = div()
         .flex()
         .flex_col()

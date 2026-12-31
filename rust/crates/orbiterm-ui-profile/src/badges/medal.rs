@@ -141,6 +141,10 @@ fn medal(id: &str, tier: i64, q: Hsla, now: f32, cx: &mut App) -> Div {
 fn pips(id: &str, have: i64, now: f32) -> impl Iterator<Item = Div> + use<'_> {
     (0..6).map(move |i| {
         let color = art::glow(id, i + 1);
+        if hand::own() {
+            let square = div().size(p(8.0)).mx(p(2.0)).border_1().border_color(color);
+            return if i < have { square.bg(color) } else { square.when(i == have, |d| d.border_dashed()) };
+        }
         let beat = track(&[(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)], ease_in_out, (now / 1.2).fract());
         let (fill, glow) = if i < have { (1.0, 8.0) } else if i == have { (0.12 + 0.58 * beat, 10.0 * beat) } else { (0.12, 0.0) };
         let side = 11.0;
@@ -170,6 +174,9 @@ fn pips(id: &str, have: i64, now: f32) -> impl Iterator<Item = Div> + use<'_> {
 impl Medal {
     /// Take it, or the question whether you mean it.
     fn action(&self, now: f32, cx: &mut Context<Self>) -> Div {
+        if hand::own() {
+            return self.action_in_keys(cx);
+        }
         if self.asking {
             div()
                 .flex()
@@ -200,6 +207,20 @@ impl Medal {
     }
 }
 
+impl Medal {
+    /// The same in the two themes' keys.
+    fn action_in_keys(&self, cx: &mut Context<Self>) -> Div {
+        let key = |id: &'static str, label: String| div().id(id).flex_none().px(p(18.0)).py(p(10.0)).font_weight(FontWeight::BOLD).whitespace_nowrap().cursor(shape::pointer()).role(Role::Button).tab_index(0).aria_label(label.clone()).child(label);
+        if !self.asking {
+            return div().child(key("sm-get", t("badges.medal.get")).as_main_key().hover(|s| s.as_main_key_over()).on_click(cx.listener(|m, _, _, cx| m.ask(true, cx))));
+        }
+        let yes = key("sm-yes", t("badges.medal.yes"));
+        let yes = if self.busy { hand::resting(yes) } else { yes.as_main_key().hover(|s| s.as_main_key_over()).on_click(cx.listener(|m, _, _, cx| m.take(cx))) };
+        let no = key("sm-no", t("badges.medal.cancel")).text_color(c("txt2")).as_key().hover(|s| s.as_key_over()).on_click(cx.listener(|m, _, _, cx| m.ask(false, cx)));
+        div().flex().flex_wrap().justify_end().items_center().gap(p(10.0)).child(div().text_color(c("txt3")).child(t("badges.medal.ask"))).child(yes).child(no)
+    }
+}
+
 impl Render for Medal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((year, have)) = self.waits(cx) else { return div().into_any_element() };
@@ -207,6 +228,23 @@ impl Render for Medal {
         let q = art::glow(&id, next);
         // It moves with less motion too, as in main.
         let now = common::clock();
+        if hand::own() {
+            // This year's medal is yours to take: a frame in amber round it, and nothing that moves.
+            let name = tp("badges.medal.title", &[("year", &year.to_string())]);
+            let said = if have > 0 { tp("badges.medal.textNext", &[("level", &next.to_string())]) } else { t("badges.medal.textFirst") };
+            let words = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(p(6.0))
+                .child(crate::stats::label(t("badges.medal.level60")))
+                .child(div().text_color(c("amber")).font_weight(FontWeight::BOLD).text_size(p(19.5)).line_height(p(26.0)).child(shape::spaced(&name, 0.02)))
+                .child(div().text_color(c("txt2")).child(said))
+                .child(div().flex().items_center().mt(p(2.0)).h(p(16.0)).children(pips(&id, have, now)).child(div().ml(p(8.0)).text_color(c("txt3")).text_size(p(11.0)).child(tp("badges.medal.pips", &[("have", &have.to_string())]))));
+            let frame = div().relative().flex().items_center().gap(p(24.0)).px(p(24.0)).py(p(18.0)).mb(p(18.0)).border_1().as_sheet(c("amber")).bg(transparent_black());
+            return frame.font_family(common::sans()).text_size(p(13.0)).line_height(p(18.0)).child(art::shaded(&id, next, MEDAL / 12.5, true, &[], cx)).child(words).child(div().flex_shrink(1.0).child(self.action(now, cx))).into_any_element();
+        }
         let title = self.title(year, window);
         div()
             .relative()

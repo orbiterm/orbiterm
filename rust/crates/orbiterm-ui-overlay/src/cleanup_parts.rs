@@ -1,10 +1,12 @@
 //! What Clean Up's page and sheet are drawn from: its sizes, small pictures and the sentence with numbers in it.
 
+use crate::cleanup_own as own;
 use crate::icons;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::tp;
 use orbiterm_ui::gradient::{Far, ground, radial};
+use orbiterm_ui::hand;
 use orbiterm_ui::motion::Shine;
 use orbiterm_ui::scope::{cpx, zoom};
 use orbiterm_ui::{c, ca, em, mix, shape, sysmono};
@@ -27,6 +29,9 @@ pub(crate) fn cream(a: f32) -> Hsla {
 }
 
 pub(crate) fn hair() -> Hsla {
+    if hand::own() {
+        return orbiterm_ui::hair();
+    }
     ca("accent", 0.14)
 }
 
@@ -141,6 +146,9 @@ pub(crate) fn drop(color: Hsla, down: f32, blur: f32) -> BoxShadow {
 
 /// The ground of the picture of memory and of a group (`--cu-raise`, `--cu-edge`, `--cu-hair`), its frame taking no room.
 pub(crate) fn raised(round: f32) -> Div {
+    if hand::own() {
+        return own::boxed();
+    }
     div().relative().rounded(r(round)).bg(cream(0.035)).shadow(vec![inside(hair(), 0.0, 1.0), inside(cream(0.07), 1.0, 0.0)])
 }
 
@@ -151,6 +159,9 @@ pub(crate) fn tight(text: &str, by: f32) -> Div {
 
 /// The lit square with an icon at a group's and the summary's head (`.wt-ico`).
 pub(crate) fn badge(svg: &'static str) -> Div {
+    if hand::own() {
+        return own::badge(svg);
+    }
     div()
         .relative()
         .flex()
@@ -202,29 +213,34 @@ pub(crate) fn act(id: &'static str, svg: Option<&'static str>, label: String, ki
         .whitespace_nowrap()
         .border_1()
         .map(|d| match kind {
-            Kind::Glass => d.border_color(ca("accent", 0.32)).bg(white().opacity(0.04)).text_color(c("txt")).hover(|s| s.border_color(c("accent-soft")).text_color(c("hi"))),
+            _ if hand::own() => own::act(d, kind),
+            Kind::Glass => d.border_color(hand::rim(0.32)).bg(white().opacity(0.04)).text_color(c("txt")).hover(|s| s.border_color(c("accent-soft")).text_color(c("hi"))),
             Kind::Main => d.border_color(c("accent")).bg(down(c("accent-soft"), c("accent"))).text_color(c("ink")).shadow(lit(0.3, 16.0)).hover(move |s| s.shadow(lit(0.5, 20.0))),
             // Faded as one picture: the ground must not shine through the letters.
-            Kind::Off => d.border_color(ca("accent", 0.42)).bg(down(ca("accent-soft", 0.42), ca("accent", 0.42))).text_color(mix(mix(c("panel"), c("accent"), 0.42), c("ink"), 0.42)).cursor_default(),
+            Kind::Off => d.border_color(hand::rim(0.42)).bg(down(ca("accent-soft", 0.42), ca("accent", 0.42))).text_color(mix(mix(c("panel"), c("accent"), 0.42), c("ink"), 0.42)).cursor_default(),
         })
         .when(kind != Kind::Off, |d| d.cursor(shape::pointer()).tab_index(0).focus_visible(move |s| s.shadow(focus_ring(if big { "panel" } else { "bg" }))))
-        .children(svg.map(|s| icon(s, 0.8, c("txt"))))
+        .children(svg.map(|s| if hand::own() { icon(s, 1.0, c("txt2")) } else { icon(s, 0.8, c("txt")) }))
         .child(label)
 }
 
 pub(crate) fn link(id: impl Into<ElementId>, label: String) -> Stateful<Div> {
-    div().id(id).role(Role::Button).aria_label(label.clone()).tab_index(0).flex_none().cursor(shape::pointer()).text_color(c("accent-soft")).underline().text_decoration_color(ca("accent-soft", 0.45)).hover(|d| d.text_color(c("hi")).text_decoration_color(c("hi"))).focus_visible(|d| d.text_color(c("hi"))).child(label)
+    let (tone, over) = (hand::either("accent-soft", "sky"), if hand::own() { hand::on() } else { c("hi") });
+    div().id(id).role(Role::Button).aria_label(label.clone()).tab_index(0).flex_none().cursor(shape::pointer()).text_color(c(tone)).underline().text_decoration_color(ca(tone, hand::either(0.45, 1.0))).hover(move |d| d.text_color(over).text_decoration_color(over)).focus_visible(|d| d.text_color(c("hi"))).child(label)
 }
 
 /// The tick box (`.cu-cb`).
 pub(crate) fn check_box(on: bool, mixed: bool, disabled: bool) -> Div {
+    if hand::own() {
+        return own::check_box(on, mixed, disabled);
+    }
     let line = 1.5;
     let b = div().relative().flex().flex_none().items_center().justify_center().size(r(1.125)).rounded(r(0.3)).border(cpx(line));
     match (on || mixed, disabled) {
         (true, false) => b.border_color(c("accent")).bg(c("accent")),
-        (true, true) if on => b.border_color(ca("accent", 0.45)).bg(ca("accent", 0.35)),
+        (true, true) if on => b.border_color(hand::rim(0.45)).bg(hand::pick(0.35)),
         (_, true) => b.border_dashed().border_color(c("dim2")),
-        (false, false) => b.border_color(c("txt3")).bg(black().opacity(0.34)),
+        (false, false) => b.border_color(c("txt3")).bg(hand::well(0.34)),
     }
     .children(on.then(|| div().absolute().top(cpx(-line)).left(cpx(-line)).child(icon(icons::TICK, 1.125, c("ink")))))
     .children((mixed && !disabled).then(|| div().w(r(0.5)).h(cpx(2.0)).rounded(cpx(1.0)).bg(c("ink"))))
@@ -252,6 +268,9 @@ pub(crate) fn tickable(id: impl Into<ElementId>, state: Toggled, label: String, 
 
 /// A bar where a number is still to come, a light going over it.
 pub(crate) fn skeleton(cx: &App) -> Div {
+    if hand::own() {
+        return div().flex().items_center().w(r(3.5)).h(r(0.75)).child(hand::dashes());
+    }
     let light = Shine { color: cream(0.083), part: 2.0, apart: 2.0, way: (0.0, 2.0), period: Duration::from_millis(1200), easing: Easing::Linear };
     light.through(div().w(r(3.5)).h(r(0.75)).rounded(r(0.25)).bg(cream(0.04)), cx)
 }
@@ -302,12 +321,18 @@ pub(crate) fn planet(still: bool) -> Div {
                     window.paint_path(p, color);
                 }
             };
+            if hand::own() {
+                // In dots, as its planet.
+                ellipse(78.0, 26.0, 2.0, Some([2.0, 6.0]), orbiterm_ui::line());
+                ellipse(92.0, 34.0, 2.0, Some([2.0, 6.0]), orbiterm_ui::line());
+                return ellipse(22.0, 22.0, 3.0, Some([3.0, 3.0]), c("orange"));
+            }
             ellipse(78.0, 26.0, 1.5, None, rgb(0xf88008).alpha(0.35).into());
             ellipse(92.0, 34.0, 1.0, Some([3.0, 5.0]), rgb(0xf88008).alpha(0.15).into());
         },
     );
     let ball = radial((0.35, 0.3), Far::Parts(0.5, 0.5), vec![(0.0, rgb(0xffd9a8).into()), (0.45, rgb(0xffb057).into()), (1.0, rgb(0xf88008).into())], 22.0);
-    let ember = svg().data(icons::EMBER.as_bytes()).size_full().text_color(rgb(0xffd23f));
+    let ember = svg().data(icons::EMBER.as_bytes()).size_full().text_color(hand::either(rgb(0xffd23f).into(), c("accent")));
     let ember = if still { ember } else { ember.with_timed_transformation(TimedTransformation::new(Duration::from_secs(9)).round_ellipse(cpx(78.0), cpx(26.0))) };
     div()
         .relative()
@@ -315,8 +340,8 @@ pub(crate) fn planet(still: bool) -> Div {
         .w(r(12.0))
         .h(r(7.5))
         .child(rings.absolute().size_full())
-        .child(at(96.0, 60.0, 44.0).child(ball))
-        .child(at(93.0, 57.0, 14.0).child(svg().data(icons::STAR.as_bytes()).size_full().text_color(rgb(0x1a0d00))))
+        .when(!hand::own(), |d| d.child(at(96.0, 60.0, 44.0).child(ball)))
+        .child(at(93.0, 57.0, 14.0).child(svg().data(icons::STAR.as_bytes()).size_full().text_color(hand::either(rgb(0x1a0d00).into(), c("amber")))))
         .child(at(18.0, 60.0, 6.4).child(ember))
 }
 
@@ -325,7 +350,7 @@ pub(crate) fn ai_icon(key: &str) -> (&'static str, Hsla) {
         "codex" => (icons::CODEX, c("txt")),
         "agy" => (icons::AGY, c("amber")),
         "cursor" => (icons::CURSOR, c("cyan")),
-        _ => (icons::CLAUDE, c("accent-soft")),
+        _ => (icons::CLAUDE, c(hand::either("accent-soft", "orange"))),
     }
 }
 

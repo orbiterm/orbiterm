@@ -8,6 +8,7 @@ use gpui::*;
 use orbiterm_base::t;
 use orbiterm_notes::util::{byte_of, len16, slice16};
 use orbiterm_notes::{editor as ops, markdown, secrets};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::textmenu::{self, Edit};
 use std::time::Duration;
@@ -278,8 +279,8 @@ impl NoteEditor {
                 .rounded_full()
                 .cursor_pointer()
                 .aria_label(label.clone())
-                .text_color(if done { c("green") } else { c("txt") })
-                .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
+                .map(|d| if hand::own() { crate::pop::band_key(d) } else { d.text_color(c("txt")).hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi"))) })
+                .when(done, |d| d.text_color(c("green")))
                 .child(icon)
                 .child(label)
         };
@@ -292,9 +293,10 @@ impl NoteEditor {
             .p(px(3.0))
             .rounded_full()
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(crate::pop::ground())
             .shadow(vec![BoxShadow::new(px(0.0), pt(8.0), black().opacity(0.5)).blur_radius(pt(24.0))])
+            .as_float()
             .font_family(orbiterm_ui::mono())
             .text_size(pt(12.0))
             .line_height(pt(15.6))

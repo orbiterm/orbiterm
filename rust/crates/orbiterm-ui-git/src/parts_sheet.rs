@@ -3,6 +3,7 @@
 
 use crate::flow::{Line, Piece, flow, spaced};
 use crate::look::{cpx, u, zoom};
+use crate::sheet_own;
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::InputEditorStyle;
@@ -10,6 +11,7 @@ use orbiterm_base::tp;
 use orbiterm_git::worktrees::StepState;
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_ui::gradient::{self, Far};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::scope::{self, At};
 use orbiterm_ui::{c, ca, ease, edge, icon, layer, line, mix, mono, motion, shape, tip};
 use std::{cell::Cell, rc::Rc, time::Duration};
@@ -75,11 +77,17 @@ pub fn art(svg: &'static str, size: f32, color: Hsla) -> Svg {
 
 /// A ring that turns while something runs: a step's, a check's. Still where motion is reduced.
 pub fn ring(id: impl Into<ElementId>, color: Hsla, cx: &App) -> Div {
+    if hand::own() {
+        return hand::turning(id, color, cx).text_size(u(12.0));
+    }
     wheel(id, 16.0, 1.5, ARC, color, cx)
 }
 
 /// The same in a button.
 pub fn button_ring(cx: &App) -> Div {
+    if hand::own() {
+        return hand::turning("button-ring", hand::main_ink(), cx).text_size(u(12.0));
+    }
     wheel("button-ring", 12.8, 2.0, ARC_SMALL, faded(), cx)
 }
 
@@ -210,9 +218,9 @@ pub fn stage(place: Place, card: Stateful<Div>, shut: impl Fn(&mut Window, &mut 
     let veil = |color: Hsla| div().absolute().inset_0().bg(color);
     let on = div().absolute().flex().justify_center().px(u(24.0));
     let on = match place {
-        Place::Alone => on.inset_0().items_center().py(u(24.0)).child(veil(black().opacity(0.32)).backdrop(3.0, 1.0, px(0.0))),
+        Place::Alone => on.inset_0().items_center().py(u(24.0)).child(veil(sheet_own::veil(black().opacity(0.32), true)).backdrop(3.0, 1.0, px(0.0))),
         Place::Under(at) | Place::Hanging(at) => {
-            let veil = veil(ca("deep", 0.55)).with_animation("wt-fade", Animation::new(Duration::from_millis(200)), |d, t| d.opacity(t));
+            let veil = veil(sheet_own::veil(ca("deep", 0.55), false)).with_animation("wt-fade", Animation::new(Duration::from_millis(200)), |d, t| d.opacity(t));
             on.left(at.left()).top(at.top()).w(at.size.width).h(at.size.height).overflow_hidden().items_start().pb(u(16.0)).child(veil.backdrop(2.0, 0.8, px(0.0)))
         }
     };
@@ -243,7 +251,7 @@ const BUTTON: f32 = 32.0;
 pub fn card(place: Place, title: &str, width: f32, busy: bool, scroll: &ScrollHandle, body: Vec<AnyElement>, foot: Option<AnyElement>, cx: &App) -> Stateful<Div> {
     let run = (busy && !cx.reduce_motion()).then(|| {
         let edge = || linear_color_stop(ca("accent-soft", 0.0), 0.0);
-        let half = |angle: f32| div().h_full().flex_1().bg(linear_gradient(angle, edge(), linear_color_stop(c("accent-soft"), 1.0)));
+        let half = |angle: f32| div().h_full().flex_1().when(hand::own(), |d| d.bg(hand::on())).when(!hand::own(), |d| d.bg(linear_gradient(angle, edge(), linear_color_stop(c("accent-soft"), 1.0))));
         div().absolute().top_0().left_0().right_0().h(cpx(2.0)).overflow_hidden().child(
             div()
                 .absolute()
@@ -264,6 +272,9 @@ pub fn card(place: Place, title: &str, width: f32, busy: bool, scroll: &ScrollHa
         if !hangs {
             return d.pt(u(14.0));
         }
+        if hand::own() {
+            return d.absolute().bottom_0().left_0().right_0().pt(u(12.0)).bg(hand::over_page(c("bg")));
+        }
         let fade = linear_gradient(180.0, linear_color_stop(ca("bg", 0.0), 0.0), linear_color_stop(ca("bg", 0.97), 0.35));
         d.absolute().bottom_0().left_0().right_0().pt(u(12.0)).bg(fade).rounded_b(u(13.0))
     });
@@ -276,20 +287,24 @@ pub fn card(place: Place, title: &str, width: f32, busy: bool, scroll: &ScrollHa
         .relative()
         .flex()
         .flex_col()
-        .w(u(width))
+        .w(u(sheet_own::wider(width)))
         .max_w_full()
         .max_h_full()
         .overflow_hidden()
         .map(|d| if alone { d.rounded(u(14.0)).border_1() } else { d.rounded_b(u(14.0)).border_l_1().border_r_1().border_b_1() })
-        .border_color(ca("accent", 0.42))
-        .shadow(vec![light(black().opacity(0.62), 26.0, 60.0), light(ca("accent", 0.2), 0.0, 32.0), inner_light(0.05)])
+        .border_color(hand::rim(0.42))
         .text_color(c("txt"))
-        .child(ground)
+        .map(|d| {
+            if hand::own() {
+                return sheet_own::card(d).text_size(u(12.0));
+            }
+            d.shadow(vec![light(black().opacity(0.62), 26.0, 60.0), light(ca("accent", 0.2), 0.0, 32.0), inner_light(0.05)]).child(ground)
+        })
         // Its rows keep their height and scroll: straight in the scroller, a field would be pressed flat in a low window.
         .child(div().id("wt-body").flex_1().min_h_0().overflow_y_scroll().contain_scroll().track_scroll(scroll).flex().flex_col().px(u(20.0)).pt(u(18.0)).pb(u(under)).child(div().flex().flex_none().flex_col().children(body)))
         .child(buttons.children(foot))
         .children(run)
-        .when(alone, |d| d.child(div().absolute().inset_0().child(edge::turning(5.0, 14.0, 2.0))))
+        .when(alone && !hand::own(), |d| d.child(div().absolute().inset_0().child(edge::turning(5.0, 14.0, 2.0))))
 }
 
 /// css's shadow and glow, their sizes with the text.
@@ -309,6 +324,9 @@ fn halo(color: Hsla) -> BoxShadow {
 
 /// `svg`: drawn for a head (`…_HEAD`).
 pub fn head(svg: &'static str, title: String, sub: Option<Line>) -> Div {
+    if hand::own() {
+        return sheet_own::head(svg, title, sub);
+    }
     div()
         .flex()
         .flex_none()
@@ -351,11 +369,14 @@ pub fn sub(repo: &str, words: &str, branches: &[&str]) -> Line {
 
 /// A branch as the sheets write it.
 pub fn branch(name: &str) -> Piece {
-    Piece { text: format!("\u{2387} {name}"), color: Some(c("accent-soft")), ..Piece::default() }
+    Piece { text: format!("\u{2387} {name}"), color: Some(c(hand::either("accent-soft", "violet"))), ..Piece::default() }
 }
 
 /// What stands over a field, or before it on its line.
 pub fn label(text: String) -> Div {
+    if hand::own() {
+        return sheet_own::label(text);
+    }
     spaced(text, 0.02).flex_none().text_color(c("txt2")).text_size(u(12.0)).line_height(high(12.0, 1.45)).font_weight(FontWeight::SEMIBOLD)
 }
 
@@ -368,6 +389,10 @@ pub fn hint(text: impl IntoElement) -> Div {
 #[track_caller]
 pub fn field(focused: bool, bad: bool) -> Div {
     let color = if bad { c("red") } else { c("accent") };
+    if hand::own() {
+        let color = if focused && !bad { hand::on() } else if bad { color } else { line() };
+        return div().relative().flex().items_center().text_color(c("hi")).border_1().border_color(color).as_field();
+    }
     div()
         .relative()
         .flex()
@@ -376,14 +401,14 @@ pub fn field(focused: bool, bad: bool) -> Div {
         .border_1()
         .border_color(if bad || focused { color } else { ca("accent", 0.38) })
         .transition(motion::ms(150).calm())
-        .bg(black().opacity(0.34))
+        .bg(hand::well(0.34))
         .text_color(c("hi"))
         .when(focused || bad, |d| d.shadow(vec![halo(color.opacity(if bad { 0.2 } else { 0.24 }))]))
 }
 
 /// What is typed into it. A field that is off is faded as a whole, by who draws it.
 pub fn typed() -> InputEditorStyle {
-    InputEditorStyle { caret: c("accent"), selection: ca("accent", 0.45), off_alpha: 1.0, ..InputEditorStyle::default() }
+    hand::typed(InputEditorStyle { caret: c("accent"), selection: ca("accent", 0.45), off_alpha: 1.0, ..InputEditorStyle::default() })
 }
 
 /// The sheet's notes, under a hairline.
@@ -392,19 +417,24 @@ pub fn notes(rows: Vec<AnyElement>) -> AnyElement {
 }
 
 fn under_line() -> Div {
-    div().flex().flex_col().gap(u(6.0)).mt(u(16.0)).pt(u(12.0)).border_t_1().border_color(ca("accent", 0.18))
+    if hand::own() {
+        let dashes = div().absolute().top_0().left_0().right_0().child(hand::dashes());
+        return div().relative().flex().flex_col().gap(u(6.0)).mt(u(16.0)).pt(u(12.0)).text_size(u(12.0)).child(dashes);
+    }
+    div().flex().flex_col().gap(u(6.0)).mt(u(16.0)).pt(u(12.0)).border_t_1().border_color(hand::rim(0.18))
 }
 
 pub fn note(svg: &'static str, text: impl IntoElement) -> AnyElement {
-    note_in(svg, c("accent-soft"), c("txt3"), text)
+    note_in(svg, c(hand::either("accent-soft", "sky")), c("txt3"), text)
 }
 
 pub fn note_warn(text: impl IntoElement) -> AnyElement {
-    note_in(WARN, c("amber"), c("amber"), text)
+    let color = c(hand::either("amber", "warn"));
+    note_in(WARN, color, color, text)
 }
 
 pub fn note_in(svg: &'static str, mark: Hsla, color: Hsla, text: impl IntoElement) -> AnyElement {
-    note_marked(art(svg, 14.0, mark).mt(u(1.6)), color, text)
+    note_marked(art(svg, hand::either(14.0, 16.0), mark).mt(u(hand::either(1.6, 1.0))), color, text)
 }
 
 /// A note with a mark of its own before it.
@@ -415,6 +445,11 @@ pub fn note_marked(mark: impl IntoElement, color: Hsla, text: impl IntoElement) 
 /// The box that says what stands in the way (red) or what is left to do (amber).
 pub fn call(bad: bool, svg: &'static str, content: impl IntoElement) -> AnyElement {
     let (frame, text, line) = if bad { ("red", c("red-soft"), 0.4) } else { ("amber", c("amber"), 0.45) };
+    if hand::own() {
+        let (frame, text) = if bad { ("red", text) } else { ("warn", c("warn")) };
+        let row = sheet_own::said(ca(frame, 0.8)).flex().items_start().gap(u(8.0)).mt(u(12.0)).line_height(high(12.0, 1.5)).text_size(u(12.0)).text_color(text);
+        return row.child(art(svg, 16.0, text).mt(u(1.0))).child(div().flex_1().min_w_0().child(content)).into_any_element();
+    }
     div()
         .flex()
         .items_start()
@@ -457,6 +492,10 @@ pub fn steps(list: Vec<(String, String, Mark)>, cx: &App) -> AnyElement {
             Mark::Step(StepState::Todo) => (c("dim"), dot(c("dim2"))),
             Mark::Step(StepState::Warn) => (c("amber"), dot(c("amber")).child(sign("!", 9.6, 800.0))),
             Mark::Bad => (c("red-soft"), dot(c("red")).child(art(STEP_CROSS, 5.0, c("red")).relative().left(u(-0.25)).top(u(0.75)))),
+        };
+        let (color, dot) = match hand::own() {
+            true => (if mark == Mark::Step(StepState::Now) { hand::on() } else { color }, sheet_own::step(i, mark, cx)),
+            false => (color, dot),
         };
         let now = mark == Mark::Step(StepState::Now);
         let piece = |text: String| Piece { text, ..Piece::default() };
@@ -505,14 +544,15 @@ pub fn btn(id: &'static str, kind: Btn, mark: Option<AnyElement>, text: String, 
         .aria_label(text.clone())
         .transition(motion::ms(150).only(&[Fading::Background, Fading::Border, Fading::Shadow, Fading::Opacity]).calm())
         .map(|d| match kind {
+            _ if hand::own() => sheet_own::btn(d, kind, off),
             // Faded as one picture: its ground doesn't shine through its frame and its letters.
             Btn::Go if off => d.border_color(mix(c("bg"), c("accent"), 0.42)).bg(linear_gradient(180.0, linear_color_stop(ca("accent-soft", 0.42), 0.0), linear_color_stop(ca("accent", 0.42), 1.0))).text_color(faded()),
             Btn::Go => d.border_color(c("accent")).bg(linear_gradient(180.0, linear_color_stop(c("accent-soft"), 0.0), linear_color_stop(c("accent"), 1.0))).text_color(c("ink")).shadow(lit(0.3, 16.0)).hover(|s| s.shadow(lit(0.5, 20.0))).child(div().absolute().inset_0().rounded(u(7.0)).shadow(vec![inner_light(0.35)])),
-            Btn::Glass => d.border_color(ca("accent", 0.32)).bg(white().opacity(0.04)).text_color(c("txt")).when(!off, |d| d.hover(|s| s.border_color(c("accent-soft")).text_color(c("hi")))),
+            Btn::Glass => d.border_color(hand::rim(0.32)).bg(white().opacity(0.04)).text_color(c("txt")).when(!off, |d| d.hover(|s| s.border_color(c("accent-soft")).text_color(c("hi")))),
             Btn::Danger => d.border_color(c("red")).bg(ca("red", 0.12)).text_color(c("red-soft")).when(!off, |d| d.hover(|s| s.bg(ca("red", 0.22)).text_color(c("hi")))),
         })
         .focus_visible(|s| s.shadow(focus_ring()))
-        .map(|d| if off { d.when(kind != Btn::Go, |d| d.opacity(0.42)) } else { d.cursor(shape::pointer()) })
+        .map(|d| if off { d.when(!hand::own() && kind != Btn::Go, |d| d.opacity(0.42)) } else { d.cursor(shape::pointer()) })
         .children(mark)
         .child(text)
 }
@@ -524,17 +564,24 @@ pub fn enter_key() -> Div {
 
 /// Keys and what they do, at the left of the buttons: "⌘1–⌘4 pick the AI".
 pub fn keys(list: &[String], text: String) -> Div {
-    let key = |k: &String| div().flex_none().mt(u(2.0)).px(u(4.0)).rounded(u(3.2)).border_1().border_color(c("dim2")).text_color(c("txt3")).font_family(mono()).text_size(u(10.0)).line_height(line::normal(&mono(), 10.0)).child(k.clone());
+    let key = |k: &String| if hand::own() { div().flex_none().text_color(c("amber")).child(k.clone()) } else { div().flex_none().mt(u(2.0)).px(u(4.0)).rounded(u(3.2)).border_1().border_color(c("dim2")).text_color(c("txt3")).font_family(mono()).text_size(u(10.0)).line_height(line::normal(&mono(), 10.0)).child(k.clone()) };
     let list = list.iter().enumerate().map(|(i, k)| div().flex().items_start().when(i > 0, |d| d.child("\u{2013}")).child(key(k)));
     div().flex().flex_1().min_w_0().items_start().text_size(u(11.0)).line_height(high(11.0, 1.45)).text_color(c("dim")).children(list).child(div().min_w_0().child(format!(" {text}")))
 }
 
 pub fn link(id: &'static str, text: String, focus: &FocusHandle) -> Stateful<Div> {
-    div().id(id).role(Role::Button).track_focus(focus).focus_visible(|s| s.rounded(px(1.0)).shadow(focus_ring())).aria_label(text.clone()).flex_none().text_color(c("accent-soft")).underline().text_decoration_color(ca("accent-soft", 0.45)).cursor(shape::pointer()).hover(|s| s.text_color(c("hi")).underline().text_decoration_color(c("hi"))).child(text)
+    let tone = hand::either("accent-soft", "sky");
+    div().id(id).role(Role::Button).track_focus(focus).focus_visible(|s| s.rounded(px(1.0)).shadow(focus_ring())).aria_label(text.clone()).flex_none().text_color(c(tone)).underline().text_decoration_color(ca(tone, hand::either(0.45, 1.0))).cursor(shape::pointer()).hover(|s| s.text_color(c("hi")).underline().text_decoration_color(c("hi"))).child(text)
 }
 
 /// Files as small framed names, `max` of them; how many are left out is said in `quiet`.
 pub fn names(all: &[String], max: usize, frame: Hsla, color: Hsla, quiet: Hsla) -> Div {
+    if hand::own() {
+        let one = |name: &String| div().max_w_full().overflow_hidden().text_ellipsis().text_color(c("sky")).child(name.clone());
+        let more = all.len().saturating_sub(max);
+        let more = (more > 0).then(|| div().text_color(quiet).child(tp("ship.andMoreBare", &[("count", &more.to_string())])));
+        return div().flex().flex_wrap().items_start().gap_x(u(14.0)).gap_y(u(2.0)).children(all.iter().take(max).map(one)).children(more);
+    }
     let one = |name: &String| div().px(u(6.0)).max_w_full().overflow_hidden().text_ellipsis().rounded(u(4.0)).border_1().border_color(frame).text_color(color).font_family(mono()).text_size(u(11.0)).line_height(u(20.0)).child(name.clone());
     let more = all.len().saturating_sub(max);
     let more = (more > 0).then(|| div().text_color(quiet).child(tp("ship.andMoreBare", &[("count", &more.to_string())])));
@@ -543,6 +590,9 @@ pub fn names(all: &[String], max: usize, frame: Hsla, color: Hsla, quiet: Hsla) 
 
 /// It worked: what is there now. The lit ring comes up with a glow, and its check is drawn.
 pub fn done(title: String, lines: Vec<AnyElement>, cx: &App) -> AnyElement {
+    if hand::own() {
+        return sheet_own::done(title, lines);
+    }
     let ring = |size: f32, glow: f32, drawn: f32| {
         // `radial-gradient(circle at 35% 30%, …)`, out to the farthest corner.
         let far = Far::Parts(0.955, 0.955);
@@ -586,7 +636,7 @@ pub fn done(title: String, lines: Vec<AnyElement>, cx: &App) -> AnyElement {
         .rounded(u(10.0))
         .border_1()
         .border_color(ca("accent-soft", 0.45))
-        .bg(black().opacity(0.22))
+        .bg(hand::well(0.22))
         .child(ground)
         .child(beat)
         .child(

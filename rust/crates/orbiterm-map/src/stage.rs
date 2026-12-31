@@ -6,11 +6,12 @@ use crate::parts::icons::{DroneTextures, IconSession, SessionIcon, drone_texture
 use crate::parts::models::{self, ModelKit};
 use crate::parts::space::Backdrop;
 use crate::parts::textures::glow_texture;
-use crate::parts::theme::MapTheme;
+use crate::parts::theme::{Drawn, MapTheme};
 use crate::parts::util::{Fonts, hex8, to_rgb8};
 use crate::sim::base::{TAU, clip, k};
 use crate::sim::nodes::{Drone, Session};
-use crate::sim::world::{CATS, World};
+use crate::sim::colors::{CATS, Colors, VIOLET};
+use crate::sim::world::World;
 use orbiterm_gpu::camera::Camera;
 use orbiterm_gpu::glam::{EulerRot, Quat, Vec3};
 use orbiterm_gpu::scene::*;
@@ -22,8 +23,12 @@ struct StationVis {
     halo_mat: Material,
 }
 
+/// A subagent's picture is still to be set.
+const NO_PICTURE: u8 = 255;
+
 struct DroneVis {
     root: NodeId,
+    sprite: NodeId,
     mat: Material,
     spin: Ring,
     state: u8,
@@ -31,6 +36,8 @@ struct DroneVis {
 
 struct SessVis {
     root: NodeId,
+    glow: NodeId,
+    sprite: NodeId,
     glow_mat: Material,
     sprite_mat: Material,
     halo: Ring,
@@ -90,8 +97,42 @@ fn plain_sprite(map: Texture) -> Material {
         let mut d = m.write();
         d.transparent = true;
         d.depth_write = false;
+        // It has words on it: over a map of cells it is drawn on its own, and stays as bright as it was made.
+        d.tone_mapped = false;
     }
     m
+}
+
+/// The tool stations on their ring.
+fn build_stations(scene: &mut Scene, kit: &mut ModelKit, glow_tex: &Texture, theme: &MapTheme) -> Vec<StationVis> {
+    let made = theme.colors.tools.iter().enumerate().map(|(i, hex)| {
+        let col = Color::hex(*hex);
+        let model = kit.build_station(scene, Scene::ROOT, col);
+        let a = -std::f32::consts::FRAC_PI_2 + i as f32 / CATS.len() as f32 * TAU;
+        {
+            let g = scene.node_mut(model.group);
+            g.position = Vec3::new(a.cos() * k::STATION_R, 0.0, a.sin() * k::STATION_R);
+            g.rotation = Quat::from_rotation_y(-a);
+            // on the disc a station is a badge over it (view/labels.rs)
+            g.visible = theme.drawn != Drawn::Dots;
+        }
+        let halo_mat = additive_sprite(glow_tex.clone(), col.scale(1.4));
+        halo_mat.write().opacity = 0.3;
+        let mut h = Node::sprite(halo_mat.clone());
+        h.scale = Vec3::splat(50.0);
+        h.position.y = 11.0;
+        let halo = scene.add_child(model.group, h);
+        StationVis { model, halo, halo_mat }
+    });
+    made.collect()
+}
+
+/// What is behind the map, and which layer the pictures with words on them are on.
+fn background(theme: &MapTheme) -> Option<Color> {
+    Some(if theme.drawn.in_cells() { Color::hex(0) } else { theme.bg })
+}
+fn worded(theme: &MapTheme) -> u8 {
+    if theme.drawn.in_cells() { OVER_CELLS } else { 0 }
 }
 
 impl Stage {
@@ -107,34 +148,14 @@ impl Stage {
         let mut key = Node::light(Light::directional(theme.tint_hex(0xffe2c0), 0.55));
         key.position = Vec3::new(300.0, 600.0, 500.0);
         let key = scene.add(key);
-        scene.background = Some(theme.bg);
+        scene.background = background(&theme);
         let backdrop = Backdrop::build(&mut scene, root, glow_tex.clone(), &theme);
         let core = Core::build(&mut scene, root, &fonts, glow_tex.clone(), k::CORE_R, &theme);
         let glow = GlowPoints::new(&mut scene, root, crate::sim::fx::GLOW_CAP, glow_tex.clone());
         let lines = LineBatch::new(&mut scene, root, crate::sim::fx::LINE_CAP);
-        let drone_tex = drone_textures(&fonts);
+        let drone_tex = drone_textures(&fonts, &theme);
         let mut kit = ModelKit::new();
-        let stations = CATS
-            .iter()
-            .enumerate()
-            .map(|(i, (_, hex))| {
-                let col = Color::hex(*hex);
-                let model = kit.build_station(&mut scene, root, col);
-                let a = -std::f32::consts::FRAC_PI_2 + i as f32 / CATS.len() as f32 * TAU;
-                {
-                    let g = scene.node_mut(model.group);
-                    g.position = Vec3::new(a.cos() * k::STATION_R, 0.0, a.sin() * k::STATION_R);
-                    g.rotation = Quat::from_rotation_y(-a);
-                }
-                let halo_mat = additive_sprite(glow_tex.clone(), col.scale(1.4));
-                halo_mat.write().opacity = 0.3;
-                let mut h = Node::sprite(halo_mat.clone());
-                h.scale = Vec3::splat(50.0);
-                h.position.y = 11.0;
-                let halo = scene.add_child(model.group, h);
-                StationVis { model, halo, halo_mat }
-            })
-            .collect();
+        let stations = build_stations(&mut scene, &mut kit, &glow_tex, &theme);
         let mut camera = Camera::perspective(crate::sim::cam::FOV, 1.0, crate::sim::cam::NEAR, crate::sim::cam::FAR);
         camera.zoom = 1.0;
         Stage {
@@ -170,9 +191,21 @@ impl Stage {
                 l.intensity = int;
             }
         }
-        self.scene.background = Some(t.bg);
+        self.scene.background = background(t);
         self.backdrop.paint(t);
-        self.core.paint(t);
+        self.core.paint(&mut self.scene, t);
+        for st in self.stations.drain(..) {
+            self.scene.remove(st.model.group);
+        }
+        self.stations = build_stations(&mut self.scene, &mut self.kit, &self.glow_tex, t);
+        self.drone_tex = drone_textures(&self.fonts, t);
+        for v in self.sessions.values_mut() {
+            self.scene.node_mut(v.sprite).layer = worded(t);
+            for d in v.drones.values_mut() {
+                self.scene.node_mut(d.sprite).layer = worded(t);
+                d.state = NO_PICTURE;
+            }
+        }
     }
 
     fn new_session(&mut self, s: &Session) -> SessVis {
@@ -183,24 +216,24 @@ impl Stage {
         let mut g = Node::sprite(glow_mat.clone());
         g.scale = Vec3::splat(k::ICON_W);
         g.render_order = 2;
-        self.scene.add_child(root, g);
+        let glow = self.scene.add_child(root, g);
         let mut halo = Ring::new(&mut self.scene, root, &self.band, RingOpts { glow: 1.2, dashes: 16.0, dash_speed: 0.3, ..Default::default() });
         self.scene.node_mut(halo.node).render_order = 2;
         halo.flush();
         let mut sp = Node::sprite(sprite_mat.clone());
         sp.scale = Vec3::splat(k::ICON_W);
         sp.render_order = 3;
-        self.scene.add_child(root, sp);
+        sp.layer = worded(&self.theme);
+        let sprite = self.scene.add_child(root, sp);
         let orbit = Ring::new(&mut self.scene, Scene::ROOT, &self.band, RingOpts { glow: 2.2, floor: 0.38, ..Default::default() });
         self.scene.node_mut(root).visible = false;
-        SessVis { root, glow_mat, sprite_mat, halo, orbit, icon, drones: HashMap::new() }
+        SessVis { root, glow, sprite, glow_mat, sprite_mat, halo, orbit, icon, drones: HashMap::new() }
     }
 
-    fn draw_icon(&mut self, s: &Session) {
+    fn draw_icon(&mut self, s: &Session, colors: &Colors) {
         let Some(vis) = self.sessions.get_mut(&s.sid) else { return };
         let (ctx, ctx_max) = (s.s.ctx, s.s.ctx_max);
         let pct = if ctx_max > 0.0 { ctx / ctx_max } else { 0.0 };
-        let ctx_color = if pct < 0.5 { 0xf88008 } else if pct < 0.8 { 0xffd23f } else { 0xff4d4d };
         vis.icon.draw(
             &self.fonts,
             &IconSession {
@@ -208,11 +241,13 @@ impl Stage {
                 label: orbiterm_base::i18n::t(&format!("app.status.{}", s.status)),
                 color: to_rgb8(s.color),
                 waiting: s.status == "waiting",
+                calls: s.status == "waiting" || s.status == "idle",
                 ctx,
                 ctx_max,
-                ctx_color: hex8(ctx_color),
+                ctx_color: hex8(colors.context(pct)),
                 hue: to_rgb8(s.hue),
             },
+            &self.theme,
         );
     }
 
@@ -242,9 +277,13 @@ impl Stage {
                 self.sessions.insert(s.sid.clone(), v);
             }
             if new || words {
-                self.draw_icon(s);
+                self.draw_icon(s, &w.pal.colors);
             }
             self.apply_session(s, cam, now);
+            if let Some(v) = self.sessions.get(&s.sid) {
+                // drawn over the rest of the map, so the core can't hide it
+                self.scene.node_mut(v.sprite).visible = !(self.theme.drawn.in_cells() && w.hidden_by_core(s.pos));
+            }
         }
         // stations
         for (st, vis) in w.stations.iter().zip(&self.stations) {
@@ -295,7 +334,8 @@ impl Stage {
             n.position = s.pos;
             n.scale = Vec3::splat(s.scale.max(0.001));
         }
-        v.glow_mat.write().color = l.glow;
+        self.scene.node_mut(v.glow).visible = l.glow.is_some();
+        v.glow_mat.write().color = l.glow.unwrap_or(s.color);
         v.sprite_mat.write().opacity = l.icon_opacity;
         self.scene.node_mut(v.halo.node).rotation = cam.quat();
         v.halo.set_ring(&mut self.scene, l.halo_radius, l.halo_width, 6.0);
@@ -335,11 +375,12 @@ impl Stage {
                 let mut sp = Node::sprite(mat.clone());
                 sp.scale = Vec3::splat(128.0 / 40.0 * k::DRONE_HEX);
                 sp.render_order = 3;
-                self.scene.add_child(root, sp);
+                sp.layer = worded(&self.theme);
+                let sprite = self.scene.add_child(root, sp);
                 let mut spin = Ring::new(&mut self.scene, root, &self.band, RingOpts { glow: 0.8, dashes: 1.0, dash_speed: 0.55, ..Default::default() });
                 self.scene.node_mut(spin.node).render_order = 2;
                 spin.set_ring(&mut self.scene, k::DRONE_HEX * 1.38, 1.3, 4.0);
-                v.drones.insert(d.ag.id.clone(), DroneVis { root, mat, spin, state: 255 });
+                v.drones.insert(d.ag.id.clone(), DroneVis { root, sprite, mat, spin, state: NO_PICTURE });
             }
             let dv = v.drones.get_mut(&d.ag.id).unwrap();
             apply_drone(&mut self.scene, dv, d, &self.drone_tex, cam, now);
@@ -435,7 +476,7 @@ fn apply_drone(scene: &mut Scene, dv: &mut DroneVis, d: &Drone, tex: &DroneTextu
     }
     dv.mat.write().opacity = d.opacity;
     scene.node_mut(dv.spin.node).rotation = cam.quat();
-    dv.spin.color = Color::hex(0x9d6bff).scale(1.6);
+    dv.spin.color = Color::hex(VIOLET).scale(1.6);
     dv.spin.opacity = if d.ag.running { 0.85 } else { 0.0 };
     dv.spin.time = dash_time(now);
     dv.spin.flush();

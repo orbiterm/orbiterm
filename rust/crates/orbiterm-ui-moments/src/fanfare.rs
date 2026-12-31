@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
-use orbiterm_ui::c;
+use orbiterm_ui::{c, hand};
 use orbiterm_ui::shape::upper;
 use orbiterm_ui::tagged::{Tone, pieces, plain};
 use std::rc::Rc;
@@ -145,7 +145,7 @@ impl Now {
         let shades = vec![Shade::new(size * 0.1, self.rank.opacity(0.95)), Shade::new(size * 0.45, self.rank.opacity(0.55))];
         let blur = if self.since >= 0.0 { 6.0 * self.unit } else { 0.0 };
         let look = |shades: Vec<Shade>, blur: f32, fine: f32| Look { family: orbiterm_ui::mono(), size, weight: FontWeight::EXTRA_BOLD, apart: 0.04, tall: 1.0, shades, blur, fine };
-        let whole = r.shelf.words(("title", (blur > 0.0) as usize), &[(word.clone(), white())], || look(shades, blur, 1.0), size, window);
+        let whole = r.shelf.words(("title", (blur > 0.0) as usize), &[(word.clone(), if hand::own() { c("hi") } else { white() })], || look(shades, blur, 1.0), size, window);
         // The slices blend "screen" with the light round the title.
         let lit = |color: Hsla| {
             let (a, b) = (Rgba::from(color), Rgba::from(self.rank.opacity(0.4)));
@@ -156,8 +156,10 @@ impl Now {
         let second = r.shelf.words(("slice", 1), &[(word, lit(c("red")))], || look(vec![], 0.0, 0.5), size, window);
 
         let landed = self.since >= 0.0;
-        let come = bezier(0.2, 0.9, 0.3, 1.3, (self.since / 350.0).clamp(0.0, 1.0));
-        let pose = if landed { Pose { scale: 1.25 - 0.25 * come, sharp: come.clamp(0.0, 1.0), ..self.pose } } else { self.pose };
+        // In four steps where all is typed.
+        let come = if hand::own() { (self.since / 75.0).floor().clamp(0.0, 4.0) / 4.0 } else { bezier(0.2, 0.9, 0.3, 1.3, (self.since / 350.0).clamp(0.0, 1.0)) };
+        let far = hand::either(0.25, 0.2);
+        let pose = if landed { Pose { scale: 1.0 + far - far * come, sharp: come.clamp(0.0, 1.0), ..self.pose } } else { self.pose };
         let up = frames(&[(0.0, [0.0, 85.0]), (0.2, [30.0, 42.0]), (0.4, [72.0, 4.0]), (0.6, [8.0, 62.0]), (0.8, [46.0, 28.0]), (1.0, [0.0, 85.0])], stairs(5.0), self.ms / 700.0 % 1.0);
         let low = frames(&[(0.0, [60.0, 12.0]), (0.25, [14.0, 70.0]), (0.5, [82.0, 2.0]), (0.75, [36.0, 40.0]), (1.0, [60.0, 12.0])], stairs(4.0), self.ms / 550.0 % 1.0);
         let slice = |words: &Rc<Words>, [top, bottom]: [f32; 2], aside: f32| {
@@ -211,6 +213,9 @@ impl Now {
     /// The dark that comes flickering, with the rank's light in it, and the grain over it.
     fn ground(&self, noise: Arc<RenderImage>, r: &mut Running) -> Div {
         let veil = track(&[(0.0, 0.0), (0.2, 0.9), (0.4, 0.25), (0.6, 1.0), (0.8, 0.55), (1.0, 1.0)], stairs(6.0), self.ms / 500.0);
+        if hand::own() {
+            return div().absolute().inset_0().opacity(veil).bg(c("bg").opacity(0.94));
+        }
         let light = r.shelf.light("veil", &[(0.0, self.rank.opacity(0.2)), (0.62, self.rank.opacity(0.0))]);
         // Farthest-corner: an ellipse as wide and high as its farthest sides, times the root of two.
         let far = |side: f32| px(side * std::f32::consts::SQRT_2 * 0.62);
@@ -293,7 +298,7 @@ pub fn view(tk: &Takeover, to: i64, rank_up: bool, read_ms: u64, l: Lines, noise
             y -= px(3.0);
         }
     });
-    let hint = tk.free.then(|| hint(t("messages.takeover.hint"), now.rank.opacity(0.85), now.ms - lock_ms(rank_up) as f32, screen, r, window));
+    let hint = tk.free.then(|| hint(t("messages.takeover.hint"), if hand::own() { c("txt3") } else { now.rank.opacity(0.85) }, now.ms - lock_ms(rank_up) as f32, screen, r, window));
     // What lies flat goes aside as a whole when it leaves; what stands leans too, by its own pose.
     let aside = if now.shown < 1.0 { now.pose.shift.x } else { px(0.0) };
     let flat = div().absolute().inset_0().left(aside).child(now.ground(noise, r)).child(now.confetti(r).absolute().inset_0().size_full()).child(now.bars(tk.seed).absolute().inset_0().size_full());
@@ -305,6 +310,6 @@ pub fn view(tk: &Takeover, to: i64, rank_up: bool, read_ms: u64, l: Lines, noise
         .child(now.log(&l, r, window))
         .children(now.center(tk, &l, r, window))
         .children(hint)
-        .child(scan.absolute().inset_0().size_full())
+        .when(!hand::own(), |d| d.child(scan.absolute().inset_0().size_full()))
         .into_any_element()
 }

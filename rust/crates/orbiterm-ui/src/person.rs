@@ -1,5 +1,7 @@
 //! How a person is drawn wherever they come up: their picture, the dot of their state, their level, the plate of an admin.
 
+use crate::hand::{self, Pieces};
+use crate::scope::cpx;
 use crate::{c, ca, mono, notice, pictures, pt, shape::sans, sysmono, tip};
 use gpui::prelude::*;
 use gpui::*;
@@ -41,6 +43,16 @@ pub fn presence_color(presence: &str) -> Hsla {
 /// social.js's dot: online filled, idle with a hole, do not disturb with a bar, offline a ring. `ground`: what it stands on.
 pub fn dot(presence: &str, size: f32, ground: Hsla) -> Div {
     let col = presence_color(presence);
+    if hand::own() {
+        // Eight px of the page, whatever the text's size.
+        let base = div().relative().flex_none().size(cpx(8.0));
+        return match presence {
+            "online" => base.bg(col),
+            "idle" => base.bg(col).child(div().absolute().top_0().left_0().size(cpx(5.0)).bg(ground)),
+            "dnd" => base.bg(col).child(div().absolute().left(cpx(1.0)).right(cpx(1.0)).top(cpx(3.0)).h(cpx(2.0)).bg(ground)),
+            _ => base.border_1().border_color(c("txt3")),
+        };
+    }
     let base = div().relative().flex_none().size(pt(size)).rounded_full().shadow(dot_light(presence, 8.0).into_iter().collect());
     match presence {
         "online" => base.bg(col),
@@ -52,6 +64,9 @@ pub fn dot(presence: &str, size: f32, ground: Hsla) -> Div {
 
 /// How many of somebody's messages are unread (`.cnt.hot`), beside words this big.
 pub fn unread(n: i64, beside: f32) -> Div {
+    if hand::own() {
+        return div().flex_none().text_color(c("warn")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(pt(beside)).line_height(relative(1.0)).child(n.to_string());
+    }
     div()
         .flex_none()
         .min_w(pt(16.0))
@@ -104,6 +119,7 @@ pub fn face(url: Option<&str>, name: &str, level: i64, side: f32, corner: f32, c
         .font_weight(FontWeight::BOLD)
         .text_size(pt(side * 0.46))
         .line_height(relative(1.0))
+        .when(hand::own(), |d| d.as_face(tint.opacity(0.5)).text_color(tint))
         .child(letter)
         .when_some(picture, |d, p| d.child(img(p).absolute().inset_0().size_full().rounded(pt(corner)).object_fit(ObjectFit::Cover)))
 }
@@ -126,6 +142,7 @@ pub fn level_chip(level: i64) -> Div {
         .text_size(pt(9.36))
         .line_height(relative(1.0))
         .font_weight(FontWeight::BOLD)
+        .as_word(col)
         .child(crate::glow::glow(tp("xp.level.short", &[("level", &level.to_string())]), 8.0, col.opacity(0.55)).spaced(0.04))
 }
 
@@ -178,6 +195,25 @@ pub fn admin_mark(size: Mark) -> Stateful<Div> {
         .size_full()
     };
     let label = t("social.adminAria");
+    if hand::own() {
+        let sign = crate::picture(HASH).size(cpx(8.0)).flex_none().text_color(c("warn"));
+        return div()
+            .id("admin")
+            .flex()
+            .flex_none()
+            .items_center()
+            .ml(pt(before))
+            .mr(pt(after))
+            .font_family(mono())
+            .font_weight(FontWeight::BOLD)
+            .text_size(pt(text * 1.15))
+            .line_height(relative(1.0))
+            .text_color(c("hi"))
+            .aria_label(label.clone())
+            .tooltip(tip(label))
+            .child("root")
+            .child(sign);
+    }
     let hash = svg().data(HASH.as_bytes()).size(pt(height * 0.64)).text_color(rgb(0x1a0d00));
     div()
         .id("admin")

@@ -5300,8 +5300,11 @@ impl Window {
         let scale_factor = self.scale_factor();
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
+        // ORBITERM: with square corners for the whole app nothing has a light round it; a shadow without a blur is a line.
+        let square = crate::is_square();
+        let corner_radii = if square { Corners::default() } else { corner_radii };
         for shadow in shadows {
-            if shadow.inset {
+            if shadow.inset || (square && !shadow.blur_radius.is_zero()) {
                 continue;
             }
             let shape_bounds =
@@ -5345,9 +5348,12 @@ impl Window {
         let content_mask = self.snapped_content_mask();
         let opacity = self.element_opacity();
         let element_bounds = self.cover_bounds(bounds);
+        // ORBITERM: as with the shadows outside.
+        let square = crate::is_square();
+        let corner_radii = if square { Corners::default() } else { corner_radii };
         let element_corner_radii = corner_radii.scale(scale_factor);
         for shadow in shadows {
-            if !shadow.inset {
+            if !shadow.inset || (square && !shadow.blur_radius.is_zero()) {
                 continue;
             }
             let hole = (bounds + shadow.offset).dilate(-shadow.spread_radius);
@@ -5442,13 +5448,15 @@ impl Window {
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        // ORBITERM: square corners for the whole app.
+        let corner_radii = if crate::is_square() { Corners::default() } else { quad.corner_radii };
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            corner_radii: corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
         };
@@ -6117,6 +6125,8 @@ impl Window {
         };
 
         let content_mask = self.snapped_content_mask();
+        // ORBITERM: square corners for the whole app.
+        let corner_radii = if crate::is_square() { Corners::default() } else { corner_radii };
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(visible_bounds.size)
             .scale(self.scale_factor());
@@ -6183,7 +6193,7 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
-            corner_radii: corner_radii.scale(scale_factor),
+            corner_radii: if crate::is_square() { Corners::default() } else { corner_radii.scale(scale_factor) },
             blur: blur.0.max(0.0) * scale_factor,
             saturation,
             opacity,
@@ -6224,7 +6234,7 @@ impl Window {
             order: 0,
             bounds,
             content_mask,
-            radius: radius.0 * scale_factor,
+            radius: if crate::is_square() { 0.0 } else { radius.0 * scale_factor },
             width: width.0 * scale_factor,
             colors: premultiplied,
             stops: colors.len().min(4) as u32,

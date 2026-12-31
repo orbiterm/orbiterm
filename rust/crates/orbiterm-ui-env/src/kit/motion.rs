@@ -294,13 +294,13 @@ pub struct Under {
 }
 
 pub fn under(color: Hsla, corner: f32) -> Under {
-    Under { color, corner, edge: None }
+    Under { color: hand::either(color, hand::touch(0.0)), corner, edge: None }
 }
 
 impl Under {
     /// A row with an edge of 1 px gets this on it as well.
     pub fn edge(mut self, color: Hsla) -> Self {
-        self.edge = Some(color);
+        self.edge = (!hand::own()).then_some(color);
         self
     }
 }
@@ -416,12 +416,12 @@ impl RenderOnce for Ember {
         };
         let dot = 2.6 * k;
         // CALayer's shadow of 4 points; css's two drop-shadows, their lengths in the picture's own units.
-        let glows: Vec<(f32, f32)> = if cfg!(windows) { vec![(8.0 * k, 0.8), (3.0 * k, 1.0)] } else { vec![(4.0, 1.0)] };
+        let glows: Vec<(f32, f32)> = if hand::own() { Vec::new() } else if cfg!(windows) { vec![(8.0 * k, 0.8), (3.0 * k, 1.0)] } else { vec![(4.0, 1.0)] };
         div()
             .absolute()
             .inset_0()
             .children(glows.into_iter().map(|(blur, alpha)| part(glow_of(dot, blur), blur * 6.0 + dot * 2.0, ca("accent", alpha))))
-            .child(part(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>"##.to_owned(), dot * 2.0, c("accent-pale")))
+            .child(part(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>"##.to_owned(), dot * 2.0, hand::either(c("accent-pale"), c("amber"))))
             // GPUI layers what overlaps, and only knows the ember where its lap begins: with this all round it (too faint to be seen)
             // the seats lie over it everywhere.
             .child(div().absolute().inset_0().bg(black().opacity(0.001)))

@@ -6,8 +6,9 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, proc, t, tp};
 use orbiterm_engine::runaways::{Item, Left, Runaways};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::scope::cpx;
-use orbiterm_ui::{ease, layer, one_line, shape, sound, tip};
+use orbiterm_ui::{c, ease, layer, one_line, shape, sound, tip};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -173,7 +174,13 @@ impl Alarm {
             .font_weight(FontWeight::BOLD)
             .aria_label(format!("{label}: {}", r.name))
             .child(shape::spaced(&label, 0.06))
-            .map(|d| if sure { d.border_color(white()).bg(white()).text_color(look.sure) } else { d.border_color(look.k).bg(look.k).text_color(look.ink) });
+            .map(|d| match (hand::own(), sure) {
+                // Asked once more: the key stands reversed.
+                (true, true) => d.border_color(look.k).bg(look.k).text_color(c("bg")),
+                (true, false) => d.border_color(transparent_black()).text_color(look.k).as_key().when(!ending, |d| d.hover(|s| s.as_key_over())),
+                (_, true) => d.border_color(white()).bg(white()).text_color(look.sure),
+                _ => d.border_color(look.k).bg(look.k).text_color(look.ink),
+            });
         let end = if ending {
             end.opacity(0.6)
         } else {
@@ -183,14 +190,14 @@ impl Alarm {
         div()
             .pt(cpx(10.0))
             .pb(cpx(4.0))
-            .when(i > 0, |d| d.border_t_1().border_color(hex(0xff5050).opacity(0.18)))
+            .when(i > 0, |d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hex(0xff5050).opacity(0.18)) })
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(cpx(10.0))
-                    .child(one_line(r.name).flex_1().text_size(cpx(15.0)).text_color(white()).font_weight(FontWeight::BOLD))
-                    .children(r.cpu.map(|v| div().flex_none().text_size(cpx(16.0)).text_color(look.title).font_weight(FontWeight::BOLD).child(format!("{}%", v.round() as i64))))
+                    .child(one_line(r.name).flex_1().text_size(cpx(hand::either(15.0, 13.0))).text_color(hand::either(white(), c("hi"))).font_weight(FontWeight::BOLD))
+                    .children(r.cpu.map(|v| div().flex_none().text_size(cpx(hand::either(16.0, 13.0))).text_color(hand::either(look.title, c("red"))).font_weight(FontWeight::BOLD).child(format!("{}%", v.round() as i64))))
                     .child(end),
             )
             .child(one_line(r.line).id(SharedString::from(format!("line-{id}"))).mt(cpx(2.0)).text_size(cpx(11.0)).text_color(look.quiet).tooltip(tip(r.full)))
@@ -228,11 +235,12 @@ impl Alarm {
             .text_size(cpx(14.0))
             .line_height(cpx(16.0))
             .text_color(hex(0xcc9999))
-            .hover(|d| d.text_color(white()))
+            .hover(|d| d.text_color(if hand::own() { hand::on() } else { white() }))
             .aria_label(t("common.close"))
             .tooltip(tip(t("cloud.danger.closeTip")))
             .on_click(cx.listener(|a, _, _, cx| a.close(cx)))
-            .child("\u{2715}");
+            .when(hand::own(), |d| d.ml_0().px_0().text_size(cpx(if hand::blocks() { 14.0 } else { 12.0 })).font_weight(FontWeight::BOLD).text_color(look.k))
+            .child(if hand::own() { if hand::blocks() { "\u{d7}" } else { "[x]" } } else { "\u{2715}" });
         let more = div()
             .id("danger-more")
             .role(Role::Button)
@@ -241,8 +249,8 @@ impl Alarm {
             .mt(cpx(6.0))
             .text_size(cpx(11.0))
             .line_height(cpx(13.0))
-            .text_color(hex(0xc9a5a5))
-            .hover(|d| d.text_color(white()))
+            .text_color(hand::either(hex(0xc9a5a5), c("sky")))
+            .hover(|d| if hand::own() { d.text_color(hand::on()).underline() } else { d.text_color(white()) })
             .on_click(cx.listener(|a, _, window, cx| {
                 a.close(cx);
                 crate::open_cleanup(window, cx);
@@ -269,12 +277,23 @@ impl Alarm {
                 .border_1()
                 .border_color(look.k)
                 .bg(look.ground)
-                .shadow(vec![light(black().opacity(0.6), 16.0, 50.0), light(look.k.opacity(0.3), 0.0, 28.0)])
+                .map(|d| match (hand::own(), hand::blocks()) {
+                    (_, true) => d.pt(cpx(12.0)).as_sheet(look.k).bg(look.ground),
+                    (true, _) => d.pt(cpx(12.0)).as_sheet(look.k),
+                    _ => d.shadow(vec![light(black().opacity(0.6), 16.0, 50.0), light(look.k.opacity(0.3), 0.0, 28.0)]),
+                })
                 .text_size(cpx(12.0))
                 .line_height(relative(1.5))
                 .text_color(look.text)
                 .opacity(shown)
-                .child(div().flex().items_center().child(div().text_size(cpx(14.0)).text_color(look.title).font_weight(FontWeight::BOLD).child(shape::spaced(&format!("⚠ {title}"), 0.16))).child(x))
+                .child(div().flex().items_center().map(|d| {
+                    if hand::own() {
+                        // The title in a line that runs to the cross.
+                        let title = div().text_size(cpx(13.0)).text_color(look.k).font_weight(FontWeight::BOLD).child(shape::spaced(&title, 0.08));
+                        return d.gap(cpx(10.0)).child(title).child(div().flex_1().h(cpx(1.0)).bg(look.k)).child(x);
+                    }
+                    d.child(div().text_size(cpx(14.0)).text_color(look.title).font_weight(FontWeight::BOLD).child(shape::spaced(&format!("⚠ {title}"), 0.16))).child(x)
+                }))
                 .child(div().mt(cpx(4.0)).mb(cpx(2.0)).text_color(look.quiet).child(sub))
                 .children(rows)
                 .child(div().flex().justify_end().child(more))
@@ -283,7 +302,8 @@ impl Alarm {
     }
 }
 
-/// The card's colours, the same in every theme as the alarm's are: red for a runaway, amber for what a terminal left.
+/// The card's colours, the same in every theme as the alarm's are: red for a runaway, amber for what a terminal left. LuNiZz and
+/// Marcus7z have their own.
 struct Look {
     k: Hsla,
     ground: Hsla,
@@ -296,6 +316,11 @@ struct Look {
 
 impl Look {
     fn of(left: bool) -> Look {
+        if hand::own() {
+            let k = c(if left { "warn" } else { "red" });
+            let ground = if hand::blocks() { orbiterm_ui::mix(c("panel"), k, 0.1) } else { c("bg") };
+            return Look { k, ground, title: k, text: c("txt2"), quiet: c("txt3"), ink: k, sure: c("bg") };
+        }
         let [k, ground, title, text, quiet, ink, sure] = if left { [0xffa040, 0x180e04, 0xffa040, 0xf5e8da, 0xd2b79a, 0x1a0d00, 0xa04800] } else { [0xff2e2e, 0x180606, 0xff4d4d, 0xf5e0e0, 0xc9a5a5, 0x1a0000, 0xb00000] }.map(hex);
         Look { k, ground: ground.opacity(0.94), title, text, quiet, ink, sure }
     }

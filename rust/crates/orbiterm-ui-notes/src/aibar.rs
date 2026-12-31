@@ -13,6 +13,7 @@ use orbiterm_notes::ai::{Mode, mode};
 use orbiterm_notes::document::AiEdit;
 use orbiterm_notes::library::AiRecord;
 use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::shape;
 use parking_lot::Mutex;
 use serde_json::json;
@@ -237,6 +238,18 @@ impl NotePanel {
     /// not in the strip.
     pub(crate) fn ai_face(&self, owner: Hsla, sign: Sign, bar: bool, cx: &App) -> Div {
         let own = self.window_note;
+        if hand::own() {
+            // Its owner's colour is a line under it.
+            return div()
+                .relative()
+                .flex()
+                .flex_none()
+                .mx(pt(3.0))
+                .text_color(c("amber"))
+                .child(glyph::sign(glyph::SPARKLE_FULL, 16.0))
+                .children(motion::mark(sign, 16.0, (owner.h * 1000.0) as u32, cx))
+                .child(div().absolute().left_0().right_0().bottom(pt(-3.0)).h(px(1.0)).bg(owner));
+        }
         let (side, spark, dot) = if bar { (20.0, 12.0, 7.0) } else if own { (18.0, 11.0, 6.0) } else { (14.0, 9.0, 6.0) };
         let (blur, glow) = if bar { (12.0, 0.55) } else if own { (10.0, 0.6) } else { (8.0, 0.55) };
         let glow = BoxShadow::new(px(0.0), px(0.0), ca("accent", glow)).blur_radius(pt(blur));
@@ -266,7 +279,7 @@ impl NotePanel {
         let small = |s: String| div().flex_none().text_size(pt(11.0)).text_color(c("txt3")).child(s);
         // One line of text: who, then what (its space is its own).
         let line = |by: &str, what: AnyElement| {
-            let by = div().flex_none().font_weight(FontWeight(650.0)).text_color(c("hi")).group_hover(GO, |s| s.underline()).child(by.to_owned());
+            let by = div().flex_none().font_weight(FontWeight(650.0)).text_color(c(hand::either("hi", "amber"))).group_hover(GO, |s| s.underline()).child(by.to_owned());
             div().flex().min_w_0().overflow_hidden().whitespace_nowrap().when(narrow, |d| if text_only { d.flex_1() } else { d.flex_auto() }).child(by).child(div().min_w_0().overflow_hidden().text_ellipsis().child(what))
         };
         let says = |s: String| div().child(format!(" {s}")).into_any_element();
@@ -325,6 +338,9 @@ impl NotePanel {
                     .child(ok.when(narrow, |d| d.ml_auto()))
             }
         };
+        if hand::own() {
+            return Some(div().absolute().left(pt(8.0)).right(pt(8.0)).bottom(pt(10.0)).flex().justify_center().child(row).into_any_element());
+        }
         // It comes up from a little below.
         let come = Animation::new(Duration::from_millis(360)).with_easing(crate::pop::out);
         let row = div().absolute().left(pt(8.0)).right(pt(8.0)).bottom(pt(10.0)).flex().justify_center().child(row.backdrop(18.0, 1.5, pt(round)));
@@ -372,6 +388,10 @@ fn btn(id: &'static str, label: String, main: bool, narrow: bool) -> Stateful<Di
         .role(Role::Button)
         .aria_label(label.clone())
         .map(|d| {
+            if hand::own() {
+                let d = d.border_1().border_color(transparent_black()).font_weight(FontWeight::BOLD).text_color(c("txt2"));
+                return if main { d.as_main_key().hover(|s| s.as_main_key_over()) } else { d.as_key().hover(|s| s.as_key_over()) };
+            }
             if main {
                 let glow = |a: u32, b: u32| linear_gradient(180.0, linear_color_stop(rgb(a), 0.0), linear_color_stop(rgb(b), 1.0));
                 d.bg(glow(0xffb057, 0xf88008)).shadow(inset(1.0, rgba(0xfff3_cf80).into(), 0.0)).text_color(c("ink")).hover(move |s| s.bg(glow(0xffc277, 0xff9420)))

@@ -1,6 +1,7 @@
 //! A JSON file's problems: found a moment after the last key, told over what the mouse is on, and gone through with F8 as VS Code
 //! goes through them, errors first.
 use super::*;
+use orbiterm_ui::hand::{self, Looks};
 use crate::json::{self, Problem};
 
 /// How high the message over the lines is, with its arrow.
@@ -143,19 +144,19 @@ impl FileView {
         let range = self.lain_on()?;
         let which = self.problems.list.iter().position(|p| p.0 == *range)?;
         let (at, corner) = (self.state.read(cx).range_to_bounds(range)?, self.corner(cx));
-        let fg: Hsla = rgb(0xcccccc).into();
+        let fg = hand::either(rgb(0xcccccc).into(), c("txt"));
         let foot = div()
             .flex()
             .gap(u(16.0))
             .pl(u(8.0))
             .pr(u(10.0))
             .border_t_1()
-            .border_color(ca("accent", 0.13))
+            .border_color(hand::rim(0.13))
             .bg(look::code_bg())
             .text_size(u(12.0))
             .line_height(u(22.0))
             .child(
-                div().id("view").cursor_pointer().text_color(rgb(0x3794ff)).child(format!("{} ({})", t("editor.problem.view"), if cfg!(target_os = "macos") { "\u{2325}F8" } else { "Alt+F8" })).act(
+                div().id("view").cursor_pointer().text_color(hand::either(rgb(0x3794ff).into(), c("sky"))).child(format!("{} ({})", t("editor.problem.view"), if cfg!(target_os = "macos") { "\u{2325}F8" } else { "Alt+F8" })).act(
                     cx,
                     move |this: &mut Self, _, window, cx| this.tell(which, window, cx),
                 ),
@@ -169,9 +170,10 @@ impl FileView {
                 .top(beside(at, 53.0) - corner.y)
                 .occlude()
                 .border_1()
-                .border_color(ca("accent", 0.27))
+                .border_color(hand::rim(0.27))
                 .bg(look::code_bg())
-                .font_family(shape::family_of("system"))
+                .as_float()
+                .font_family(look::font())
                 .text_color(fg)
                 .on_hover(cx.listener(|this, over: &bool, window, cx| {
                     if !over {
@@ -230,7 +232,7 @@ impl FileView {
             .occlude()
             .border_y_1()
             .border_color(color)
-            .font_family(shape::family_of("system"))
+            .font_family(look::font())
             .text_size(u(13.0))
             .line_height(u(24.0))
             .text_color(look::code_fg())

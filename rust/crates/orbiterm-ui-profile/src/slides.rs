@@ -5,7 +5,8 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_ui::controls::{self, Look};
-use orbiterm_ui::{self as ui, ca, em, layer};
+use orbiterm_ui::hand;
+use orbiterm_ui::{self as ui, em, layer};
 use serde_json::Value;
 
 /// The story's colours (wrapped.js `C`).
@@ -277,7 +278,7 @@ impl Slides {
             .gap(em(1.0))
             .p(em(2.0))
             .rounded(em(1.0))
-            .bg(rgb(INK))
+            .bg(hand::over_page(rgb(INK).into()))
             .child(div().text_color(rgb(AMBER)).font_weight(FontWeight::BOLD).text_size(em(0.95)).child("ORBITED"))
             .child(div().text_color(rgb(CREAM)).font_weight(FontWeight::BOLD).text_size(em(2.4)).text_center().child(tp("orbited.card.ready", &[("season", &self.season)])))
             .child(div().text_color(rgb(CREAM)).opacity(0.7).child(tp("orbited.card.sub", &[("count", &count), ("min", &min)])))
@@ -346,7 +347,10 @@ impl Render for Slides {
         let bars = self.at.map(|at| {
             div().absolute().top(em(0.8)).left(em(1.0)).right(em(1.0)).flex().gap(em(0.25)).children((0..self.slides.len()).map(|i| {
                 let fg = self.slides.get(at).map_or(0xffffff, |s| s.fg);
-                div().flex_1().h(px(3.0)).rounded_full().bg(rgb(fg).opacity(if i <= at { 0.95 } else { 0.25 }))
+                // How far: whole where it has been, dots where it hasn't.
+                let (fg, seen) = (Hsla::from(rgb(fg)), i <= at);
+                let part = div().flex_1().h(px(hand::either(3.0, 6.0))).rounded_full();
+                if hand::own() && !seen { part.bg(checkerboard(fg, 1.0)) } else { part.bg(fg.opacity(if seen { 0.95 } else { 0.25 })) }
             }))
         });
         let tap = |id: &'static str, by: isize, cx: &mut Context<Self>| div().id(id).absolute().top_0().bottom_0().w(relative(if by < 0 { 0.3 } else { 0.7 })).map(|d| if by < 0 { d.left_0() } else { d.right_0() }).on_click(cx.listener(move |this, _, window, cx| this.step(by, window, cx)));
@@ -370,7 +374,7 @@ impl Render for Slides {
             .overflow_hidden()
             .rounded(em(1.0))
             .border_1()
-            .border_color(ca("accent", 0.4))
+            .border_color(hand::rim(0.4))
             .shadow_lg()
             .font_family(common::sans())
             .child(inner)

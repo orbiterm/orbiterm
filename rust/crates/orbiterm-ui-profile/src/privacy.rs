@@ -9,6 +9,7 @@ use gpui::*;
 use orbiterm_ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::online::Online;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::shape::pointer;
 use orbiterm_ui::{c, ca, icon, layer, mono, tip};
 use orbiterm_ui_settings::kit::{self, Look};
@@ -102,6 +103,10 @@ pub fn who(part: Part, cx: &mut App) -> Option<AnyElement> {
         "friends" => FRIENDS,
         _ => EYE,
     };
+    let said = if short.is_empty() { words } else { t(&format!("settings.wp.who.{sees}{short}")) };
+    if hand::own() {
+        return Some(who_in_frame(part, on, kind, picture, said, t(&format!("settings.wp.{act}")), label, t(&format!("settings.wp.part.{what}.title.{act}"))));
+    }
     let verb = div()
         .h(u(18.0))
         .flex()
@@ -109,7 +114,7 @@ pub fn who(part: Part, cx: &mut App) -> Option<AnyElement> {
         .px(u(8.0))
         .rounded_full()
         .font_weight(FontWeight::SEMIBOLD)
-        .map(|d| if on { d.bg(ca("accent", 0.16)).text_color(c("accent-pale")).group_hover("who", |s| s.bg(ca("accent", 0.3)).text_color(c("hi"))) } else { d.bg(linear_gradient(180.0, linear_color_stop(rgb(0xffe48a), 0.0), linear_color_stop(c("amber"), 1.0))).text_color(c("ink")) })
+        .map(|d| if on { d.bg(orbiterm_ui::hand::pick(0.16)).text_color(c("accent-pale")).group_hover("who", |s| s.bg(orbiterm_ui::hand::touch(0.3)).text_color(c("hi"))) } else { d.bg(linear_gradient(180.0, linear_color_stop(rgb(0xffe48a), 0.0), linear_color_stop(c("amber"), 1.0))).text_color(c("ink")) })
         .child(t(&format!("settings.wp.{act}")));
     Some(
         div()
@@ -136,14 +141,44 @@ pub fn who(part: Part, cx: &mut App) -> Option<AnyElement> {
             .line_height(u(16.0))
             .whitespace_nowrap()
             .text_color(color)
-            .map(|d| if on { d.border_color(ca("accent", 0.2)).bg(ca("accent", 0.07)).hover(|s| s.border_color(ca("accent", 0.5)).text_color(c("txt2"))) } else { d.border_color(ca("amber", 0.5)).bg(ca("amber", 0.08)) })
+            .map(|d| if on { d.border_color(orbiterm_ui::hand::rim(0.2)).bg(orbiterm_ui::hand::touch(0.07)).hover(|s| s.border_color(orbiterm_ui::hand::rim(0.5)).text_color(c("txt2"))) } else { d.border_color(ca("amber", 0.5)).bg(ca("amber", 0.08)) })
             .focus_visible(|s| s.border_color(c("accent-pale")))
             .on_click(move |_, _, cx| part.flip(cx))
             .child(icon(picture, 1.04, color).flex_none())
-            .child(if short.is_empty() { words } else { t(&format!("settings.wp.who.{sees}{short}")) })
+            .child(said)
             .child(verb)
             .into_any_element(),
     )
+}
+
+/// The same in the two themes: plain words, and the verb as a key.
+#[allow(clippy::too_many_arguments)]
+fn who_in_frame(part: Part, on: bool, kind: &str, picture: &'static str, said: String, verb: String, label: String, about: String) -> AnyElement {
+    let color = c(if on { "txt3" } else { "amber" });
+    div()
+        .id(SharedString::from(format!("who-{kind}")))
+        .group("who")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.0))
+        .h(u(20.0))
+        .cursor(pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(label)
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .tooltip(tip(about))
+        .font_weight(FontWeight::NORMAL)
+        .text_size(u(12.0))
+        .line_height(u(16.0))
+        .whitespace_nowrap()
+        .text_color(color)
+        .on_click(move |_, _, cx| part.flip(cx))
+        .child(icon(picture, 12.0 / 12.5, color).flex_none())
+        .child(said)
+        .child(div().flex().items_center().h(u(20.0)).px(u(7.0)).font_weight(FontWeight::BOLD).text_color(if on { c("accent") } else { color }).as_key().group_hover("who", |s| s.as_key_over()).child(verb))
+        .into_any_element()
 }
 
 fn copy_link(cx: &mut App) {
@@ -158,6 +193,11 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
     let me = mine(cx);
     let web = me.read(cx).web.clone().filter(|w| !w.path.is_empty())?;
     let public = web.profile;
+    let flip = if public { round_button("vis-hide", Some(EYE_OFF), t("settings.wp.bar.hideMine"), false) } else { round_button("vis-show", Some(EYE), t("settings.wp.bar.showMine"), true) };
+    let flip = flip.on_click(move |_, _, cx| me.update(cx, |m, cx| m.set_public(!public, false, cx)));
+    if hand::own() {
+        return Some(div().flex().items_center().min_w_0().gap(u(14.0)).font_family(sans()).child(bar_in_frame(&web)).child(flip).into_any_element());
+    }
     let state = div()
         .flex()
         .items_center()
@@ -211,7 +251,7 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
                     .h(u(26.0))
                     .px(u(10.0))
                     .rounded_full()
-                    .bg(ca("accent", 0.14))
+                    .bg(orbiterm_ui::hand::wash(0.14))
                     .text_color(c("accent-pale"))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(u(12.0))
@@ -220,15 +260,49 @@ pub fn bar(cx: &mut App) -> Option<AnyElement> {
                     .tab_index(0)
                     .aria_label(t("settings.wp.bar.copyTip"))
                     .tooltip(tip(t("settings.wp.bar.copyTip")))
-                    .hover(|s| s.bg(ca("accent", 0.26)).text_color(c("hi")))
-                    .focus_visible(|s| s.bg(ca("accent", 0.26)).text_color(c("hi")))
+                    .hover(|s| s.bg(orbiterm_ui::hand::touch(0.26)).text_color(c("hi")))
+                    .focus_visible(|s| s.bg(orbiterm_ui::hand::touch(0.26)).text_color(c("hi")))
                     .on_click(|_, _, cx| copy_link(cx))
                     .child(icon(COPY, 0.96, c("accent-pale")))
                     .child(t("settings.page.copy")),
             )
         });
-    let flip = if public { round_button("vis-hide", Some(EYE_OFF), t("settings.wp.bar.hideMine"), false) } else { round_button("vis-show", Some(EYE), t("settings.wp.bar.showMine"), true) };
-    Some(div().flex().items_center().min_w_0().gap(u(8.0)).font_family(sans()).child(state.backdrop(20.0, 1.6, px(999.0))).child(flip.on_click(move |_, _, cx| me.update(cx, |m, cx| m.set_public(!public, false, cx)))).into_any_element())
+    Some(div().flex().items_center().min_w_0().gap(u(8.0)).font_family(sans()).child(state.backdrop(20.0, 1.6, px(999.0))).child(flip).into_any_element())
+}
+
+/// Who sees your page and its address, in the two themes: a line of plain words with a key at its end.
+fn bar_in_frame(web: &mine::Web) -> Div {
+    let public = web.profile;
+    let color = c(if public { "txt3" } else { "amber" });
+    let words = common::rich_in(&t(if public { "settings.wp.bar.public" } else { "settings.wp.bar.hidden" }), FontWeight::BOLD, if public { c("hi") } else { color });
+    let line = div().flex().items_center().min_w_0().gap(u(8.0)).whitespace_nowrap().text_size(u(12.0)).line_height(u(16.0)).text_color(color).child(icon(if public { GLOBE } else { LOCK }, 1.28, color).flex_none()).child(div().flex_none().child(words));
+    if !public {
+        return line;
+    }
+    let url = web.url();
+    let address = orbiterm_ui::one_line(web.short_url()).id("vis-url").text_color(c("sky")).cursor(pointer()).role(Role::Link).aria_label(web.short_url()).tab_index(0).hover(|s| s.text_color(hand::on())).tooltip(tip(t("settings.wp.bar.viewWeb"))).on_click(move |_, _, cx| cx.open_url(&url));
+    let copy = div()
+        .id("vis-copy")
+        .group("vis-copy")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(u(6.0))
+        .h(u(24.0))
+        .px(u(10.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(c("txt2"))
+        .as_key()
+        .cursor(pointer())
+        .role(Role::Button)
+        .tab_index(0)
+        .aria_label(t("settings.wp.bar.copyTip"))
+        .tooltip(tip(t("settings.wp.bar.copyTip")))
+        .hover(|s| s.as_key_over())
+        .on_click(|_, _, cx| copy_link(cx))
+        .child(icon(COPY, 8.0 / 12.5, c("txt2")).group_hover("vis-copy", |s| s.text_color(hand::on())))
+        .child(t("settings.page.copy"));
+    line.child(address).child(copy)
 }
 
 /// The one-time note that your profile is on the web, until it is answered. `narrow`: its buttons go under the text.
@@ -253,7 +327,7 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .text_size(u(14.0))
         .line_height(relative(1.45))
         .text_color(c("txt2"))
-        .child(div().mb(u(4.0)).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(u(16.0)).line_height(relative(1.3)).child(title))
+        .child(div().mb(u(4.0)).text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(u(hand::either(16.0, 14.0))).line_height(relative(1.3)).child(title))
         .child(common::rich(&body, FontWeight::SEMIBOLD));
     let globe = div()
         .flex()
@@ -266,6 +340,11 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
         .shadow(vec![BoxShadow { color: ca("accent", 0.5), offset: point(px(0.0), px(0.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }])
         .child(radial((0.35, 0.3), Far::Corner, vec![(0.0, rgb(0xffd27a).into()), (0.6, c("accent")), (1.0, rgb(0x8a3d06).into())], 24.0))
         .child(div().relative().child(icon(GLOBE, 1.92, c("ink"))));
+    if hand::own() {
+        let row = div().id("pv-new").role(Role::Region).aria_label(t("settings.wp.note.aria")).flex().items_center().gap(u(16.0)).when(narrow, |d| d.flex_wrap()).mb(u(20.0)).px(u(20.0)).py(u(16.0));
+        let globe = div().flex_none().child(icon(GLOBE, 24.0 / 12.5, c("accent")));
+        return Some(row.border_1().border_color(c("accent")).font_family(sans()).child(globe).child(words.text_size(u(13.0))).child(buttons).into_any_element());
+    }
     Some(
         div()
             .id("pv-new")
@@ -280,7 +359,7 @@ pub fn notice(narrow: bool, cx: &mut App) -> Option<AnyElement> {
             .py(u(16.0))
             .rounded(u(4.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(orbiterm_ui::hand::rim(0.45))
             .relative()
             .bg(ca("panel", 0.9))
             .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(12.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false }])

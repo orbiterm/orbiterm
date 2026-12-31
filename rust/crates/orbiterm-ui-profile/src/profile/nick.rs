@@ -20,6 +20,7 @@ impl Render for NickPop {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::common::act;
         use orbiterm_ui::controls::Look;
+        use orbiterm_ui::hand::Looks;
         let row = div()
             .flex()
             .justify_end()
@@ -39,6 +40,7 @@ impl Render for NickPop {
             .border_color(orbiterm_ui::line())
             .bg(c("panel"))
             .shadow_lg()
+            .as_float()
             .font_family(sans())
             .on_key_down(cx.listener(|_, ev: &KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
@@ -56,6 +58,10 @@ impl Render for NickPop {
 /// The second sign that the moderation mode is on (moderation.css `.md-tag`): a plate on terminal black slanted at both ends, an
 /// orange cell with the `#`, then the word.
 pub(super) fn moderation_tag() -> Div {
+    if orbiterm_ui::hand::own() {
+        let mark = div().text_color(orbiterm_ui::c("warn")).child("#");
+        return div().flex().flex_none().items_center().gap(u(5.0)).text_color(orbiterm_ui::c("amber")).font_weight(FontWeight::BOLD).child(mark).child(orbiterm_ui::shape::spaced(&t("profile.admin.tag"), 0.04));
+    }
     let (ground, cream) = (rgb(0x0f0907), rgb(0xfff1de));
     let slant = u(5.0);
     div()

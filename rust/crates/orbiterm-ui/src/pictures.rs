@@ -1,6 +1,7 @@
 //! Pictures from the web (avatars, covers), read in the background, made as small as they are drawn and kept for the next
 //! time on the disk.
 
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 use image::{DynamicImage, Frame, ImageDecoder, imageops::FilterType};
 use orbiterm_base::paths;
@@ -142,7 +143,7 @@ pub fn logo_large() -> Option<Arc<RenderImage>> {
 
 /// The logo in a sheet's title bar, with the glow main gives it there (`drop-shadow(0 0 6px rgba(logo, .8))`), `h` high.
 pub fn title_logo<L: Clone + Into<Length>>(h: f32, unit: impl Fn(f32) -> L) -> Option<Div> {
-    logo_glowing(h, 6.0, 0.8, unit)
+    if crate::hand::own() { None } else { logo_glowing(h, 6.0, 0.8, unit) }
 }
 
 /// The logo `h` high with `filter: drop-shadow(0 0 <soft>px rgba(logo, <alpha>))`.
@@ -155,7 +156,8 @@ pub fn logo_glowing<L: Clone + Into<Length>>(h: f32, soft: f32, alpha: f32, unit
             .flex_none()
             .w(unit(width))
             .h(unit(h))
-            .child(img(glow).absolute().left(unit(-pad)).top(unit(-pad)).w(unit(width + 2.0 * pad)).h(unit(h + 2.0 * pad)))
+            // The themes with a hand of their own have no light round anything.
+            .when(!crate::hand::own(), |d| d.child(img(glow).absolute().left(unit(-pad)).top(unit(-pad)).w(unit(width + 2.0 * pad)).h(unit(h + 2.0 * pad))))
             .child(img(logo()?).absolute().top_0().left_0().w(unit(width)).h(unit(h))),
     )
 }

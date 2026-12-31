@@ -170,7 +170,7 @@ impl CockpitFx {
             spill_col: [1.0, 0.48, 0.16, spill as f32 * K_SPILL],
         };
         self.material.set_uniforms(&u);
-        let s = Settings { tone_mapping: ToneMapping::Aces, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 4 };
+        let s = Settings { tone_mapping: ToneMapping::Aces, exposure: 1.0, srgb_output: true, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 4, layer: None };
         r.render(enc, &mut self.scene, &self.camera, &self.target, &s, 0.0);
         vis
     }

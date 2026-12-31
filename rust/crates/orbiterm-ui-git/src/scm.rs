@@ -296,9 +296,9 @@ impl Render for SourceControl {
                 .bottom_0()
                 .w(cpx(4.0))
                 .cursor_col_resize()
-                .when(self.drag == Some(Drag::Side), |d| d.bg(c("accent")))
+                .when(self.drag == Some(Drag::Side), |d| d.bg(look::focus()))
                 .transition(orbiterm_ui::motion::ms(100).after(Duration::from_millis(300)).coming())
-                .hover(|s| s.bg(c("accent")))
+                .hover(|s| s.bg(look::focus()))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.drag = Some(Drag::Side);
                     cx.notify();
@@ -317,8 +317,8 @@ impl Render for SourceControl {
             .flex_col()
             .gap(cpx(8.0))
             .text_color(c("txt"))
-            .font_family(orbiterm_ui::shape::family_of("system"))
-            .text_size(u(13.0))
+            .font_family(look::font())
+            .text_size(u(look::text()))
             .line_height(look::line_height())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
                 if this.drag.is_some() && ev.pressed_button != Some(MouseButton::Left) {

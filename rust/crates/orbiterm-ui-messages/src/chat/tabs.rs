@@ -50,8 +50,14 @@ impl ChatPage {
         let ring = self.jolts.get(id).filter(|_| still).and_then(|at| parts::ring(at.elapsed()));
         let group = SharedString::from(format!("tab-{id}"));
         let (show, close, middle) = (id.to_owned(), id.to_owned(), id.to_owned());
-        let picture = div().id("pic").relative().flex_none().size(u(28.0)).mr(u(9.0)).when_some(ring, |d, k| d.rounded(u(4.0)).shadow(vec![parts::ring_shadow(k, rem)])).child(pic(&who, 28.0, cx));
+        let picture = div().id("pic").relative().flex_none().size(u(28.0)).mr(u(9.0)).when_some(ring, |d, k| d.rounded(u(4.0)).shadow(vec![parts::ring_shadow(k, rem)]))// (Dark behind it on Marcus7z's filled tab.)
+            .when(front && hand::blocks(), |d| d.bg(c("ink")))
+            .child(pic(&who, 28.0, cx));
         let name = div().id("name").min_w_0().child(one_line(who.short.clone())).text_size(u(12.0)).line_height(u(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(presence_color(&who.presence).opacity(if front { 1.0 } else { 0.85 }));
+        // (The two themes say with the tab's own colour what is open and what has news, not with their state's.)
+        let news = unread || nudged;
+        let inked = if front { if hand::blocks() { c("ink") } else { hand::on() } } else if news { c("warn") } else { c("txt") };
+        let name = if hand::own() { name.font_weight(FontWeight::BOLD).text_color(inked) } else { name };
         let page = |d: Stateful<Div>, cx: &mut Context<Self>| {
             let id = id.to_owned();
             d.when(front && !who.gone, |d| {
@@ -61,19 +67,23 @@ impl ChatPage {
                 }))
             })
         };
-        let (picture, name) = (page(picture, cx), page(name, cx).when(front, |d| d.hover(|s| s.underline())));
+        let (picture, name) = (page(picture, cx), page(name, cx).when(front && !hand::own(), |d| d.hover(|s| s.underline())));
         let line = div()
             .flex()
             .items_center()
             .text_size(u(10.0))
             .line_height(u(13.0))
-            .text_color(if unread || nudged { c("accent-soft") } else { c("dim") })
+            .text_color(if news { c("accent-soft") } else { c("dim") })
+            .when(hand::own(), |d| d.text_color(if front && hand::blocks() { c("ink") } else if news { c("warn") } else { c("txt3") }))
             .when(who.admin, |d| d.child(admin_mark(Mark::Tab)))
             .child(one_line(sub.clone()));
         let words = div().flex().flex_col().flex_1().min_w_0();
         // The shapes of a friend whose name isn't here yet (`.fc-wait`).
+        let own = hand::own();
         let shape = |w: f32, h: f32| shimmer(cx).w(u(w)).h(u(h));
-        let inside = if waiting { [div().flex_none().mr(u(9.0)).child(shape(28.0, 28.0)).into_any_element(), words.gap(u(4.0)).child(shape(96.0, 11.0)).child(shape(60.0, 8.0)).into_any_element()] } else { [picture.into_any_element(), words.child(name).child(line).into_any_element()] };
+        let inside = if waiting && own {
+            [log::dashed_face(28.0).mr(u(9.0)).into_any_element(), words.gap(u(12.0)).child(log::dashed_word(u(96.0))).child(log::dashed_word(u(60.0))).into_any_element()]
+        } else if waiting { [div().flex_none().mr(u(9.0)).child(shape(28.0, 28.0)).into_any_element(), words.gap(u(4.0)).child(shape(96.0, 11.0)).child(shape(60.0, 8.0)).into_any_element()] } else { [picture.into_any_element(), words.child(name).child(line).into_any_element()] };
         let base = div()
             .id(group.clone())
             .group(group.clone())
@@ -89,10 +99,16 @@ impl ChatPage {
             .pr(u(6.0))
             .rounded_t(u(3.0))
             .overflow_hidden()
-            .map(|d| if front { d.bg(ca("glass-top", 0.95)) } else { d.hover(|s| s.bg(ca("glass-top", 0.45))) })
+            .map(|d| match front {
+                true if own => d.border_1().border_color(transparent_black()).pl(u(9.0)).pr(u(5.0)).as_chosen(),
+                false if own => d.hover(|s| s.bg(hand::touch(0.0))),
+                true => d.bg(ca("glass-top", 0.95)),
+                false => d.hover(|s| s.bg(ca("glass-top", 0.45))),
+            })
             .aria_label(format!("{}, {sub}", who.short))
             // News in a tab at the back: the accent glows from its corner.
-            .when(unread, |d| {
+            .when(unread && own, |d| d.child(div().absolute().top(u(3.0)).right(u(8.0)).text_size(u(12.0)).line_height(u(12.0)).font_weight(FontWeight::BOLD).text_color(c("warn")).group_hover(group.clone(), |s| s.invisible()).child("*")))
+            .when(unread && !own, |d| {
                 let light = spot(ca("accent", 0.42), (1.0, 1.0), Far::Parts(100.0 / TAB, 43.0 / 36.0), 0.75);
                 let dot = div().absolute().right(u(4.0)).bottom(u(4.0)).size(u(4.0)).rounded_full().bg(c("accent"));
                 // The colour under the pointer takes its place.
@@ -128,13 +144,13 @@ impl ChatPage {
             .h(u(36.0))
             .rounded_t(u(3.0))
             .cursor(pointer())
-            .hover(|s| s.bg(ca("glass-top", 0.45)).text_color(c("hi")))
+            .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.bg(ca("glass-top", 0.45)).text_color(c("hi")) })
             .aria_label(t("messages.chat.moreTitle"))
             .tooltip(ui::tip(t("messages.chat.moreTitle")))
             .font_family(sans())
             .text_size(u(14.0))
             .line_height(u(14.0))
-            .text_color(c(if news { "accent" } else { "dim" }))
+            .text_color(c(if hand::own() { if news { "warn" } else { "txt2" } } else if news { "accent" } else { "dim" }))
             .map(|d| if news { d.child(ui::glow::glow(arrow, 8.0, ca("accent", 0.9))) } else { d.child(arrow) })
             .on_click(cx.listener(move |this, _, window, cx| {
                 let items = hidden
@@ -168,13 +184,14 @@ impl ChatPage {
         }
         let hidden: Vec<String> = tabs.into_iter().filter(|t| !shown.contains(t)).collect();
         let more = (!hidden.is_empty()).then(|| self.more(hidden, cx));
+        let own = hand::own();
         let tabs: Vec<AnyElement> = shown
             .iter()
             .enumerate()
             .map(|(i, id)| {
                 // A thin line between two that aren't open.
                 let edge = i > 0 && front.as_ref() != Some(id) && front.as_ref() != shown.get(i - 1);
-                div().relative().flex_none().child(self.tab(id, front.as_ref() == Some(id), window.rem_size(), cx)).when(edge, |d| d.child(div().absolute().left_0().top(u(8.0)).bottom(u(8.0)).w(px(1.0)).bg(ca("dim2", 0.9)))).into_any_element()
+                div().relative().flex_none().child(self.tab(id, front.as_ref() == Some(id), window.rem_size(), cx)).when(edge, |d| d.child(div().absolute().left_0().top(u(8.0)).bottom(u(8.0)).w(px(1.0)).bg(if own { orbiterm_ui::line() } else { ca("dim2", 0.9) }))).into_any_element()
             })
             .collect();
         let bar = div()
@@ -185,8 +202,7 @@ impl ChatPage {
             .h(u(40.0))
             .pt(u(4.0))
             .pl(u(6.0))
-            .rounded_t(px(10.0))
-            .bg(ca("deep", 0.55))
+            .map(|d| if own { d.border_b_1().border_color(orbiterm_ui::line()) } else { d.rounded_t(px(10.0)).bg(ca("deep", 0.55)) })
             .child(div().flex().flex_none().items_end().children(tabs))
             .children(more)
             // The window's top: it is dragged by it.
@@ -204,17 +220,19 @@ impl ChatPage {
                     .mr(u(6.0))
                     .rounded(u(4.0))
                     .cursor(pointer())
-                    .hover(|s| s.bg(ca("red", 0.3)).text_color(c("hi")))
+                    .hover(|s| if hand::own() { s.text_color(c("red")) } else { s.bg(ca("red", 0.3)).text_color(c("hi")) })
                     .aria_label(t("messages.chat.closeWindow"))
                     .tooltip(ui::tip(t("messages.chat.closeAllTitle")))
                     .font_family(sans())
                     .text_size(u(18.0))
                     .line_height(u(18.0))
-                    .text_color(c("dim"))
+                    .text_color(c(hand::either("dim", "txt2")))
                     .child("\u{d7}")
                     .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |m, cx| m.close_all(cx)))),
             );
-        div().flex().flex_col().flex_none().child(bar).child(div().h(u(4.0)).bg(ca("glass-top", 0.95))).children(self.switcher(cx))
+        // The open tab goes on in a strip under them all.
+        let strip = (!own).then(|| div().h(u(4.0)).bg(ca("glass-top", 0.95)));
+        div().flex().flex_col().flex_none().child(bar).children(strip).children(self.switcher(cx))
     }
 
     /// Other friends' unread messages, one click away.
@@ -225,7 +243,7 @@ impl ChatPage {
             return None;
         }
         Some(
-            div().id("switch").flex().flex_none().items_center().gap(u(6.0)).pt(u(6.0)).pb(u(2.0)).pl(u(14.0)).pr(u(10.0)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).text_size(u(11.0)).line_height(u(18.0)).child(div().flex_none().text_color(c("dim")).child(t("messages.switch.label"))).children(others.into_iter().map(|(id, name, presence, n)| {
+            div().id("switch").flex().flex_none().items_center().gap(u(6.0)).pt(u(6.0)).pb(u(2.0)).pl(u(14.0)).pr(u(10.0)).overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).text_size(u(11.0)).line_height(u(18.0)).when(hand::own(), |d| d.gap(u(4.0)).pt(u(4.0))).child(div().flex_none().text_color(c(hand::either("dim", "txt3"))).child(t("messages.switch.label"))).children(others.into_iter().map(|(id, name, presence, n)| {
                 div()
                     .id(SharedString::from(format!("to-{id}")))
                     .flex()
@@ -236,10 +254,11 @@ impl ChatPage {
                     .px(u(8.0))
                     .rounded(u(11.0))
                     .border_1()
-                    .border_color(ca("accent", 0.3))
+                    .border_color(orbiterm_ui::hand::rim(0.3))
                     .bg(ca("deep", 0.35))
+                    .when(hand::own(), |d| d.h(u(24.0)).text_color(c("txt")).as_key())
                     .cursor(pointer())
-                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")).text_color(c("hi")) })
                     .aria_label(name.clone())
                     .child(dot(&presence, 9.0, c("panel")))
                     .child(name)
@@ -263,9 +282,13 @@ fn cross(front: bool, group: SharedString) -> Stateful<Div> {
         .rounded(u(3.0))
         .text_size(u(15.0))
         .line_height(relative(1.0))
-        .text_color(c("dim"))
+        .text_color(if !hand::own() { c("dim") } else if front && hand::blocks() { c("ink") } else { c("txt2") })
         .cursor(pointer())
-        .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
+        .hover(move |s| match hand::own() {
+            true if front && hand::blocks() => s.text_color(c("ink")),
+            true => s.text_color(hand::on()),
+            false => s.bg(ca("accent", 0.18)).text_color(c("hi")),
+        })
         .when(!front, |d| d.invisible().group_hover(group, |s| s.visible()))
         .aria_label(t("messages.tab.close"))
         .tooltip(ui::tip(t("messages.tab.closeTitle")))

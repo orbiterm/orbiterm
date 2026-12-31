@@ -10,9 +10,10 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::cloud::{Link, State};
+use orbiterm_ui::hand;
 use orbiterm_ui::online::{Online, OnlineEvent};
 use orbiterm_ui::pages::Page;
-use orbiterm_ui::{c, ca, em, mono};
+use orbiterm_ui::{c, em, mono};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -301,7 +302,7 @@ impl InboxPage {
             .p(em(2.0))
             .text_center()
             .child(orbit(offline, cx.reduce_motion()))
-            .child(heading(&[(&t(if offline { "inbox.offline.title" } else { "inbox.empty.title" }), c("hi"))], -0.01).justify_center().mt(em(1.25)).mb(em(0.5)).text_size(em(1.375)))
+            .child(heading(&[(&t(if offline { "inbox.offline.title" } else { "inbox.empty.title" }), hand::heading(c("hi")))], -0.01).justify_center().mt(em(1.25)).mb(em(0.5)).text_size(em(1.375)))
             .child(div().max_w(em(26.0)).text_color(c("txt2")).text_size(em(0.9375)).line_height(relative(1.55)).child(t(if offline { "inbox.offline.text" } else { "inbox.empty.text" })))
             .when(whatsnew, |d| {
                 d.child(
@@ -382,9 +383,10 @@ impl Render for InboxPage {
                             .flex_col()
                             .min_w_0()
                             .min_h_0()
-                            .when(!narrow, |d| d.flex_none().w(em(27.0)).border_r_1().border_color(ca("accent", 0.14)))
+                            .when(!narrow, |d| d.flex_none().w(em(27.0)).border_r_1().border_color(orbiterm_ui::hand::rim(0.14)))
                             .when(narrow, |d| d.flex_1())
-                            .child(div().relative().flex_1().min_h_0().child(list.size_full()))
+                            // Nothing lies under the filter in the two themes: the list begins below it.
+                            .child(div().relative().flex_1().min_h_0().when(hand::own(), |d| d.mt(em(3.0))).child(list.size_full()))
                             .child(self.bar(cx))
                             .children(pill),
                     )

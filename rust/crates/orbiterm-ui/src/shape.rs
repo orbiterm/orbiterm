@@ -10,7 +10,7 @@ use super::{c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 mod words;
 pub use words::*;
@@ -57,9 +57,22 @@ pub struct Watermark {
     pub spacing: f32,
 }
 
+/// How a theme draws what the screens are made of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum Hand {
+    Usual,
+    /// A terminal in characters: frames of thin lines with the title in the top one, `[ buttons ]`, bars of █ and ▒ (LuNiZz).
+    Characters,
+    /// Thin boxes, filled tags, rails with checkpoints, charts of dots (Marcus7z).
+    Blocks,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     pub id: &'static str,
+    /// See `hand`.
+    pub hand: Hand,
     /// The theme's own font families (`--font`), the first one this computer has wins; empty: the app's usual.
     pub font: &'static [&'static str],
     pub corners: Corners,
@@ -96,6 +109,7 @@ pub struct Shape {
 
 pub const DEFAULT: Shape = Shape {
     id: "",
+    hand: Hand::Usual,
     font: &[],
     corners: Corners::Brackets,
     header: Header::Plain,
@@ -183,26 +197,67 @@ const EMIR: Shape = Shape {
     ..DEFAULT
 };
 
+const CELLS: &[&str] = &["Menlo", "DejaVu Sans Mono", "Cascadia Mono", "Consolas"];
+/// Marcus7z's large digits.
+pub const NUMBERS: &str = "Marcus7z Numbers";
+
+const LUNIZZ: Shape = Shape { id: "lunizz", hand: Hand::Characters, font: CELLS, sweep: false, tag_upper: true, flat: true, ..DEFAULT };
+
+const MARCUS7Z: Shape = Shape { id: "marcus7z", hand: Hand::Blocks, font: CELLS, sweep: false, tag_upper: true, flat: true, ..DEFAULT };
+
+static HAND: AtomicU8 = AtomicU8::new(Hand::Usual as u8);
+
+/// Keeps what is asked for at each thing that is drawn beside the theme: its hand, and whether all corners are square.
+pub fn follow_theme() {
+    themes::watch(|theme| {
+        let hand = of(&theme.spec.id).hand;
+        HAND.store(hand as u8, Ordering::Relaxed);
+        draw_square(hand != Hand::Usual);
+    });
+}
+
+/// The hand of a theme.
+pub fn hand_of(theme: &str) -> Hand {
+    of(theme).hand
+}
+
+/// The hand of the theme the app shows now; what it changes is in `hand.rs`.
+pub fn hand() -> Hand {
+    match HAND.load(Ordering::Relaxed) {
+        1 => Hand::Characters,
+        2 => Hand::Blocks,
+        _ => Hand::Usual,
+    }
+}
+
 /// The shape of the theme the app shows now.
 pub fn current() -> &'static Shape {
-    match themes::current().spec.id.as_str() {
+    of(&themes::current().spec.id)
+}
+
+fn of(theme: &str) -> &'static Shape {
+    match theme {
         "farukiskender" => &FARUK,
         "mur47" => &MUR47,
         "hk416" => &HK416,
         "emir" => &EMIR,
+        "lunizz" => &LUNIZZ,
+        "marcus7z" => &MARCUS7Z,
         _ => &DEFAULT,
     }
 }
 
 /// The fonts that come with the themes (all SIL Open Font License, their licences beside them). Emir's two cuts were web fonts, which
 /// GPUI can't read: assets/fonts has them as TrueType.
-const FONT_FILES: [&[u8]; 4] = [
+const FONT_FILES: [&[u8]; 5] = [
     include_bytes!("../../../../mac/Resources/web/themes/fonts/ShareTechMono-Regular.ttf"),
     include_bytes!("../../../../mac/Resources/web/themes/fonts/BlackOpsOne-Regular.ttf"),
     include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
     include_bytes!("../assets/fonts/GeistMono-SemiBold.ttf"),
+    // Made by mac/scripts/marcus7z/build.py from digits.txt.
+    include_bytes!("../assets/fonts/Marcus7zNumbers.ttf"),
 ];
-const FAMILIES: [&str; 3] = ["Share Tech Mono", "Black Ops One", "Geist Mono"];
+const FAMILIES: [&str; 4] = ["Share Tech Mono", "Black Ops One", "Geist Mono", NUMBERS];
 static LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Adds the themes' fonts, once.
@@ -231,6 +286,11 @@ pub fn family_of(kind: &str) -> SharedString {
     }
 }
 
+/// The system's face whatever the interface was set to, or the one face of a theme that has no other for text.
+pub fn system() -> SharedString {
+    one_face().unwrap_or_else(|| family_of("system"))
+}
+
 /// The font the interface was set to in Settings ("uiFont": mono, system, rounded): None for the usual one.
 pub fn ui_font() -> Option<SharedString> {
     let pick = orbiterm_base::prefs::string("uiFont")?;
@@ -240,7 +300,12 @@ pub fn ui_font() -> Option<SharedString> {
 /// The font of what is read as text (the pages' `--font-sans`): the interface font, and the system's where that is the
 /// monospaced one.
 pub fn sans() -> SharedString {
-    ui_font().unwrap_or_else(|| family_of("system"))
+    ui_font().or_else(one_face).unwrap_or_else(|| family_of("system"))
+}
+
+/// The one face of a theme that has no other for text.
+pub(crate) fn one_face() -> Option<SharedString> {
+    (hand() != Hand::Usual).then(theme_font)?
 }
 
 /// css `font-variant-numeric: tabular-nums`: all digits as wide as each other.
@@ -295,6 +360,7 @@ fn reticle(size: f32) -> Div {
 /// What a panel puts over its frame: the two corner marks of the theme.
 pub fn corner_marks() -> Vec<AnyElement> {
     match current().corners {
+        _ if hand() != Hand::Usual => Vec::new(),
         Corners::Crosshair => vec![reticle(11.0).top(cpx(-6.0)).left(cpx(-6.0)).into_any_element(), reticle(11.0).bottom(cpx(-6.0)).right(cpx(-6.0)).into_any_element()],
         _ => brackets(),
     }
@@ -302,6 +368,9 @@ pub fn corner_marks() -> Vec<AnyElement> {
 
 /// The same for the activity bar and Source Control's two cards, which take no crosshairs.
 pub fn brackets() -> Vec<AnyElement> {
+    if hand() != Hand::Usual {
+        return Vec::new();
+    }
     let mark = || div().absolute().bg(c("accent"));
     if let Corners::Bar = current().corners {
         return vec![mark().top(px(-1.0)).left(px(-1.0)).w(cpx(2.0)).h(cpx(20.0)).into_any_element()];
@@ -553,6 +622,9 @@ pub fn header_rule() -> Hsla {
 
 /// A panel's tag: a filled label, or plain text on a track; `n` its track number (only where the theme numbers them).
 pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
+    if hand() != Hand::Usual {
+        return div().flex().flex_none().items_center().h_full().child(crate::hand::Header::new(text).title());
+    }
     let s = current();
     let text: SharedString = text.into();
     let size = if s.tag_flat { em(0.86) } else { em(1.0) };
@@ -572,6 +644,9 @@ pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
 
 /// A note's name on a tag: the writer's own text, so a flat theme neither capitalises nor tracks it (`.tag.np-name`).
 pub fn tag_written(text: impl Into<SharedString>) -> Div {
+    if hand() != Hand::Usual {
+        return div().flex().flex_none().items_center().h_full().child(crate::hand::Header::new(text).written().title());
+    }
     let s = current();
     if !s.tag_flat {
         return tag(text, None);
@@ -594,6 +669,9 @@ pub fn tag_written(text: impl Into<SharedString>) -> Div {
 /// plain look: filled, bold, as written (no tracking: the page's `.npw-name` has none).
 pub fn tag_window(text: impl Into<SharedString>) -> Div {
     let s = current();
+    if s.hand != Hand::Usual {
+        return tag_written(text);
+    }
     if !s.tag_flat {
         return tag(text, None);
     }
@@ -615,6 +693,9 @@ pub fn tag_window(text: impl Into<SharedString>) -> Div {
 /// font in every theme; what a theme adds (capitals, the track number) stays.
 pub fn tag_filled(text: impl Into<SharedString>, n: Option<usize>) -> Div {
     let s = current();
+    if s.hand != Hand::Usual {
+        return tag(text, n);
+    }
     let text: SharedString = text.into();
     let name = spaced(&if s.tag_upper { upper(&text) } else { text.to_string() }, 0.04);
     let track = n.filter(|_| s.numbered).map(|n| div().mr(cpx(9.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(spaced(&format!("{n:02}"), 0.04)));

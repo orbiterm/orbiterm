@@ -4,19 +4,22 @@ use crate::{c, ca, pt};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::ButtonPlace;
 
 /// The glass of what floats over a note. `glow`: how strong the light around it is.
 pub(crate) fn popover(glow: f32) -> Div {
-    div()
-        .occlude()
-        .bg(ca("glass-top", 0.9))
-        .shadow(vec![
+    let glass = |d: Div| {
+        d.bg(ca("glass-top", 0.9)).shadow(vec![
             BoxShadow::new(px(0.0), px(1.0), rgba(0xffec_d61f).into()).inset(),
             BoxShadow::new(px(0.0), px(0.0), ca("accent-soft", 0.32)).spread_radius(px(1.0)),
             BoxShadow::new(px(0.0), pt(12.0), black().opacity(0.55)).blur_radius(pt(32.0)),
             BoxShadow::new(px(0.0), px(0.0), ca("accent", glow)).blur_radius(pt(24.0)),
         ])
+    };
+    div()
+        .occlude()
+        .map(|d| if hand::own() { d.border_1().as_float() } else { glass(d) })
         .font_family(orbiterm_ui::shape::sans())
         .font_weight(FontWeight::NORMAL)
         .text_size(pt(12.0))
@@ -27,6 +30,14 @@ pub(crate) fn popover(glow: f32) -> Div {
 /// The ground of the small menus and boxes over a note, and of the AI card.
 pub(crate) fn ground() -> Background {
     linear_gradient(170.0, linear_color_stop(ca("glass-top", 0.97), 0.0), linear_color_stop(ca("surface", 0.98), 0.6))
+}
+
+/// A part of a card under a line, which is one of dashes where all is characters.
+pub(crate) fn parted<D: Styled + ParentElement>(d: D) -> D {
+    match hand::over_row() {
+        Some(dashes) => d.relative().child(dashes),
+        None => d.border_t_1().border_color(crate::hair()),
+    }
 }
 
 /// How a card hangs on its button.
@@ -77,8 +88,11 @@ pub(crate) fn hang(card: impl IntoElement, how: Hang) -> impl IntoElement {
     .inset_0()
 }
 
-/// A square of 10 on its corner, half of it outside the card; `way`: -1 up, 1 down.
+/// A square of 10 on its corner, half of it outside the card; `way`: -1 up, 1 down. The frames of the two themes have none.
 fn arrow(foot: Point<Pixels>, way: f32, how: &Hang, window: &mut Window) {
+    if hand::own() {
+        return;
+    }
     let half = pt(10.0 * std::f32::consts::FRAC_1_SQRT_2);
     let mut draw = |out: Pixels, back: bool, color: Hsla| {
         // The tip is as round as css draws `border-radius: 2px` on the turned square.
@@ -104,6 +118,11 @@ fn arrow(foot: Point<Pixels>, way: f32, how: &Hang, window: &mut Window) {
 /// The way a card comes: `cubic-bezier(0.22, 1, 0.36, 1)`.
 pub(crate) fn out(t: f32) -> f32 {
     orbiterm_ui::ease::bezier(0.22, 1.0, 0.36, 1.0, t)
+}
+
+/// One of the buttons side by side in a small bar over the note, as the two themes have them.
+pub(crate) fn band_key(d: Stateful<Div>) -> Stateful<Div> {
+    d.min_h(pt(24.0)).text_color(c("accent")).hover(|s| s.bg(hand::pick(0.0)).text_color(hand::on()))
 }
 
 /// The page's own tooltip (`data-tip`), under the middle of what is at `place`, or over it where there is no room. "What is ·
@@ -137,7 +156,8 @@ impl Render for Tip {
             .text_size(pt(11.0))
             .line_height(pt(15.4))
             .whitespace_nowrap()
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(is.to_owned()))
+            .as_float()
+            .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).child(is.to_owned()))
             .children(does.map(|does| div().mt(pt(1.0)).child(does)))
             .backdrop(16.0, 1.4, px(0.0));
         anchored().position(at).anchor(anchor).snap_to_window_with_margin(gap).child(body)

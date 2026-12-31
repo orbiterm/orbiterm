@@ -3,8 +3,12 @@
 use super::*;
 use orbiterm_ui::notice::light;
 
-/// A ring that fills as `percent` goes up (a file's upload).
-fn ring(percent: u32) -> impl IntoElement {
+/// A ring that fills as `percent` goes up (a file's upload), or the number in brackets.
+fn ring(percent: u32) -> AnyElement {
+    if hand::own() {
+        let over = div().absolute().inset_0().flex().items_center().justify_center().bg(c("bg").opacity(0.8));
+        return over.text_color(c("accent")).font_weight(FontWeight::BOLD).text_size(rem(0.6875)).child(format!("[{percent}%]")).into_any_element();
+    }
     let d = rem(2.375);
     div()
         .absolute()
@@ -52,6 +56,17 @@ fn ring(percent: u32) -> impl IntoElement {
             .size(d),
         )
         .child(div().child(format!("{percent}%")))
+        .into_any_element()
+}
+
+/// A sign on a corner of a picture, in the two themes: on the page's own ground.
+fn corner(d: Div) -> Div {
+    d.absolute().top_0().right_0().w(rem(1.5)).h(rem(1.25)).flex().items_center().justify_center().bg(c("bg"))
+}
+
+/// How large a sign on a picture is there: eight squares, or as the thin ones are.
+fn mark_size() -> f32 {
+    if hand::characters() { 8.0 } else { 11.0 }
 }
 
 impl FeedbackWindow {
@@ -91,7 +106,11 @@ impl FeedbackWindow {
             .bg(c("deep"))
             .cursor(ui::shape::pointer())
             .aria_label(tp("cloud.feedback.openAria", &[("name", &f.name), ("meta", meta)]))
-            .when(ring_on, |d| d.shadow(vec![light(ca("amber", 0.45), 14.0), BoxShadow { spread_radius: cpx(2.0), ..light(c("amber"), 0.0) }]))
+            .when(ring_on && !hand::own(), |d| d.shadow(vec![light(ca("amber", 0.45), 14.0), BoxShadow { spread_radius: cpx(2.0), ..light(c("amber"), 0.0) }]))
+            .when(hand::own(), |d| {
+                let frame = div().absolute().inset(px(-1.0)).border_1().border_color(if ring_on { c("amber") } else { ui::hair() }).when(ring_on, |d| d.border_dashed());
+                d.group("fbk-pic").bg(c("bg")).child(frame.group_hover("fbk-pic", |s| s.border_color(hand::on())))
+            })
             .child(match &f.thumb {
                 Some(t) => img(t.clone()).size_full().rounded(rem(0.375)).into_any_element(),
                 None => div()
@@ -99,10 +118,11 @@ impl FeedbackWindow {
                     .rounded(rem(0.375))
                     .border_1()
                     .border_color(parts::cream(0.1))
+                    .when(hand::own(), |d| d.border_0())
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(c("txt3"))
+                    .text_color(c(hand::either("txt3", "sky")))
                     .font_weight(FontWeight::BOLD)
                     .text_size(rem(0.625))
                     .child(ui::shape::spaced_line(&files::doc_label(f), 0.08))
@@ -118,10 +138,11 @@ impl FeedbackWindow {
                             .border_1()
                             .border_color(parts::cream(0.22))
                             .shadow(vec![BoxShadow { offset: point(px(0.0), cpx(2.0)), ..light(black().opacity(0.5), 10.0) }])
+                            .when(hand::own(), |d| d.bg(c("bg")).border_0())
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(parts::glyph(parts::PLAY, 12.0, white()).ml(cpx(2.0))),
+                            .child(if hand::own() { parts::glyph(parts::PLAY, mark_size(), c("accent")) } else { parts::glyph(parts::PLAY, 12.0, white()).ml(cpx(2.0)) }),
                     ),
                 )
                 .children(f.length().map(|l| div().absolute().right(rem(0.3125)).bottom(rem(0.3125)).px(rem(0.3125)).py(rem(0.125)).rounded(rem(0.25)).bg(black().opacity(0.7)).text_color(white()).font_weight(FontWeight::SEMIBOLD).text_size(rem(0.65625)).line_height(relative(1.0)).child(l)))
@@ -138,6 +159,9 @@ impl FeedbackWindow {
     /// Over the picture while files go up: it waits, goes up, is up, or didn't get there.
     fn mark(&self, i: usize, f: &Taken) -> Option<AnyElement> {
         let chip = |tone: &str, icon: &'static str, tint: Hsla| {
+            if hand::own() {
+                return corner(div()).child(parts::glyph(icon, mark_size(), c(tone)));
+            }
             let at = div().absolute().right(rem(0.3125)).top(rem(0.3125)).size(rem(1.125)).rounded_full();
             at.bg(c(tone)).shadow(vec![light(ca(tone, 0.6), 8.0)]).flex().items_center().justify_center().child(parts::glyph(icon, 10.0, tint))
         };
@@ -172,10 +196,11 @@ impl FeedbackWindow {
             .cursor(ui::shape::pointer())
             .group("fbk-x")
             .occlude()
-            .hover(|s| s.bg(c("red")))
+            .when(hand::own(), |d| d.top_0().right_0().w(rem(1.5)).h(rem(1.25)).bg(c("bg")).border_0())
+            .hover(|s| s.bg(if hand::own() { c("bg") } else { c("red") }))
             .aria_label(tp("cloud.feedback.removeAria", &[("name", &f.name)]))
             .tooltip(ui::tip(t("cloud.feedback.remove")))
-            .child(parts::glyph(parts::X, 11.0, c("txt")).group_hover("fbk-x", |s| s.text_color(white())))
+            .child(if hand::own() { parts::glyph(parts::X, mark_size(), c("red")).group_hover("fbk-x", |s| s.text_color(hand::on())) } else { parts::glyph(parts::X, 11.0, c("txt")).group_hover("fbk-x", |s| s.text_color(white())) })
             .when(self.sending, |d| d.invisible())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.remove(id, cx);

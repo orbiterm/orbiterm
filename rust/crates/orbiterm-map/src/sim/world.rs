@@ -10,27 +10,16 @@ mod sessions;
 
 use super::base::*;
 use super::cam::*;
+use super::colors::{AGENT, CATS, Colors, VIOLET};
 use super::data::*;
 use super::fx::Fx;
 use super::nodes::*;
+use super::plan::{Plan, View0};
 use orbiterm_gpu::glam::{Vec2, Vec3};
 use orbiterm_gpu::scene::Color;
 use orbiterm_ui::fmt::{tokens, usd};
 use std::collections::{HashMap, HashSet};
 
-/// The tool stations on the outer ring: category, colour, and the key of its name.
-pub const CATS: [(&str, u32); 9] = [
-    ("web", 0x38bdf8),
-    ("browser", 0x5b8cff),
-    ("read", 0x3dffa8),
-    ("search", 0xb8ff3d),
-    ("edit", 0xffd23f),
-    ("bash", 0xff5c8a),
-    ("agent", 0x9d6bff),
-    ("mcp", 0xe879f9),
-    ("plan", 0xa99bc4),
-];
-pub const VIOLET: u32 = 0x9d6bff;
 pub const HOT: u32 = 0xff3b1f;
 pub const EMBER: u32 = 0xffb057;
 
@@ -42,10 +31,11 @@ pub struct Pal {
     pub warm_white: Color,
     pub txt2: Color,
     pub soft: Color,
+    pub colors: Colors,
 }
 impl Default for Pal {
     fn default() -> Self {
-        Pal { accent: color(0xff8800), warm_white: color(0xfff0e0), txt2: color(0xb8aa99), soft: color(0xffb057) }
+        Pal { accent: color(0xff8800), warm_white: color(0xfff0e0), txt2: color(0xb8aa99), soft: color(0xffb057), colors: Colors::default() }
     }
 }
 
@@ -68,6 +58,8 @@ pub struct Station {
     pub halo_opacity: f32,
     pub halo_scale: f32,
     pub label_pos: Vec3,
+    /// A call is there, or came a moment ago.
+    pub lit: bool,
 }
 
 /// What an effect points at.
@@ -212,13 +204,13 @@ impl World {
         let stations = CATS
             .iter()
             .enumerate()
-            .map(|(i, (c, hex))| {
+            .map(|(i, c)| {
                 let a = -PI / 2.0 + i as f32 / CATS.len() as f32 * TAU;
                 let pos = Vec3::new(a.cos() * k::STATION_R, 11.0, a.sin() * k::STATION_R);
                 Station {
                     c,
                     i,
-                    col: color(*hex),
+                    col: color(Colors::default().tools[i]),
                     pos,
                     hit_at: 0.0,
                     last: String::new(),
@@ -233,12 +225,13 @@ impl World {
                     halo_opacity: 0.2,
                     halo_scale: 50.0,
                     label_pos: pos,
+                    lit: false,
                 }
             })
             .collect();
         World {
             cam: Cam::default(),
-            view0: View0::new(),
+            view0: View0::new(Plan::Atom),
             pal: Pal::default(),
             fx: Fx::default(),
             act: Act { visible: true, focused: true, saver: false, slow: false, covered: false, until: 0.0 },
@@ -274,6 +267,27 @@ impl World {
             sparks: Vec::new(),
             ripples: Vec::new(),
             ship_seq: 0,
+        }
+    }
+
+    /// The theme's colours, and how it lays the sessions out: another way takes the camera home.
+    pub fn paint(&mut self, pal: Pal, plan: Plan, now: f64) {
+        for (s, hex) in self.stations.iter_mut().zip(pal.colors.tools) {
+            s.col = color(hex);
+        }
+        for s in &mut self.sessions {
+            s.hue = pal.colors.session(s.ci);
+            s.color = pal.colors.state_color(&s.status);
+        }
+        self.pal = pal;
+        if plan != self.cam.plan {
+            self.cam.plan = plan;
+            self.view0 = View0::new(plan);
+            self.assign_orbits(now);
+            if self.view_ready {
+                self.cam.fit = self.cam.fit_distance();
+                self.reset_view(now);
+            }
         }
     }
 

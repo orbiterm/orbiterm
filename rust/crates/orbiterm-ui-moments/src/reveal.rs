@@ -11,7 +11,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::shape::upper;
-use orbiterm_ui::{lit, mix};
+use orbiterm_ui::{c, hand, lit, mix};
 
 /// What the reveal is of: how many come after it, and whether it goes straight on from the one before (the dark is there).
 pub struct Of<'a> {
@@ -146,7 +146,8 @@ impl Now {
             Some(no) => tp("messages.reveal.founder", &[("no", &no.to_string())]),
             None => hooks.tier_name(&badge.id, badge.tier, badge.tier),
         };
-        let bright = lit(self.main, 1.35);
+        let own = hand::own();
+        let bright = if own { self.main } else { lit(self.main, 1.35) };
         let bold = FontWeight::EXTRA_BOLD;
         let big = (w * 0.064).min(h * 0.095);
         let mut all = vec![
@@ -160,7 +161,7 @@ impl Now {
                 tall: 1.05,
                 gap: h * 0.014,
                 at: 340.0,
-                color: white(),
+                color: if own { c("hi") } else { white() },
                 shades: vec![Shade::new(big * 0.12, self.main.opacity(0.9)), Shade::new(big * 0.5, self.main.opacity(0.45)), Shade { down: big * 0.06, blur: big * 0.12, color: black() }],
             },
         ];
@@ -169,7 +170,7 @@ impl Now {
             all.push(Line { text: upper(&tier), size: (w * 0.022).min(h * 0.033), weight: bold, apart: 0.4, even: true, tall: 1.35, gap: h * 0.012, at: 460.0, color: bright, shades });
         }
         if of.quiet {
-            all.push(Line { text: t("messages.reveal.note"), size: (w * 0.011).min(h * 0.018), weight: FontWeight::NORMAL, apart: 0.08, even: false, tall: 1.35, gap: h * 0.03, at: 700.0, color: white().opacity(0.6), shades: vec![] });
+            all.push(Line { text: t("messages.reveal.note"), size: (w * 0.011).min(h * 0.018), weight: FontWeight::NORMAL, apart: 0.08, even: false, tall: 1.35, gap: h * 0.03, at: 700.0, color: if own { c("txt2") } else { white().opacity(0.6) }, shades: vec![] });
         }
         all
     }
@@ -206,6 +207,9 @@ impl Now {
 
     /// Behind the badge: rays, a light that grows until the burst and then breathes, two rings running out from it.
     fn behind(&self, r: &mut Running) -> Vec<AnyElement> {
+        if hand::own() {
+            return self.after.map(|after| self.waves(after).absolute().inset_0().size_full().into_any_element()).into_iter().collect();
+        }
         let ((mid, grow), art) = (self.stands(), self.side * self.pose.grow);
         let light = r.shelf.light("glow", &[(0.0, self.soft.opacity(0.5)), (0.35, self.main.opacity(0.25)), (0.65, self.main.opacity(0.0))]);
         let (scale, strength) = match self.after {
@@ -250,6 +254,19 @@ impl Now {
         vec![turning.absolute().inset_0().size_full().into_any_element(), shine, rings.absolute().inset_0().size_full().into_any_element()]
     }
 
+    /// The two rings alone, plain lines.
+    fn waves(&self, after: f32) -> Canvas<()> {
+        let ((mid, _), art, soft) = (self.stands(), self.side * self.pose.grow, self.soft);
+        canvas(|_, _, _| {}, move |_, _, window, _| {
+            for (p, line) in [(after / 750.0, 2.0), (((after - 120.0) / 1000.0).max(0.0), 1.0)].into_iter().filter(|(p, _)| *p < 1.0) {
+                let e = bezier(0.1, 0.6, 0.3, 1.0, p);
+                let r = px(art / 2.0 * (0.6 + 2.8 * e));
+                let ring = Bounds::new(point(mid.x - r, mid.y - r), size(r * 2.0, r * 2.0));
+                window.paint_quad(quad(ring, px(0.0), transparent_black(), px(line), soft.opacity(0.9 * (1.0 - e)), BorderStyle::default()));
+            }
+        })
+    }
+
     /// The badge: only its shadow while the sound builds, trembling at the end; itself on the burst, slamming in; then it floats.
     fn art(&self, badge: &Badge) -> Div {
         let mut now = Showing { side: px(self.side), vh: self.vh(1.0), pose: self.pose, dark: self.after.is_none(), bright: 1.0, flare: 0.0, gleam: None };
@@ -260,6 +277,11 @@ impl Now {
                 strength = track(&[(0.0, 0.0), (0.35, 0.85), (1.0, 1.0)], ease, self.build);
                 let [scale, x] = frames(&[(0.0, [0.72, 0.0]), (0.86, [0.94, 0.0]), (0.9, [0.93, -0.35]), (0.94, [0.95, 0.35]), (0.97, [0.94, -0.2]), (1.0, [0.96, 0.0])], ease, self.build);
                 (now.pose.scale, now.pose.shift.x) = (scale, self.vh(x) * scale);
+            }
+            // In four steps, and there it stays.
+            Some(after) if hand::own() => {
+                let come = (after / 75.0).floor().clamp(0.0, 4.0) / 4.0;
+                (now.pose.scale, strength) = (1.2 - 0.2 * come, 0.4 + 0.6 * come);
             }
             Some(after) => {
                 let ease = |t: f32| bezier(0.2, 0.9, 0.3, 1.3, t);
@@ -276,6 +298,9 @@ impl Now {
 
     /// The light along the screen's edges, a frame's corners closing in on it, and a line of light along its top and bottom.
     fn frame(&self) -> Canvas<()> {
+        if hand::own() {
+            return self.corners();
+        }
         let (main, soft, build, after, h) = (self.main, self.soft, self.build, self.after, self.h);
         canvas(|_, _, _| {}, move |b, _, window, _| {
             let v = |n: f32| px(h * n / 100.0);
@@ -322,6 +347,25 @@ impl Now {
         })
     }
 
+    /// Four corners in double lines closing in on it.
+    fn corners(&self) -> Canvas<()> {
+        let (soft, build, after, h) = (self.soft, self.build, self.after, self.h);
+        canvas(|_, _, _| {}, move |b, _, window, _| {
+            let v = |n: f32| px((h * n / 100.0).round());
+            let ease = |t: f32| bezier(0.2, 0.8, 0.2, 1.0, t);
+            let (aside, shown) = if after.is_some() { (px(0.0), 1.0) } else { (v(8.0) * (1.0 - ease(build)), track(&[(0.0, 0.0), (0.5, 0.9), (1.0, 1.0)], ease, build)) };
+            let (f, long, thin) = (b.dilate(-v(2.4) + aside), v(8.0), px(2.0));
+            for (x, y, sx, sy) in [(f.left(), f.top(), 1.0, 1.0), (f.right(), f.top(), -1.0, 1.0), (f.left(), f.bottom(), 1.0, -1.0), (f.right(), f.bottom(), -1.0, -1.0)] {
+                for inn in [px(0.0), px(4.0)] {
+                    let (x, y, long) = (x + inn * sx, y + inn * sy, long - inn);
+                    let bar = |w: Pixels, h: Pixels| Bounds::from_corners(point(x.min(x + w * sx), y.min(y + h * sy)), point(x.max(x + w * sx), y.max(y + h * sy)));
+                    window.paint_quad(fill(bar(long, thin), soft.opacity(shown)));
+                    window.paint_quad(fill(bar(thin, long), soft.opacity(shown)));
+                }
+            }
+        })
+    }
+
     /// The sparks, which go on from where the last frame left them.
     fn sparks(&self, r: &Running) -> Canvas<()> {
         let (sparks, mid) = (r.sparks.clone(), self.stands().0);
@@ -346,12 +390,13 @@ pub fn view(tk: &Takeover, of: &Of, r: &mut Running, screen: Size<Pixels>, windo
     let dark = if now.after.is_some() || of.cont { 1.0 } else { bezier(0.4, 0.0, 0.8, 1.0, now.build) };
     let (deep, last) = if of.grand { (0.42, 0.60) } else { (0.28, 0.55) };
     let light = r.shelf.light("veil", &[(0.0, now.main.opacity(deep)), (last, now.main.opacity(0.0))]);
-    let veil = div().absolute().inset_0().opacity(dark).bg(rgb(6, 6, 9).opacity(0.9)).child(shine(light, point(px(w / 2.0), px(h * 0.42)), reach(0.42, last), 1.0));
+    let own = hand::own();
+    let veil = div().absolute().inset_0().opacity(dark).bg(if own { c("bg").opacity(0.96) } else { rgb(6, 6, 9).opacity(0.9) }).when(!own, |d| d.child(shine(light, point(px(w / 2.0), px(h * 0.42)), reach(0.42, last), 1.0)));
     let flash = r.shelf.light("flash", &[(0.0, white().opacity(0.85)), (0.12, now.soft.opacity(0.45)), (0.30, now.main.opacity(0.12)), (0.55, now.main.opacity(0.0))]);
-    let flash = now.after.filter(|a| *a < 400.0).map(|after| shine(flash, point(px(w / 2.0), px(h * 0.40)), reach(0.40, 0.55), track(&[(0.0, 0.0), (0.1, 0.8), (1.0, 0.0)], ease_out, after / 400.0)));
+    let flash = now.after.filter(|a| *a < 400.0 && !own).map(|after| shine(flash, point(px(w / 2.0), px(h * 0.40)), reach(0.40, 0.55), track(&[(0.0, 0.0), (0.1, 0.8), (1.0, 0.0)], ease_out, after / 400.0)));
 
     let next = if of.left > 0 { tp("messages.reveal.next", &[("left", &of.left.to_string())]) } else { t("messages.takeover.hint") };
-    let hint = tk.free.then(|| hint(next, now.soft.opacity(0.8), now.after.unwrap_or(0.0) - KEY_GUARD as f32, screen, r, window));
+    let hint = tk.free.then(|| hint(next, if own { c("txt3") } else { now.soft.opacity(0.8) }, now.after.unwrap_or(0.0) - KEY_GUARD as f32, screen, r, window));
     div()
         .absolute()
         .inset_0()

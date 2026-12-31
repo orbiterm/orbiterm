@@ -47,5 +47,5 @@ impl Quad {
 
 /// Settings for a pass into a linear HDR target that overwrites everything.
 pub fn linear() -> Settings {
-    Settings { tone_mapping: ToneMapping::None, exposure: 1.0, srgb_output: false, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1 }
+    Settings { tone_mapping: ToneMapping::None, exposure: 1.0, srgb_output: false, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1, layer: None }
 }

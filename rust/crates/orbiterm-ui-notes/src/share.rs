@@ -5,7 +5,7 @@ use crate::signin::{SignIn, SignedIn};
 use crate::state;
 use crate::transfer;
 use crate::strip::{Tone, face};
-use crate::{c, ca, glyph, pt};
+use crate::{c, ca, em, glyph, pt};
 use gpui::prelude::*;
 use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
@@ -14,6 +14,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::{account, social};
 use orbiterm_notes::sync::Sharing;
 use orbiterm_ui::controls::page_check;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::ask;
 use orbiterm_ui::{layer, shape};
 use serde_json::Value;
@@ -89,15 +90,18 @@ pub(crate) fn link(id: impl Into<ElementId>, label: String) -> Stateful<Div> {
         .rounded(pt(5.0))
         .text_color(c("txt2"))
         .cursor(shape::pointer())
-        .hover(|s| s.bg(ca("accent", 0.18)).text_color(c("hi")))
+        .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.bg(ca("accent", 0.18)).text_color(c("hi")) })
         .role(Role::Button)
         .aria_label(label.clone())
         .child(label)
 }
 
+/// What a button is for. Only the two themes draw the first three each its own way.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Plain,
+    Main,
+    Danger,
     Off,
 }
 
@@ -114,15 +118,33 @@ fn button(id: &'static str, label: String, kind: Kind) -> Stateful<Div> {
         .border_1()
         .border_color(crate::line())
         .text_color(c("txt"))
-        .map(|d| if kind == Kind::Off { d.opacity(0.45) } else { d.cursor(shape::pointer()).hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
+        .map(|d| match kind {
+            _ if hand::own() => own_button(d, kind),
+            Kind::Off => d.opacity(0.45),
+            _ => d.cursor(shape::pointer()).hover(|s| s.border_color(c("accent")).text_color(c("hi"))),
+        })
         .role(Role::Button)
         .aria_label(label.clone())
         .child(label)
 }
 
+fn own_button(d: Stateful<Div>, kind: Kind) -> Stateful<Div> {
+    let d = d.font_weight(FontWeight::BOLD).border_color(transparent_black()).text_color(c("txt2"));
+    match kind {
+        Kind::Off => hand::resting(d),
+        Kind::Main => d.as_main_key().cursor(shape::pointer()).hover(|s| s.as_main_key_over()),
+        Kind::Plain => d.as_key().cursor(shape::pointer()).hover(|s| s.as_key_over()),
+        Kind::Danger => d.text_color(hand::letters(c("red"))).as_key().cursor(shape::pointer()).hover(|s| s.bg(hand::touch(0.0))),
+    }
+}
+
 /// The page's own button (one without a look of its own): square, in the system's raised frame.
 pub(crate) fn page_button(id: &'static str, label: String, off: bool) -> Stateful<Div> {
-    let shade = || div().absolute().bg(black().opacity(0.36));
+    if hand::own() {
+        let d = div().id(id).flex().flex_none().items_center().min_h(pt(28.0)).px(pt(12.0)).border_1().text_size(pt(12.0)).role(Role::Button).aria_label(label);
+        return own_button(d, if off { Kind::Off } else { Kind::Main });
+    }
+    let shade = || div().absolute().bg(hand::well(0.36));
     div()
         .id(id)
         .relative()
@@ -131,7 +153,7 @@ pub(crate) fn page_button(id: &'static str, label: String, off: bool) -> Statefu
         .items_center()
         .px(pt(8.0))
         .py(pt(4.0))
-        .bg(ca("accent", 0.22))
+        .bg(hand::wash(0.22))
         .text_color(c("hi"))
         .text_size(pt(PAGE_BUTTON))
         .line_height(pt((PAGE_BUTTON * 1.3).floor()))
@@ -168,7 +190,7 @@ impl NotePanel {
 impl ShareSheet {
     fn new(note: String, panel: WeakEntity<NotePanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("notes.sheet.find")));
-        find.update(cx, |f, _| f.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() }));
+        find.update(cx, |f, _| f.set_editor_style(hand::typed(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() })));
         let mut subs = vec![cx.subscribe(&find, |_, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
                 cx.notify();
@@ -337,7 +359,7 @@ impl ShareSheet {
     // ---------- drawing ----------
 
     fn picker(&self, taken: &[String], window: &Window, cx: &mut Context<Self>) -> Div {
-        let rim = if self.find.read(cx).focus_handle(cx).is_focused(window) { c("accent") } else { crate::line() };
+        let rim = if self.find.read(cx).focus_handle(cx).is_focused(window) { hand::either(c("accent"), hand::on()) } else { crate::line() };
         let q = self.find.read(cx).value().trim().to_lowercase();
         let pool: Vec<Friend> = self
             .friends
@@ -345,7 +367,7 @@ impl ShareSheet {
             .filter(|f| !taken.contains(&f.id) && f.known.contains(&q))
             .cloned()
             .collect();
-        let none = pool.is_empty().then(|| div().mx(pt(4.0)).my(pt(6.0)).text_color(c("dim")).child(t(if self.friends.is_empty() { "notes.sheet.noFriends" } else { "notes.sheet.noMatch" })));
+        let none = pool.is_empty().then(|| div().mx(pt(4.0)).my(pt(6.0)).text_color(c(hand::either("dim", "txt3"))).child(t(if self.friends.is_empty() { "notes.sheet.noFriends" } else { "notes.sheet.noMatch" })));
         let rows: Vec<AnyElement> = pool
             .into_iter()
             .enumerate()
@@ -355,7 +377,8 @@ impl ShareSheet {
                 let id = f.id.clone();
                 row(("friend", i))
                     .cursor(shape::pointer())
-                    .hover(|s| s.bg(ca("accent", 0.1)))
+                    .when(on && hand::own(), |d| d.bg(hand::pick(0.0)))
+                    .hover(|s| s.bg(hand::touch(0.1)))
                     .role(Role::CheckBox)
                     .aria_toggled(if on { Toggled::True } else { Toggled::False })
                     .aria_label(f.name.clone())
@@ -379,7 +402,7 @@ impl ShareSheet {
             .collect();
         let clear = orbiterm_ui::controls::search_clear(&self.find, cx).map(|x| x.ml(pt(4.0)).size(pt(12.0)));
         div()
-            .child(div().mb(pt(4.0)).flex().items_center().h(pt(28.0)).px(pt(8.0)).rounded(pt(6.0)).border_1().border_color(rim).bg(ca("bg", 0.5)).text_color(c("txt")).child(div().flex_1().min_w_0().child(Input::new(&self.find))).children(clear))
+            .child(div().mb(pt(4.0)).flex().items_center().h(pt(28.0)).px(pt(8.0)).rounded(pt(6.0)).border_1().border_color(rim).bg(ca("bg", 0.5)).as_field().text_color(c("txt")).children(hand::prompt(true)).child(div().flex_1().min_w_0().child(Input::new(&self.find))).children(clear))
             .child(div().id("friends").max_h(pt(150.0)).overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::slim()).mb(pt(8.0)).children(none).children(rows))
     }
 
@@ -396,10 +419,10 @@ impl ShareSheet {
         };
         let can = n > 0 && !self.busy;
         d.child(div().mb(pt(10.0)).text_color(c("txt2")).child(t("notes.sheet.explain")))
-            .when(self.risky, |d| d.child(div().mb(pt(10.0)).px(pt(9.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.14)).text_color(c("hi")).text_size(pt(11.5)).line_height(crate::line_px(11.5, 1.45)).child(t("notes.sheet.risky"))))
+            .when(self.risky, |d| d.child(careful().mb(pt(10.0)).text_size(pt(11.5)).line_height(crate::line_px(11.5, 1.45)).child(t("notes.sheet.risky"))))
             .child(self.picker(&[], window, cx))
             .children(self.error_line())
-            .child(acts().child(button("share-go", label, if can { Kind::Plain } else { Kind::Off }).when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.share(window, cx))))))
+            .child(acts().child(button("share-go", label, if can { Kind::Main } else { Kind::Off }).when(can, |d| d.on_click(cx.listener(|this, _, window, cx| this.share(window, cx))))))
     }
 
     fn error_line(&self) -> Option<AnyElement> {
@@ -425,9 +448,11 @@ impl ShareSheet {
                     div()
                         .mb(pt(8.0))
                         .pb(pt(6.0))
-                        .border_b_1()
-                        .border_color(crate::hair())
-                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).line_height(pt(16.0)).font_weight(FontWeight(650.0)).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t("notes.sheet.hereNow")), 0.06)))
+                        .map(|d| match hand::under_row() {
+                            Some(dashes) => d.relative().child(dashes),
+                            None => d.border_b_1().border_color(crate::hair()),
+                        })
+                        .child(div().mb(pt(2.0)).text_size(pt(10.0)).line_height(pt(16.0)).font_weight(FontWeight(650.0)).text_color(hand::either(c("txt3"), hand::heading(c("hi")))).child(shape::spaced(&shape::upper(&t("notes.sheet.hereNow")), 0.06)))
                         .children(here),
                 )
             })
@@ -445,7 +470,9 @@ impl ShareSheet {
                         .role(Role::Button)
                         .aria_expanded(self.adding)
                         .aria_label(t("notes.sheet.add"))
-                        .child(div().flex().flex_none().items_center().w(pt(12.6)).child(crate::panel::svg_icon(if self.adding { glyph::TRI_DOWN } else { glyph::TRI_RIGHT }, 8.0, c("accent")).ml(pt(0.8))))
+                        .hover(|s| s.text_color(hand::either(c("accent"), hand::on())))
+                        .when(hand::own(), |d| d.min_h(pt(24.0)).child(div().flex_none().mr(em(0.6)).font_weight(FontWeight::BOLD).child(if self.adding { "-" } else { "+" })))
+                        .when(!hand::own(), |d| d.child(div().flex().flex_none().items_center().w(pt(12.6)).child(crate::panel::svg_icon(if self.adding { glyph::TRI_DOWN } else { glyph::TRI_RIGHT }, 8.0, c("accent")).ml(pt(0.8)))))
                         .child(t("notes.sheet.add"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.adding = !this.adding;
@@ -479,7 +506,7 @@ impl ShareSheet {
                     .child(face(&p.name, p.color, avatar.as_deref(), 22.0, 11.0, cx))
                     .child(div().flex_1().min_w_0().flex().gap(pt(4.0)).child(div().flex_none().child(p.name.clone())).child(div().min_w_0().child(orbiterm_ui::one_line(place).text_size(pt(11.0)).text_color(c("txt2")))))
                     .when(words.is_some(), |d| {
-                        d.cursor(shape::pointer()).hover(|s| s.bg(ca("accent", 0.12))).role(Role::Button).aria_label(p.name.clone()).on_click(cx.listener(move |this, _, window, cx| {
+                        d.cursor(shape::pointer()).hover(|s| s.bg(hand::touch(0.12))).role(Role::Button).aria_label(p.name.clone()).on_click(cx.listener(move |this, _, window, cx| {
                             let id = id.clone();
                             let _ = this.panel.update(cx, |p, cx| p.go_to(&id, window, cx));
                             cx.emit(DismissEvent);
@@ -552,7 +579,7 @@ impl ShareSheet {
 
     fn yes_no(&self, id: &'static str, yes: String, cx: &mut Context<Self>, run: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Div {
         acts()
-            .child(button(id, yes, if self.busy { Kind::Off } else { Kind::Plain }).on_click(cx.listener(move |this, _, window, cx| {
+            .child(button(id, yes, if self.busy { Kind::Off } else { Kind::Danger }).on_click(cx.listener(move |this, _, window, cx| {
                 if !this.busy {
                     run(this, window, cx);
                 }
@@ -578,11 +605,19 @@ fn friend(v: &Value) -> Friend {
 }
 
 fn heading(s: String) -> Div {
-    div().mb(pt(6.0)).text_size(pt(13.0)).line_height(pt(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(s)
+    div().mb(pt(6.0)).text_size(pt(13.0)).line_height(pt(18.0)).font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::BOLD)).text_color(hand::heading(c("hi"))).child(s)
+}
+
+/// The box of a warning: behind a line at its left in the two themes.
+fn careful() -> Div {
+    if !hand::own() {
+        return div().px(pt(9.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.14)).text_color(c("hi"));
+    }
+    div().relative().pl(pt(12.0)).text_color(c("warn")).children(hand::beside(c("warn")))
 }
 
 fn small(s: String) -> Div {
-    div().text_size(pt(11.0)).line_height(crate::line_px(11.0, 1.45)).text_color(c("txt2")).child(s)
+    div().text_size(pt(11.0)).line_height(crate::line_px(11.0, 1.45)).text_color(c(hand::either("txt2", "txt3"))).child(s)
 }
 
 fn row(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -596,11 +631,7 @@ fn acts() -> Div {
 fn question(title: String, body: String) -> Div {
     let bold = 0..title.len();
     let words = if body.is_empty() { title } else { format!("{title} {body}") };
-    div()
-        .mt(pt(6.0))
-        .pt(pt(8.0))
-        .border_t_1()
-        .border_color(crate::hair())
+    crate::pop::parted(div().mt(pt(6.0)).pt(pt(8.0)))
         .child(div().mb(pt(8.0)).child(StyledText::new(words).with_highlights([(bold, FontWeight::BOLD.into())])))
 }
 
@@ -613,7 +644,8 @@ impl Render for ShareSheet {
             .occlude()
             .w(pt(330.0))
             .max_w(room.width - px(16.0))
-            .max_h((room.height - px(44.0)).max(px(120.0)))
+            // (The two themes' frame is whole in a low window.)
+            .max_h((room.height - px(hand::either(44.0, 72.0))).max(px(120.0)))
             .overflow_y_scroll()
             .scroll_bar(orbiterm_ui::scroll::slim())
             .px(pt(14.0))
@@ -624,6 +656,7 @@ impl Render for ShareSheet {
                 BoxShadow { color: ca("accent", 0.4), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false },
                 BoxShadow { color: black().opacity(0.55), offset: point(px(0.0), px(18.0)), blur_radius: px(48.0), spread_radius: px(0.0), inset: false },
             ])
+            .when(hand::own(), |d| d.shadow(Vec::new()).border_1().as_float())
             .font_family(orbiterm_ui::shape::sans())
             .text_size(pt(12.0))
             .line_height(crate::line_px(12.0, 1.45))

@@ -41,6 +41,9 @@ pub(super) struct Hint(pub(super) SharedString);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        if let Some(look) = super::search::own::Look::of_theme() {
+            return look.float(div()).px(px(9.0)).py(px(4.0)).text_color(crate::settings::color("txt")).text_size(px(12.0)).child(self.0.clone());
+        }
         div()
             .px(px(10.0))
             .py(px(5.0))

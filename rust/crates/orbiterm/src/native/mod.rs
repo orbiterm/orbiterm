@@ -71,17 +71,23 @@ pub struct Edge {
     pub ring: Vec<[f64; 3]>,
     pub turn: f64,
     pub light: [f64; 3],
+    /// Only one line that stands, without a light, round square corners.
+    pub plain: bool,
 }
 
 impl Edge {
     pub fn of(status: &str) -> Edge {
+        if orbiterm_ui::hand::own() {
+            let color = part(if matches!(status, "busy" | "waiting") { "accent" } else { "rule" });
+            return Edge { ring: vec![color; 2], turn: 0.0, light: color, plain: true };
+        }
         let (ring, turn, light): (&[&str], f64, &str) = match status {
             // One that waits for the user looks as the turn it is in: the corner's notice says it.
             "busy" | "waiting" => (&["accent", "amber", "warn", "accent"], 3.2, "accent"),
             "idle" | "terminal" => (&["cyan", "idle-deep", "violet", "cyan"], 9.0, "cyan"),
             _ => (&["dim2", "ended-deep", "dim2"], 0.0, "dim2"),
         };
-        Edge { ring: ring.iter().map(|token| part(token)).collect(), turn, light: part(light) }
+        Edge { ring: ring.iter().map(|token| part(token)).collect(), turn, light: part(light), plain: false }
     }
 }
 

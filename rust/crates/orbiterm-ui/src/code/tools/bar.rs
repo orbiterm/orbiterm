@@ -3,6 +3,7 @@
 use super::find::Find;
 use super::*;
 use crate::codicon::ci;
+use crate::hand::{self, Looks};
 use orbiterm_base::{t, tp};
 
 /// A click on one of the bar's buttons: it isn't one on the text under it.
@@ -57,20 +58,27 @@ impl Room {
         let d = switch(id, name, tip_text, if self.outside { 24.0 } else { 20.0 }, on).rounded(pt(3.0));
         // The page puts the sign in the corner of the larger box.
         let d = if self.outside { d.items_start().justify_start().p(pt(1.0)) } else { d };
-        if on { d } else { d.hover(|s| s.bg(rgba(0x5a5d5e80))) }
+        if on { d } else { d.hover(|s| over(s, 0x5a5d5e80)) }
     }
+}
+
+/// A button's ground under the pointer.
+fn over(s: StyleRefinement, ground: u32) -> StyleRefinement {
+    s.bg(if hand::own() { hand::touch(0.0) } else { rgba(ground).into() })
 }
 
 /// `pattern`: whether what is in it can be looked for.
 fn field(input: &Entity<InputState>, width: f32, room: Room, pattern: bool, switches: Vec<Stateful<Div>>, window: &Window, cx: &App) -> Div {
     let focused = input.focus_handle(cx).is_focused(window);
     let border = match (focused, pattern) {
+        (true, true) if hand::own() => hand::on(),
+        (false, true) if hand::own() => crate::line(),
         (true, true) => ca("accent", 0.53),
         (true, false) => Hsla::from(rgb(ERROR)).blend(ca("accent", 0.53)),
         (false, true) => transparent_black(),
         (false, false) => rgb(ERROR).into(),
     };
-    let row = div().flex().flex_none().pl(pt(6.0)).rounded(pt(4.0)).border_1().border_color(border);
+    let row = div().flex().flex_none().pl(pt(6.0)).rounded(pt(4.0)).border_1().border_color(border).as_field();
     let text = div().flex_1().min_w_0().text_size(pt(13.0)).child(Input::new(input));
     if !room.outside {
         return row.items_center().w(pt(width)).h(pt(25.0)).pr(pt(1.0)).child(text).children(switches);
@@ -100,14 +108,19 @@ fn button(id: &'static str, name: &str, tip_text: String, size: f32, color: Hsla
 
 /// One that is on or off.
 fn switch(id: &'static str, name: &str, tip_text: String, size: f32, on: bool) -> Stateful<Div> {
-    let d = button(id, name, tip_text, size, if on { white() } else { widget_fg() }).ml(pt(2.0)).border_1().cursor_pointer();
-    if on { d.border_color(c("accent")).bg(ca("accent", 0.21)) } else { d.border_color(transparent_black()) }
+    let chosen = if hand::blocks() { c("ink") } else { c("amber") };
+    let d = button(id, name, tip_text, size, if on { hand::either(white(), chosen) } else { widget_fg() }).ml(pt(2.0)).border_1().cursor_pointer();
+    match on {
+        true if hand::own() => d.border_color(transparent_black()).as_chosen(),
+        true => d.border_color(c("accent")).bg(hand::pick(0.21)),
+        false => d.border_color(transparent_black()),
+    }
 }
 
 /// One that does something; `off`: there is nothing to do it to.
 fn press(id: &'static str, name: &str, tip_text: String, off: bool) -> Stateful<Div> {
     let d = button(id, name, tip_text, 22.0, widget_fg()).ml(pt(3.0)).rounded(pt(5.0));
-    if off { d.opacity(0.5) } else { d.cursor_pointer().hover(|s| s.bg(rgba(0x5a5d5e4f))) }
+    if off { d.opacity(0.5) } else { d.cursor_pointer().hover(|s| over(s, 0x5a5d5e4f)) }
 }
 
 impl Tools {
@@ -131,7 +144,7 @@ impl Tools {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.bg(rgba(0x5a5d5e4f)))
+            .hover(|s| over(s, 0x5a5d5e4f))
             .aria_label(label.clone())
             .tooltip(tip(label))
             .child(ci(if f.replacing { "chevron-down" } else { "chevron-right" }, widget_fg()))
@@ -144,11 +157,12 @@ impl Tools {
             .overflow_hidden()
             .bg(c("code-bg"))
             .text_color(widget_fg())
-            .font_family(shape::family_of("system"))
+            .when(hand::own(), |d| d.border_1().as_float())
+            .font_family(shape::system())
             .text_size(pt(12.0))
             .line_height(pt(19.0))
             .occlude()
-            .child(div().absolute().left_0().top_0().bottom_0().w(pt(2.0)).bg(ca("accent", 0.27)))
+            .when(!hand::own(), |d| d.child(div().absolute().left_0().top_0().bottom_0().w(pt(2.0)).bg(ca("accent", 0.27))))
             .children(self.writable(cx).then_some(more))
             .child(row(3.0).children(self.find_row(f, room, window, cx)))
             .when(f.replacing, |d| d.child(row(3.0 + room.step()).children(self.replace_row(f, room, window, cx))))
@@ -170,7 +184,7 @@ impl Tools {
             .border_color(rgb(ERROR))
             .bg(rgb(ERROR_BG))
             .text_color(c("code-fg"))
-            .font_family(shape::family_of("system"))
+            .font_family(shape::system())
             .text_size(pt(12.0))
             .line_height(pt(17.0))
             .child(t("editor.find.badPattern"))
@@ -187,7 +201,7 @@ impl Tools {
             tp("editor.find.count", &[("n", &at), ("total", &format!("{}{more}", f.found.len()))])
         };
         let missing = none && !f.query.read(cx).value().is_empty();
-        let count = div().flex_none().w(pt(room.counted())).ml(pt(3.0)).pl(pt(2.0)).when(!room.outside, |d| d.pt(pt(1.0))).whitespace_nowrap().when(missing, |d| d.text_color(rgb(0xf48771))).child(label);
+        let count = div().flex_none().w(pt(room.counted())).ml(pt(3.0)).pl(pt(2.0)).when(!room.outside, |d| d.pt(pt(1.0))).whitespace_nowrap().when(hand::own(), |d| d.text_color(c("amber"))).when(missing, |d| d.text_color(rgb(0xf48771))).child(label);
         let turn = |f: fn(&mut Find) -> &mut bool| {
             move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
                 if let Some(find) = &mut this.find {
@@ -211,7 +225,7 @@ impl Tools {
         let any = f.only || self.sel.iter().any(|r| !r.is_empty());
         let inside = switch("sel", "selection", t("editor.find.selection"), if room.outside { 30.0 } else { 22.0 }, f.only).rounded(pt(5.0));
         let inside = if room.outside { inside.items_start().pt(pt(3.0)) } else { inside };
-        let inside = if any { inside.when(!f.only, |d| d.hover(|s| s.bg(rgba(0x5a5d5e4f)))).act(cx, |this, _, cx| this.turn_scope(cx)) } else { inside.opacity(0.4).cursor_default() };
+        let inside = if any { inside.when(!f.only, |d| d.hover(|s| over(s, 0x5a5d5e4f))).act(cx, |this, _, cx| this.turn_scope(cx)) } else { inside.opacity(0.4).cursor_default() };
         let mut row = vec![field.into_any_element()];
         row.extend(room.count.then(|| count.into_any_element()));
         row.extend(arrows.into_iter().filter(|_| room.buttons).map(IntoElement::into_any_element));

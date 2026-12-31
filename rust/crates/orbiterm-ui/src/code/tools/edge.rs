@@ -274,7 +274,7 @@ impl Boxes {
             let from = s.gutter - s.left;
             let (x, y) = (from + (css(at.left() - s.bounds.left()) - from).round(), css(at.top() - s.bounds.top()));
             let place = s.place(x, y, css(at.size.width).round() + self.more, s.down.line + self.more);
-            window.paint_quad(fill(place, ca("accent", 0.133)).border_widths(px(s.zoom as f32)).border_color(ca("accent", 0.533)));
+            window.paint_quad(fill(place, ca("accent", 0.133)).border_widths(px(s.zoom as f32)).border_color(crate::hand::rim(0.533)));
         }
     }
 }

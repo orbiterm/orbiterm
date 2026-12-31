@@ -5,7 +5,7 @@
 
 use crate::desk::{self, Listed};
 use crate::keys;
-use crate::ui::{c, ca, em, line, mono};
+use crate::ui::{c, em, line, mono};
 use crate::window::come_up;
 use gpui::prelude::*;
 use gpui::*;
@@ -288,8 +288,8 @@ impl Render for MenuBar {
                 .px(em(0.9))
                 .cursor_pointer()
                 .text_color(c(if on { "hi" } else { "txt" }))
-                .when(on, |d| d.bg(ca("accent", if self.open { 0.26 } else { 0.16 })))
-                .hover(|s| s.bg(ca("accent", 0.16)))
+                .when(on, |d| d.bg(orbiterm_ui::hand::pick(if self.open { 0.26 } else { 0.16 })))
+                .hover(|s| s.bg(orbiterm_ui::hand::touch(0.16)))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     (this.open, this.at, this.row) = (!(this.open && this.at == i), i, None);
@@ -341,7 +341,7 @@ impl Render for MenuBar {
 impl MenuBar {
     fn drop(&self, menu: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
         let rows = self.menus[menu].rows.iter().enumerate().map(|(i, row)| match row {
-            Row::Line => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
+            Row::Line => div().h(px(1.0)).my(em(0.35)).bg(orbiterm_ui::hand::rim(0.18)).into_any_element(),
             Row::Item { name, keys, checked, off, action, window } => {
                 let picked = self.row == Some(i);
                 div()
@@ -356,7 +356,7 @@ impl MenuBar {
                     .text_color(c(if *off { "dim" } else { "txt" }))
                     .when(!*off && (action.is_some() || window.is_some()), |d| {
                         d.cursor_pointer()
-                            .when(picked, |d| d.bg(ca("accent", 0.22)).text_color(c("hi")))
+                            .when(picked, |d| d.bg(orbiterm_ui::hand::pick(0.22)).text_color(c("hi")))
                             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                                 // The row the pointer came to may hear of it before the one it left.
                                 if *over {

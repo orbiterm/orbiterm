@@ -11,6 +11,7 @@ use data::*;
 use crate::flow::{Line, Piece, flow, lower};
 use crate::look::{cpx, u};
 use crate::parts_sheet::*;
+use crate::sheet_own;
 use crate::worktree_ui::{self as app, Asked, ShipAi};
 use gpui::prelude::*;
 use gpui::*;
@@ -26,6 +27,7 @@ use orbiterm_git::text::{and_list, here, list, pl, trash_name};
 use orbiterm_git::worktrees::{self, StepState};
 use orbiterm_model::streamer;
 use orbiterm_ui::gradient;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::announce::{Weight, announce};
 use orbiterm_ui::{c, ca, layer, line, mono, shape};
 use std::cell::RefCell;
@@ -242,12 +244,21 @@ fn mark(color: Hsla, line: f32) -> Div {
     div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().shadow(vec![line])
 }
 fn mark_ok() -> Div {
+    if hand::own() {
+        return div().flex_none().child(art(CHECK, 16.0, c("green")));
+    }
     mark(ca("accent-soft", 0.6), 1.0).bg(ca("accent-soft", 0.18)).child(art(CHECK, 10.0, c("accent-soft")))
 }
 fn mark_bad() -> Div {
+    if hand::own() {
+        return div().flex_none().child(art(CROSS, 16.0, c("red")));
+    }
     mark(ca("red", 0.6), 1.0).bg(ca("red", 0.16)).child(art(CROSS, 10.0, c("red")))
 }
 fn mark_none() -> Div {
+    if hand::own() {
+        return div().flex().flex_none().w(u(16.0)).justify_center().text_color(c("dim")).font_weight(FontWeight::BOLD).child("-");
+    }
     mark(c("dim2"), 1.5)
 }
 

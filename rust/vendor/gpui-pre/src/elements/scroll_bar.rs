@@ -54,6 +54,8 @@ pub struct ScrollBars {
     pub track: Hsla,
     /// The thumb's colour under the pointer and while it is held.
     pub lit: fn(Hsla) -> Hsla,
+    /// The thumb in stripes across it: how long each is, and how far it is from one to the next.
+    pub stripes: fn() -> Option<(Pixels, Pixels)>,
 }
 
 impl Global for ScrollBars {}
@@ -189,6 +191,7 @@ struct Part {
     back: Bounds<Pixels>,
     color: Hsla,
     track_color: Hsla,
+    stripes: Option<(Pixels, Pixels)>,
     travel: Pixels,
     max: Pixels,
     view: Pixels,
@@ -539,6 +542,7 @@ impl ScrollState {
                     back: piece(axis, bounds, shape.edge, width, shape.end, view_length - shape.end * 2.0),
                     color: if bar.lit || drag.is_some() { (look.lit)(thumb_color) } else { thumb_color },
                     track_color: if over { track_color.opacity(wide) } else { track_color },
+                    stripes: (look.stripes)(),
                     travel,
                     max,
                     view: view_length,
@@ -577,6 +581,21 @@ impl Part {
         let fade = self.fading.map(|since| {
             Box::new(TimedTransformation::once(since - cx.synced_animation_epoch, FADE).to(Transformation::default().with_alpha(0.0)))
         });
+        if let Some((long, step)) = self.stripes {
+            let (from, to) = (self.thumb.origin.along(self.axis), self.thumb.bottom_right().along(self.axis));
+            let mut at = from;
+            while at < to {
+                let mut stripe = self.thumb;
+                if self.axis == Axis::Vertical {
+                    (stripe.origin.y, stripe.size.height) = (at, long.min(to - at));
+                } else {
+                    (stripe.origin.x, stripe.size.width) = (at, long.min(to - at));
+                }
+                window.paint_quad_with_fade(fill(stripe, self.color), fade.clone());
+                at += step;
+            }
+            return;
+        }
         for (bounds, color) in [(self.back, self.track_color), (self.thumb, self.color)] {
             let radius = bounds.size.width.min(bounds.size.height) / 2.0;
             window.paint_quad_with_fade(fill(bounds, color).corner_radii(radius), fade.clone());

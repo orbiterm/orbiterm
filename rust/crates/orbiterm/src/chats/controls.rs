@@ -3,10 +3,12 @@
 
 use super::saved::bare;
 use super::*;
-use crate::ui::shape;
 
 /// The key on the fold bar, in text `size` em big.
 fn key_cap(key: String, size: f32) -> Div {
+    if hand::own() {
+        return div().flex_none().text_color(c("txt3")).text_size(em(size)).font_weight(FontWeight::NORMAL).child(key);
+    }
     let size = size * 0.88;
     div()
         .flex()
@@ -19,7 +21,7 @@ fn key_cap(key: String, size: f32) -> Div {
         .border_b_2()
         .border_color(ca("accent-soft", 0.45))
         .rounded(em(0.3 * size))
-        .bg(black().opacity(0.25))
+        .bg(hand::well(0.25))
         .text_color(c("txt2"))
         .text_size(em(size))
         .line_height(relative(1.0))
@@ -67,6 +69,24 @@ impl ChatsView {
     fn fold_open(&self, key: String) -> Div {
         // `.pill`: text at .84 of the list's, and its own measures in em of that.
         const PILL: f32 = 0.84;
+        if hand::own() {
+            let pill = div()
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(em(0.4))
+                .h(em(1.7))
+                .px(em(0.6))
+                .text_color(c("txt2"))
+                .as_key()
+                .group_hover("fold-bar", |s| s.text_color(hand::on()))
+                .children(own::drawn("chev-u", 8.0, c("txt2")).map(|s| s.group_hover("fold-bar", |s| s.text_color(hand::on()))))
+                .child(t("chats.fold.hide"))
+                .when(!key.is_empty(), |d| d.child(key_cap(key, 1.0)))
+                .children(self.ring(&Stop::Fold, px(0.0), 3.0));
+            return own::part(&t("chats.fold.saved"), Some(self.list.saved.to_string()), Some(pill.into_any_element()));
+        }
         let light = BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0));
         div()
             .flex()
@@ -78,7 +98,7 @@ impl ChatsView {
             .pr(em(0.1))
             .child(div().flex_none().text_color(c("txt3")).text_size(em(0.78)).font_weight(FontWeight::BOLD).child(shape::spaced(&shape::upper(&t("chats.fold.saved")), 0.14)))
             .child(div().flex_none().text_color(c("dim")).text_size(em(0.78)).child(shape::spaced(&self.list.saved.to_string(), 0.04)))
-            .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.bg(ca("accent", 0.35))))
+            .child(div().flex_1().h(cpx(1.0)).bg(ui::hair()).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.bg(hand::touch(0.35))))
             .child(
                 div()
                     .flex()
@@ -89,14 +109,14 @@ impl ChatsView {
                     .pl(em(0.55 * PILL))
                     .pr(em(0.45 * PILL))
                     .border_1()
-                    .border_color(ca("accent", 0.5))
+                    .border_color(hand::rim(0.5))
                     .rounded(em(0.4 * PILL))
-                    .bg(ca("accent", 0.1))
+                    .bg(hand::wash(0.1))
                     .text_color(c("accent-soft"))
                     .text_size(em(PILL))
                     .font_weight(FontWeight::BOLD)
                     .transition(ui::motion::ms_out(150).calm())
-                    .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(ca("accent", 0.22)).text_color(c("hi")).shadow(vec![light]))
+                    .group_hover("fold-bar", move |s| s.border_color(c("accent")).bg(hand::touch(0.22)).text_color(c("hi")).shadow(vec![light]))
                     .child(icon(UP, 0.9 * PILL, c("accent-soft")).transition(ui::motion::ms_out(150).calm()).group_hover("fold-bar", |s| s.text_color(c("hi"))))
                     .child(shape::spaced(&t("chats.fold.hide"), 0.05))
                     .when(!key.is_empty(), |d| d.child(key_cap(key, PILL)))
@@ -106,6 +126,34 @@ impl ChatsView {
     }
 
     fn fold_shut(&self, key: String) -> Div {
+        if hand::own() {
+            let words = div()
+                .flex()
+                .flex_col()
+                .gap(em(0.15))
+                .flex_1()
+                .min_w_0()
+                .child(one_line(tp("chats.fold.show", &[("count", &self.list.saved.to_string())])).font_weight(FontWeight::BOLD))
+                .child(one_line(t("chats.fold.sub")).text_color(c("txt3")).text_size(em(0.9)));
+            let key = div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(em(0.75))
+                .min_h(em(3.0))
+                .pt(em(0.5))
+                .pb(em(0.5))
+                .pl(em(0.6))
+                .pr(em(0.7))
+                .text_color(c("accent"))
+                .as_key()
+                .group_hover("fold-bar", |s| s.text_color(hand::on()).bg(hand::touch(0.0)))
+                .children(own::drawn("chev-d", 8.0, c("accent")).map(|s| div().flex().flex_none().justify_center().w(em(1.4)).child(s.group_hover("fold-bar", |s| s.text_color(hand::on())))))
+                .child(words)
+                .when(!key.is_empty(), |d| d.child(key_cap(key, 1.0)))
+                .children(self.ring(&Stop::Fold, px(0.0), 3.0));
+            return div().bg(hand::over_page(c("panel"))).child(key);
+        }
         let over = self.over(&SharedString::from("fold-bar"));
         let fs = self.fs;
         let light = move |top: f32, around: f32| {
@@ -124,7 +172,7 @@ impl ChatsView {
                 .pl(em(0.6))
                 .pr(em(0.7))
                 .border_1()
-                .border_color(ca("accent", 0.55))
+                .border_color(hand::rim(0.55))
                 .rounded(em(0.5))
                 .bg(warm(0.22, 0.06))
                 .shadow(light(0.14, 0.1))
@@ -139,8 +187,8 @@ impl ChatsView {
                         .size(em(2.2))
                         .rounded_full()
                         .border_1()
-                        .border_color(ca("accent", 0.75))
-                        .bg(ca("accent", 0.18))
+                        .border_color(hand::rim(0.75))
+                        .bg(hand::wash(0.18))
                         .transition(ui::motion::ms_out(150).calm())
                         .group_hover("fold-bar", |s| s.bg(c("accent")))
                         .child(ui::motion::toward("fold-down", if over { 0.12 } else { 0.0 }, Duration::from_millis(200), move |down| {
@@ -170,6 +218,7 @@ impl ChatsView {
 
     pub(super) fn bulk_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let button = |id: &'static str, text: String| div().id(id).flex().items_center().h(em(1.9)).px(em(0.7)).rounded(em(0.3)).border_1().cursor_pointer().child(text);
+        let main = |d: Stateful<Div>| if hand::own() { d.text_color(c("accent")).as_key().hover(|s| s.as_key_over()) } else { d.border_color(transparent_black()).bg(c("accent")).text_color(c("ink")) };
         div()
             .flex()
             .items_center()
@@ -178,17 +227,17 @@ impl ChatsView {
             .pt(em(0.3))
             .pr(em(0.2))
             .pl(em(0.4))
-            .text_color(c("accent-soft"))
+            .text_color(hand::heading(c("accent-soft")))
             .font_weight(FontWeight::SEMIBOLD)
             .child(self.list.picked_text.clone())
             .child(div().flex_1())
-            .child(button("bulk-archive", t("chats.bulk.archive")).border_color(transparent_black()).bg(c("accent")).text_color(c("ink")).on_click(cx.listener(|this, _, _, cx| {
+            .child(main(button("bulk-archive", t("chats.bulk.archive"))).on_click(cx.listener(|this, _, _, cx| {
                 let model = &this.hub.read(cx).chats;
                 let folders = !model.selected_folders.is_empty();
                 let keys: Vec<String> = if folders { model.selected_folders.iter().cloned().collect() } else { model.selected_chats.iter().cloned().collect() };
                 this.leave(keys, cx, move |this, cx| this.edit(cx, |m| if folders { m.set_selected_folders(true) } else { m.archive_picked() }));
             })))
-            .child(button("bulk-delete", t("chats.bulk.delete")).tooltip(ui::tip(t("chats.bulk.delete.title"))).border_color(c("red")).text_color(c("red")).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("bulk-delete", t("chats.bulk.delete")).tooltip(ui::tip(t("chats.bulk.delete.title"))).border_color(c("red")).text_color(c("red")).as_key().on_click(cx.listener(|this, _, _, cx| {
                 let model = &this.hub.read(cx).chats;
                 let ids = if model.selected_folders.is_empty() { model.selected_chats.iter().cloned().collect() } else { model.chats_in_folders(&model.selected_folders) };
                 cx.emit(ChatsEvent::Delete(ids));
@@ -217,7 +266,11 @@ impl ChatsView {
             }))
             .child(
                 ui::field_around(
-                    Some(saved::sign(icons::FIND, 1.1, c("txt3")).into_any_element()),
+                    Some(match shape::hand() {
+                        Hand::Usual => saved::sign(icons::FIND, 1.1, c("txt3")).into_any_element(),
+                        Hand::Characters => div().flex_none().text_color(c("warn")).font_weight(FontWeight::BOLD).child(">").into_any_element(),
+                        Hand::Blocks => ui::picture(icons::FIND).flex_none().size(cpx(16.0)).text_color(hand::on()).into_any_element(),
+                    }),
                     Input::new(&self.search),
                     Some(if typed {
                         // `.x`: 1.6 em, shown while something is typed.
@@ -231,7 +284,8 @@ impl ChatsView {
                         div().flex_none().text_color(c("dim")).text_size(em(0.85)).child(if cfg!(target_os = "macos") { "\u{2318}F" } else { "Ctrl+F" }).into_any_element()
                     }),
                 )
-                .when(writes, |d| d.border_color(ca("accent", 0.45))),
+                .when(hand::own(), |d| d.gap(em(0.6)).h(em(2.3)).px(em(0.3)))
+                .when(writes, |d| d.border_color(hand::rim(if hand::own() { 1.0 } else { 0.45 }))),
             )
     }
 
@@ -246,7 +300,7 @@ impl ChatsView {
             .pb(em(1.0))
             .text_center()
             .child(orb())
-            .child(div().text_color(c("hi")).font_family(shape::sans()).font_weight(FontWeight(750.0)).text_size(em(1.375)).line_height(relative(1.2)).child(t("chats.blank.title")))
+            .child(div().text_color(hand::heading(c("hi"))).font_family(shape::sans()).font_weight(FontWeight(750.0)).text_size(em(if hand::own() { 1.15 } else { 1.375 })).line_height(relative(1.2)).child(t("chats.blank.title")))
             .child(div().text_color(c("txt2")).text_size(em(0.95)).child(t("chats.blank.text")))
             .child(
                 div()
@@ -255,13 +309,13 @@ impl ChatsView {
                     .px(em(1.1))
                     .py(em(0.55))
                     .border_1()
-                    .border_color(ca("accent", 0.45))
+                    .border_color(hand::rim(0.45))
                     .rounded(em(0.35))
-                    .bg(ca("accent", 0.1))
+                    .bg(hand::wash(0.1))
                     .text_color(c("accent-soft"))
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                    .map(|d| if hand::own() { d.text_color(c("accent")).as_key().hover(|s| s.as_key_over()) } else { d.hover(|s| s.border_color(c("accent")).text_color(c("hi"))) })
                     .child(t("chats.blank.btn"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_folder(cx))),
             )
@@ -283,7 +337,7 @@ fn orb() -> impl IntoElement {
         .w(em(3.0))
         .h(em(3.3))
         .mb(em(0.6))
-        .child(svg().data(SHAPE.as_bytes()).size_full().text_color(c("accent")))
-        .child(round(LIGHT, c("accent")))
+        .child(orbiterm_ui::picture(SHAPE).size_full().text_color(c("accent")))
+        .when(!hand::own(), |d| d.child(round(LIGHT, c("accent"))))
         .child(round(DOT, c("accent-soft")))
 }

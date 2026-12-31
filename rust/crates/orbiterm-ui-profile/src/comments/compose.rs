@@ -120,7 +120,9 @@ impl Comments {
     /// The button of the emoji box (`.cm-emoji-btn`), lit while that is open.
     fn smile(&self) -> Stateful<Div> {
         let open = self.emoji.is_some();
-        let lit = |d: StyleRefinement| d.bg(ca("accent", 0.16)).text_color(c("hi"));
+        let own = hand::own();
+        let (rest, bright) = if own { (c("txt2"), hand::on()) } else { (c("dim"), c("hi")) };
+        let lit = move |d: StyleRefinement| if own { d.text_color(bright) } else { d.bg(hand::touch(0.16)).text_color(bright) };
         div()
             .id("cm-emoji")
             .group("cm-emoji")
@@ -130,16 +132,16 @@ impl Comments {
             .justify_center()
             .size(p(28.0))
             .rounded(p(4.0))
-            .text_color(c("dim"))
+            .text_color(rest)
             .cursor(orbiterm_ui::shape::pointer())
             .role(Role::Button)
             .tab_index(0)
             .aria_label(t("comments.emoji"))
             .aria_expanded(open)
             .tooltip(orbiterm_ui::tip(t("comments.emoji")))
-            .when(open, |d| d.bg(ca("accent", 0.16)).text_color(c("hi")))
+            .when(open, |d| d.when(!own, |d| d.bg(hand::pick(0.16))).text_color(bright))
             .hover(lit)
-            .child(icon(SMILE, 18.0 / 12.5, c(if open { "hi" } else { "dim" })).group_hover("cm-emoji", |s| s.text_color(c("hi"))))
+            .child(icon(SMILE, hand::either(18.0, 16.0) / 12.5, if open { bright } else { rest }).group_hover("cm-emoji", move |s| s.text_color(bright)))
     }
 
     /// The box to write in.
@@ -151,7 +153,7 @@ impl Comments {
         let post = if self.busy || over || text.trim().is_empty() { common::round_button_off("cm-post", word) } else { common::round_button("cm-post", None, word, true).on_click(cx.listener(|me, _, window, cx| me.submit(window, cx))) };
         let post = post.h(p(28.0)).px(p(14.0)).text_size(p(12.0));
         // The theme's colours, which may have changed.
-        self.draft.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("accent"), ..InputEditorStyle::default() }));
+        self.draft.update(cx, |s, _| s.set_editor_style(hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("accent"), ..InputEditorStyle::default() })));
         // Beside its button, on its left, whole in the window.
         let emoji = self.emoji.as_ref().map(|(picker, _)| {
             let small = window.viewport_size();
@@ -168,16 +170,23 @@ impl Comments {
                     .flex_col()
                     .rounded(p(4.0))
                     .border_1()
-                    .border_color(if self.draft.focus_handle(cx).is_focused(window) { c("accent") } else { ca("accent", 0.3) })
+                    .border_color(match self.draft.focus_handle(cx).is_focused(window) {
+                        true => if hand::own() { hand::on() } else { c("accent") },
+                        false => if hand::own() { orbiterm_ui::line() } else { ca("accent", 0.3) },
+                    })
                     .transition(orbiterm_ui::motion::ms(120).calm())
-                    .bg(black().opacity(0.3))
-                    .child(div().px(p(12.0)).pt(p(10.0)).pb(p(4.0)).min_h(p(52.0)).text_color(c("hi")).text_size(p(13.0)).line_height(p(18.0)).child(Textarea::new(&self.draft)))
+                    .bg(hand::well(0.3))
+                    .as_field()
+                    .relative()
+                    .children(hand::prompt(false).map(|sign| sign.absolute().top(p(10.0)).left(p(4.0)).text_size(p(13.0)).line_height(p(18.0))))
+                    .child(div().px(p(12.0)).when(hand::own(), |d| d.pl(p(20.0))).pt(p(10.0)).pb(p(4.0)).min_h(p(52.0)).text_color(c("hi")).text_size(p(13.0)).line_height(p(18.0)).child(Textarea::new(&self.draft)))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(p(8.0))
                             .px(p(8.0))
+                            .when(hand::own(), |d| d.pl(p(20.0)))
                             .pb(p(8.0))
                             .pt(p(4.0))
                             .child(div().flex_1().min_w_0().text_color(c("red")).text_size(p(12.0)).line_height(p(16.0)).child(self.err.clone()))

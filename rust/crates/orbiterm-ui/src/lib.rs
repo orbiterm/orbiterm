@@ -20,6 +20,8 @@ pub mod fmt;
 pub mod front;
 pub mod gradient;
 pub mod glow;
+pub mod glyphs;
+pub mod hand;
 pub mod headband;
 pub mod hub;
 pub mod icons;
@@ -51,9 +53,12 @@ use gpui::prelude::*;
 use gpui::*;
 use backdrop::BackdropExt;
 use orbiterm_base::themes;
+use hand::Looks;
+use shape::Hand;
 
 /// What the kit needs before the first window.
 pub fn init(cx: &mut App) {
+    shape::follow_theme();
     codicon::load(cx);
     ask::init(cx);
     layer::init(cx);
@@ -81,6 +86,11 @@ pub fn ca(token: &str, alpha: f32) -> Hsla {
 
 /// The panels' ground (`--panel`): the page's own shines through.
 pub fn glass() -> Hsla {
+    match shape::hand() {
+        Hand::Usual => {}
+        Hand::Characters => return transparent_black(),
+        Hand::Blocks => return c("panel"),
+    }
     ca("panel", 0.8)
 }
 
@@ -136,6 +146,9 @@ pub fn mono() -> SharedString {
 /// The pages' `--font-mono` (`ui-monospace`): the system's monospaced font whatever the theme or the interface font is (small
 /// figures, chips, dates). On the Mac that is SF Mono, which the system keeps under this name and in no list of fonts.
 pub fn sysmono() -> SharedString {
+    if let Some(face) = shape::one_face() {
+        return face;
+    }
     if cfg!(target_os = "macos") { ".AppleSystemUIFontMonospaced".into() } else { orbiterm_term::settings::installed(&["SF Mono", "JetBrains Mono", "Cascadia Mono", "Consolas"]).into() }
 }
 
@@ -146,17 +159,33 @@ pub fn plain_hint() -> Hsla {
 
 /// The hairline between two parts of a panel.
 pub fn hair() -> Hsla {
-    ca("accent", 0.13)
+    match shape::hand() {
+        Hand::Usual => ca("accent", 0.13),
+        Hand::Characters => ca("rule", 0.24),
+        Hand::Blocks => ca("rule", 0.18),
+    }
 }
 
 /// A frame around a panel or a control.
 pub fn line() -> Hsla {
-    ca("accent", 0.32)
+    match shape::hand() {
+        Hand::Usual => ca("accent", 0.32),
+        Hand::Characters => ca("rule", 0.6),
+        Hand::Blocks => ca("rule", 0.34),
+    }
 }
 
 /// An icon in the text's colour, as tall as `size` em.
 pub fn icon(svg_text: &'static str, size: f32, color: Hsla) -> Svg {
-    svg().data(svg_text.as_bytes()).size(em(size)).flex_none().text_color(color)
+    picture(svg_text).size(em(size)).flex_none().text_color(color)
+}
+
+/// A drawing of ours, or the theme's own icon in its place: give it its size and its colour.
+pub fn picture(svg_text: &'static str) -> Svg {
+    match glyphs::own(svg_text) {
+        Some(own) => svg().data(own.as_bytes()).cells(glyphs::cells()),
+        None => svg().data(svg_text.as_bytes()),
+    }
 }
 
 /// A square button with only an icon. `label` is its tooltip and its name for VoiceOver.
@@ -177,7 +206,7 @@ pub fn icon_button_in(id: impl Into<ElementId>, svg_text: &'static str, label: S
         .rounded(em(0.3))
         .map(|d| d.cursor(shape::pointer()))
         .text_color(tint)
-        .hover(|s| s.bg(ca("accent", 0.16)).text_color(c("hi")))
+        .hover(|s| s.bg(hand::touch(0.16)).text_color(if hand::own() { hand::on() } else { c("hi") }))
         .aria_label(label.clone())
         .tooltip(tip(label))
         .child(icon(svg_text, 1.1, tint))
@@ -206,6 +235,7 @@ impl Render for Tip {
             .text_size(em(0.9))
             .font_family(mono())
             .shadow_md()
+            .as_float()
             .child(self.0.clone())
             .backdrop(backdrop::MENU.0, backdrop::MENU.1, em(0.35))
     }
@@ -222,6 +252,7 @@ pub fn kbd(text: impl Into<SharedString>) -> Div {
         .bg(black().opacity(0.25))
         .text_color(c("txt2"))
         .text_size(em(0.85))
+        .when(hand::own(), |d| d.px_0().border_0().bg(transparent_black()).text_color(c("txt3")))
         .child(text.into())
 }
 
@@ -233,7 +264,17 @@ pub fn one_line(text: impl Into<SharedString>) -> Div {
 /// One of the window's panels: a thin frame with lit corners, its name on a tag at the top left, a note at the right. `n` is its number
 /// for a theme that numbers its tracks ("01 TAG"), ignored by the other themes.
 pub fn panel_numbered(tag: impl Into<SharedString>, meta: impl Into<SharedString>, n: Option<usize>) -> Div {
+    let tag = tag.into();
+    if hand::own() {
+        return panel_of(hand::Header::new(tag).meta(one_line(meta)));
+    }
     panel_with(shape::tag(tag, n), meta, Vec::new())
+}
+
+/// The same with the header of a theme that has its own hand.
+pub fn panel_of(header: hand::Header) -> Div {
+    let row = scope::fs(header.into_strip(div().font_family(mono())));
+    div().relative().flex().flex_col().min_w_0().min_h_0().border_1().border_color(transparent_black()).bg(glass()).child(hand::panel_frame(line())).child(row)
 }
 
 /// The same with a tag of its own and buttons at the right of its header: the chats' panel.
@@ -279,9 +320,10 @@ pub fn field_around(lead: Option<AnyElement>, input: gpui_base::input::Input, tr
         .h(em(2.5))
         .px(em(0.7))
         .border_1()
-        .border_color(hair())
+        .border_color(if hand::own() { line() } else { hair() })
         .rounded(em(0.35))
         .bg(black().opacity(0.22))
+        .as_field()
         .text_color(c("txt"))
         .children(lead)
         .child(div().flex_1().min_w_0().child(input))
@@ -298,9 +340,10 @@ pub fn field(input: gpui_base::input::Input) -> Div {
         .h(em(2.5))
         .px(em(0.7))
         .border_1()
-        .border_color(hair())
+        .border_color(if hand::own() { line() } else { hair() })
         .rounded(em(0.35))
         .bg(black().opacity(0.22))
+        .as_field()
         .text_color(c("txt"))
         .child(div().flex_1().min_w_0().child(input))
 }

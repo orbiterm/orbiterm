@@ -283,6 +283,9 @@ pub struct Style {
     /// The border style of this element
     pub border_style: BorderStyle,
 
+    /// ORBITERM: a frame that is drawn instead of the border.
+    pub rim: Option<crate::Rim>,
+
     /// The radius of the corners of this element
     #[refineable]
     pub corner_radii: Corners<AbsoluteLength>,
@@ -767,7 +770,10 @@ impl Style {
 
         continuation(window, cx);
 
-        if self.is_border_visible() {
+        if let Some(rim) = self.rim {
+            let ink = self.text.color.unwrap_or_else(|| window.text_style().color);
+            rim.paint(bounds, ink, self.border_color, window);
+        } else if self.is_border_visible() {
             let border_widths = self.border_widths.to_pixels(rem_size);
             let mut background = self.border_color.unwrap_or_default();
             background.a = 0.;
@@ -830,6 +836,7 @@ impl Default for Style {
             background: None,
             border_color: None,
             border_style: BorderStyle::default(),
+            rim: None,
             corner_radii: Corners::default(),
             box_shadow: Default::default(),
             text: TextStyleRefinement::default(),

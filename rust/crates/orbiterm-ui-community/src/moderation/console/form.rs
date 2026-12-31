@@ -2,7 +2,8 @@
 use super::*;
 
 pub(super) fn kind_box(k: Kind, tint: Hsla) -> Div {
-    div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375)).bg(k.tint(0.14)).shadow(vec![ring(k.tint(0.32))]).child(icon(k.icon(), 1.28, tint))
+    let box_ = div().flex().flex_none().items_center().justify_center().size(rem(2.0)).rounded(rem(0.375));
+    box_.when(!hand::own(), |d| d.bg(k.tint(0.14)).shadow(vec![ring(k.tint(0.32))])).child(icon(k.icon(), 1.28, tint))
 }
 
 /// One line of the form: what it is about, and the control.
@@ -38,8 +39,8 @@ impl Console {
             .pt(rem(0.875))
             .pb(rem(1.0))
             .rounded(rem(0.625))
-            .bg(black().opacity(0.36))
-            .shadow(vec![ring(f.act.lit(0.38))])
+            .bg(hand::well(0.36))
+            .shadow(vec![ring(f.act.lit(hand::either(0.38, 0.7)))])
             .role(Role::Form)
             .aria_label(kind_text.clone())
             .child(div().text_color(txt2()).child(StyledText::new(format!("{kind_text}  {what}")).with_highlights([strong])))
@@ -118,7 +119,8 @@ impl Console {
                 .cursor(shape::pointer())
                 .role(Role::Button)
                 .aria_label(label.clone())
-                .hover(|s| s.shadow(vec![ring(cream(0.4))]).text_color(cream(1.0)))
+                .when(hand::own(), |d| d.shadow(Vec::new()).font_weight(FontWeight::NORMAL).as_key())
+                .hover(|s| if hand::own() { s.as_key_over() } else { s.shadow(vec![ring(cream(0.4))]).text_color(cream(1.0)) })
                 .child(label)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.touch(cx);
@@ -139,7 +141,9 @@ impl Console {
             .pr(rem(3.25))
             .rounded(rem(0.375))
             .bg(black().opacity(0.45))
-            .shadow(if focused { vec![BoxShadow { spread_radius: rem_px(0.1875), ..light(orange().opacity(0.16), 0.0) }, ring(orange())] } else { vec![ring(line())] })
+            .when(hand::own(), |d| d.border_1().border_color(if focused { hand::on() } else { line() }).as_field())
+            .children(hand::prompt(false))
+            .shadow(if hand::own() { Vec::new() } else if focused { vec![BoxShadow { spread_radius: rem_px(0.1875), ..light(orange().opacity(0.16), 0.0) }, ring(orange())] } else { vec![ring(line())] })
             .text_color(cream(1.0))
             .child(div().flex_1().min_w_0().child(Input::new(&self.reason)))
             .child(div().absolute().right(rem(0.5)).text_color(txt3()).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(fs(11.0)).line_height(relative(1.0)).child(format!("{}/{REASON_MAX}", reason.chars().count())));
@@ -176,7 +180,8 @@ impl Console {
                     .rounded(rem(0.5))
                     .bg(cream(0.05))
                     .shadow(vec![BoxShadow { offset: point(cpx(2.0), px(0.0)), inset: true, ..light(f.act.lit(0.75), 0.0) }, ring(hair())])
-                    .child(div().flex().flex_none().items_center().justify_center().size(rem(1.75)).rounded_full().bg(orange().opacity(0.14)).child(icon(BELL, 1.28, orange())))
+                    .when(hand::own(), |d| d.bg(transparent_black()).shadow(vec![ring(hair())]))
+                    .child(div().flex().flex_none().items_center().justify_center().size(rem(1.75)).rounded_full().when(!hand::own(), |d| d.bg(orange().opacity(0.14))).child(icon(BELL, 1.28, orange())))
                     .child(
                         div()
                             .flex_1()

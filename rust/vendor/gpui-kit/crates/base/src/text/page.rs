@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, App, Bounds, Edges, Entity, FontWeight, GlobalElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, PathBuilder, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, TextRun, Window, canvas, div, point, prelude::FluentBuilder as _, px,
+    Styled as _, TextRun, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{
@@ -33,6 +33,37 @@ pub struct PageStyle {
     pub stripe: Hsla,
     /// A key (`<kbd>`).
     pub key: StyleRefinement,
+    /// Its signs are typed.
+    pub typed: Option<Typed>,
+}
+
+/// A page whose signs are letters of its text: `-` before a list's item, `[x]` before a task.
+#[derive(Clone, PartialEq)]
+pub struct Typed {
+    /// A title has as many # before it as it is deep, in this colour.
+    pub titles: Option<Hsla>,
+    /// A list's marks and numbers.
+    pub items: Hsla,
+    /// A task's box, open and done.
+    pub open: Hsla,
+    pub done: Hsla,
+    /// A line across the page: how long each of its dashes is, and how far it is from one to the next. Whole without.
+    pub dashes: Option<(Pixels, Pixels)>,
+}
+
+impl Typed {
+    fn rule(&self, color: Hsla) -> gpui::Div {
+        let Some((long, step)) = self.dashes else { return div().w_full().h(px(1.)).bg(color) };
+        let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            let mut x = Pixels::ZERO;
+            while x < bounds.size.width {
+                let dash = size(long.min(bounds.size.width - x), bounds.size.height);
+                window.paint_quad(fill(Bounds::new(bounds.origin + point(x, Pixels::ZERO), dash), color));
+                x += step;
+            }
+        };
+        div().w_full().h(px(1.)).child(canvas(|_, _, _| {}, paint).size_full())
+    }
 }
 
 /// What the page keeps of its blocks, by their place on it: a row out of sight isn't drawn, and forgets.
@@ -159,14 +190,21 @@ impl Page<'_> {
             }
             BlockNode::Heading { level, children, span } => {
                 let size = heading_size(*level, self.node_cx, window);
+                let typed = self.style.typed.as_ref();
+                let marks = typed.and_then(|typed| typed.titles).map(|color| div().flex_none().text_color(color).child(format!("{} ", "#".repeat(usize::from(*level)))));
+                let rule = typed.filter(|_| *level == 1).map(|typed| typed.rule(style.border()).absolute().left_0().bottom_0());
                 div()
+                    .relative()
+                    .flex()
                     .w_full()
                     .text_size(size)
                     .line_height(line(size * 1.25))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.style.strong)
                     .refine_style(&style.heading(*level))
-                    .child(children.render(span.map(|span| TextLeafKey::block(span.start)), self.node_cx, window, cx))
+                    .children(marks)
+                    .child(div().flex_1().min_w_0().child(children.render(span.map(|span| TextLeafKey::block(span.start)), self.node_cx, window, cx)))
+                    .children(rule)
                     .into_any_element()
             }
             BlockNode::Blockquote { children, .. } => {
@@ -192,6 +230,7 @@ impl Page<'_> {
             }
             BlockNode::CodeBlock(code) => self.code(code, options, window, cx),
             BlockNode::Table(table) => self.table(table, options, window, cx),
+            BlockNode::HorizontalRule { .. } if let Some(typed) = &self.style.typed => typed.rule(style.border()).into_any_element(),
             BlockNode::HorizontalRule { .. } => div().w_full().h(px(1.)).bg(style.border()).into_any_element(),
             _ => block.render_block(options, self.node_cx, window, cx),
         }
@@ -215,7 +254,8 @@ impl Page<'_> {
             below = Some(bottom);
             let inside = window.with_id(n, |window| self.flow(children, Some(loose), NodeRenderOptions { depth: options.depth + 1, ..options }, window, cx));
             // A task's box stands before its text; in a loose list it is the text's first letter, after the marker.
-            let mark = (checked.is_none() || loose).then(|| self.marker(first.map(|first| first.saturating_add(n as u32)), options.depth, window));
+            let typed = self.style.typed.as_ref().filter(|_| checked.is_some());
+            let mark = (typed.is_none() && (checked.is_none() || loose)).then(|| self.marker(first.map(|first| first.saturating_add(n as u32)), options.depth, window));
             let shift = em * if loose { 19.7 / 14. } else { 4.4 / 14. };
             rows.push(
                 div()
@@ -228,7 +268,11 @@ impl Page<'_> {
                             .relative()
                             .pl(indent)
                             .children(mark)
-                            .when_some(*checked, |this, checked| {
+                            .when_some(typed.zip(*checked), |this, (typed, done)| {
+                                let (sign, color) = if done { ("[x]\u{a0}", typed.done) } else { ("[ ]\u{a0}", typed.open) };
+                                this.child(div().absolute().top_0().left_0().w(indent).flex().justify_end().whitespace_nowrap().text_color(color).child(sign))
+                            })
+                            .when_some(checked.filter(|_| typed.is_none()), |this, checked| {
                                 let (left, up) = if loose { (em * (2. / 14.), em * (10. / 14.)) } else { (em * (-15.4 / 14.), em * (9. / 14.)) };
                                 this.pl(indent + shift).child(self.task(checked).left(indent + left).top(self.baseline(window).0 - up))
                             })
@@ -245,6 +289,10 @@ impl Page<'_> {
         let (baseline, ascent) = self.baseline(window);
         let reach = (ascent * 2. / 3.).floor();
         let indent = self.em * 2.;
+        if let Some(typed) = &self.style.typed {
+            let sign = number.map_or_else(|| "-".to_owned(), |number| format!("{number}."));
+            return div().absolute().top_0().left_0().w(indent).flex().justify_end().whitespace_nowrap().text_color(typed.items).child(format!("{sign}\u{a0}")).into_any_element();
+        }
         if let Some(number) = number {
             let space = if cfg!(target_os = "macos") { (reach / 2.).floor() } else { Pixels::ZERO };
             return div().absolute().top_0().left_0().w(indent - space).flex().justify_end().whitespace_nowrap().child(format!("{number}.\u{a0}")).into_any_element();

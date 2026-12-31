@@ -10,7 +10,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_cloud::badges::key_of;
-use orbiterm_ui::{em, pictures};
+use orbiterm_ui::{em, hand, pictures};
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -358,6 +358,8 @@ pub(crate) fn shaded(id: &str, tier: i64, side: f32, veil: bool, shades: &[Shade
     let frame = div().relative().flex_none().size(em(side));
     let Some(picture) = picture else { return frame };
     let words = here.then(|| medal_words(id, tier, side)).flatten();
+    // A theme that draws in its own hand gives nothing a light.
+    let shades = if hand::own() { &[] } else { shades };
     frame.children(behind(&picture, side * orbiterm_ui::TEXT, shades)).child(img(picture).size_full()).children(words).when(tier == 0, |d| d.opacity(0.45))
 }
 

@@ -371,9 +371,14 @@ impl Render for ChatRoot {
                 .relative()
                 .size_full()
                 .rounded(px(10.0))
-                .child(radial((0.5, 0.0), Far::Parts(1.3, 1.0), vec![(0.0, ca("panel", a)), (0.55, ca("surface", a)), (1.0, ca("bg", a))], 10.0))
-                // The glow, `0 0 26px` of the accent at .32: outside the box only.
-                .shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(26.0), spread_radius: px(0.0), inset: false }])
+                .map(|d| {
+                    if ui::hand::own() {
+                        return d.bg(ca("bg", 0.95)).children(ui::hand::page_light());
+                    }
+                    d.child(radial((0.5, 0.0), Far::Parts(1.3, 1.0), vec![(0.0, ca("panel", a)), (0.55, ca("surface", a)), (1.0, ca("bg", a))], 10.0))
+                        // The glow, `0 0 26px` of the accent at .32: outside the box only.
+                        .shadow(vec![BoxShadow { color: ca("accent", 0.32), offset: point(px(0.0), px(0.0)), blur_radius: px(26.0), spread_radius: px(0.0), inset: false }])
+                })
                 .text_color(c("txt"))
                 .text_size(ui::em(1.0))
                 .font_family(mono())

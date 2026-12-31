@@ -9,7 +9,8 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_ui::menu::ButtonPlace;
-use orbiterm_ui::shape;
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::{self, Hand, hand as kind_of_hand};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 
@@ -84,6 +85,9 @@ impl NotePanel {
         let items = self.strip_items(away, chip, cx);
         let given = self.brief.as_ref().is_some_and(|b| b.given == name);
         let hint = if given { t("notes.nameHint") } else { name.clone() };
+        if hand::own() {
+            return if own { self.own_bar(name, hint, meta, items) } else { self.own_strip(meta, items) };
+        }
         if own {
             let label = shape::tag_window(name).id("note-name").flex_shrink(1.0).min_w_0().max_w(relative(0.55)).h(pt(19.0)).mr(pt(4.0));
             let label = label.overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(orbiterm_ui::tip(hint));
@@ -98,7 +102,7 @@ impl NotePanel {
                 .pl(pt(12.0))
                 .pr(pt(6.0))
                 .border_b_1()
-                .border_color(ca("accent", 0.25))
+                .border_color(orbiterm_ui::hand::rim(0.25))
                 .window_control_area(WindowControlArea::Drag)
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
                 .child(label)
@@ -129,6 +133,45 @@ impl NotePanel {
             .into_any_element()
     }
 
+    /// The dashboard's strip in a theme that draws its headers itself.
+    fn own_strip(&self, meta: Option<Stateful<Div>>, mut items: Vec<AnyElement>) -> AnyElement {
+        // The panel's hide button lies over the last of them.
+        items.push(div().flex_none().w(pt(13.0)).into_any_element());
+        let header = hand::Header::new(t("app.panel.notes")).tone(c(if kind_of_hand() == Hand::Blocks { "green" } else { "lime" })).tools(items);
+        let header = match meta {
+            Some(meta) => header.meta(meta),
+            None => header,
+        };
+        header.into_strip(div().w_full()).into_any_element()
+    }
+
+    /// The bar of the note's own window: its name stands in the frame's top line, or in a header as high as a panel's.
+    fn own_bar(&self, name: String, hint: String, meta: Option<Stateful<Div>>, items: Vec<AnyElement>) -> AnyElement {
+        let characters = kind_of_hand() == Hand::Characters;
+        let stroke = || div().h(px(1.0)).bg(crate::line());
+        let label = orbiterm_ui::one_line(name).id("note-name").flex_shrink(1.0).max_w(relative(0.55)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_color(c(if characters { "amber" } else { "hi" })).tooltip(orbiterm_ui::tip(hint));
+        div()
+            .id("note-bar")
+            .relative()
+            .flex()
+            .flex_none()
+            .w_full()
+            .items_center()
+            .gap(pt(6.0))
+            .h(pt(28.0))
+            .pr(pt(if characters { 12.0 } else { 6.0 }))
+            .when(!characters, |d| d.pl(pt(10.0)))
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+            .when(characters, |d| d.child(stroke().flex_none().w(pt(10.0))))
+            .child(label)
+            .child(div().min_w_0().text_size(pt(10.5)).children(meta))
+            .child(if characters { stroke().flex_1().min_w(pt(8.0)) } else { div().flex_1() })
+            .child(div().flex().flex_none().items_center().gap(pt(6.0)).children(items))
+            .when(characters, |d| d.child(stroke().absolute().right_0().top(pt(14.0)).w(pt(8.0))))
+            .into_any_element()
+    }
+
     /// A button of the strip. In the dashboard it is a glyph alone (`.np-pop`), in the note's window it has a ground (`.npw-top`).
     fn mini(&self, id: &'static str, glyph: Div, label: String, on: bool) -> Stateful<Div> {
         let label = SharedString::from(label);
@@ -151,13 +194,17 @@ impl NotePanel {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // (On main's line a drawn glyph stands a point over the middle; ✕ and ⤢ are letters.)
             .child(if matches!(id, "note-close" | "note-pop") { glyph } else { glyph.mt(pt(-2.0)) });
+        if hand::own() {
+            let color = if on { hand::on() } else { c("txt2") };
+            return button.text_color(color).when(on && own, |d| d.bg(hand::pick(0.22))).hover(move |s| s.text_color(if id == "note-delete" { c("red") } else { hand::on() }));
+        }
         if !own {
             return button.mr(pt(2.0)).text_color(c(if on { "accent-soft" } else { "dim" })).hover(|s| s.text_color(c("accent-soft")));
         }
-        button.rounded(pt(4.0)).text_color(c(if on { "accent" } else { "dim" })).when(on, |d| d.bg(ca("accent", 0.22))).hover(move |s| match (id, on) {
+        button.rounded(pt(4.0)).text_color(c(if on { "accent" } else { "dim" })).when(on, |d| d.bg(orbiterm_ui::hand::pick(0.22))).hover(move |s| match (id, on) {
             ("note-delete", _) => s.bg(rgba(0xff4d_4d29)).text_color(c("red")),
-            (_, true) => s.bg(ca("accent", 0.3)),
-            _ => s.bg(ca("accent", 0.18)).text_color(c("hi")),
+            (_, true) => s.bg(orbiterm_ui::hand::touch(0.3)),
+            _ => s.bg(orbiterm_ui::hand::touch(0.18)).text_color(c("hi")),
         })
     }
 
@@ -222,6 +269,8 @@ impl NotePanel {
         };
         let dot = div().size(pt(9.0)).flex_none().rounded_full();
         let dot = match k.tone {
+            // A cursor: blinking, hollow, red.
+            _ if hand::own() => cursor(k.tone, cx),
             Tone::Big => dot.bg(c("red")).into_any_element(),
             Tone::Off => dot.border(pt(1.5)).border_color(color).into_any_element(),
             Tone::Wait => motion::turning(9.0, color, cx),
@@ -269,12 +318,15 @@ impl NotePanel {
             .shared()
             .and_then(|s| s.get("members")?.as_array()?.iter().find(|m| m.get("id").and_then(Value::as_str) == Some(&p.id))?.get("avatar")?.as_str().map(str::to_owned));
         let (side, text) = if self.window_note { (18.0, 10.0) } else { (15.0, 9.0) };
+        if hand::own() {
+            return face(&p.name, if grey { c("txt3") } else { p.color }, url.as_deref(), side, text, cx);
+        }
         let color = if grey { dulled(p.color) } else { p.color };
         face(&p.name, color, url.as_deref(), side, text, cx)
             .relative()
             .shadow(vec![self.face_ring()])
             .when(grey, |d| d.text_color(dulled(rgb(0x1a1209).into())))
-            .when(grey && url.is_some(), |d| d.child(div().absolute().inset_0().rounded_full().bg(black().opacity(0.25))))
+            .when(grey && url.is_some(), |d| d.child(div().absolute().inset_0().rounded_full().bg(orbiterm_ui::hand::well(0.25))))
     }
 
     fn who(&self, chip: Option<&Chip>, cx: &mut Context<Self>) -> Who {
@@ -323,7 +375,7 @@ impl NotePanel {
         let grey = chip.is_some_and(|c| c.tone == Tone::Wait);
         for (i, p) in here[..shown].iter().enumerate() {
             // Over the one before; beside an AI, whose dot stays in sight.
-            let left = if i > 0 { -3.0 } else if ais > 0 { 3.0 } else { 0.0 };
+            let left = if hand::own() { 3.0 } else if i > 0 { -3.0 } else if ais > 0 { 3.0 } else { 0.0 };
             faces.push(self.face(p, grey, cx).ml(pt(left)).into_any_element());
         }
         if here.len() > shown {
@@ -347,9 +399,7 @@ impl NotePanel {
             .min_w(pt(side))
             .px(pt(pad))
             .rounded_full()
-            .bg(c("glass-top"))
-            .shadow(vec![self.face_ring()])
-            .text_color(c("accent-pale"))
+            .map(|d| if hand::own() { d.text_color(c("txt2")) } else { d.bg(c("glass-top")).shadow(vec![self.face_ring()]).text_color(c("accent-pale")) })
             .text_size(pt(text))
             .line_height(pt(text))
             .font_weight(FontWeight(750.0))
@@ -380,18 +430,19 @@ impl NotePanel {
             .pr(pt(right))
             .border_1()
             .when(dim, |d| d.border_dashed())
-            .border_color(ca("accent", 0.3))
+            .border_color(orbiterm_ui::hand::rim(0.3))
             .rounded_full()
-            .when(!dim, |d| d.bg(ca("accent", 0.08)))
+            .when(!dim, |d| d.bg(orbiterm_ui::hand::wash(0.08)))
             .font_family(shape::sans())
             .text_size(pt(size))
             .line_height(pt(size))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(c(if dim { "txt3" } else { "txt2" }))
+            .text_color(c(if dim { "txt3" } else if hand::own() { "accent" } else { "txt2" }))
+            .when(hand::own(), |d| d.border_color(transparent_black()).px(pt(8.0)).as_key())
             .whitespace_nowrap()
             .cursor(shape::pointer())
             .transition(orbiterm_ui::motion::ms(120))
-            .hover(|s| s.border_color(ca("accent", 0.65)).bg(ca("accent", 0.16)).text_color(c("hi")))
+            .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(orbiterm_ui::hand::rim(0.65)).bg(orbiterm_ui::hand::touch(0.16)).text_color(c("hi")) })
             .role(Role::Button)
             .aria_label(tp("notes.share.aria", &[("tip", &tip)]))
             .tooltip(orbiterm_ui::tip(tip))
@@ -408,9 +459,9 @@ impl NotePanel {
                     this.toggle_sheet(window, cx);
                 }
             }))
-            .when(solo, |d| d.child(svg_icon(glyph::PEOPLE, if own { 15.0 } else { 13.0 }, c(if dim { "txt3" } else { "accent-soft" }))))
+            .when(solo, |d| d.child(svg_icon(glyph::PEOPLE, if own { 15.0 } else { 13.0 }, c(if dim { "txt3" } else if hand::own() { "accent" } else { "accent-soft" }))))
             .when(!solo, |d| d.child(div().flex().items_center().when(one, |d| d.mr(pt(2.0))).children(faces)))
-            .when(!word.is_empty(), |d| d.child(div().when(one, |d| d.text_color(c("txt"))).child(word)))
+            .when(!word.is_empty(), |d| d.child(div().when(one && !hand::own(), |d| d.text_color(c("txt"))).child(word)))
             .into_any_element()
     }
 
@@ -498,6 +549,15 @@ impl NotePanel {
 /// A person: their picture, or their first letter on their colour.
 pub(crate) fn face(name: &str, color: Hsla, url: Option<&str>, side: f32, text: f32, cx: &mut App) -> Div {
     let pic = url.and_then(|u| orbiterm_ui::pictures::picture(u, (side * 3.0) as u32, cx));
+    let letter = || name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    if hand::own() {
+        // A square in the person's colour with the letter in it.
+        let frame = div().flex().flex_none().items_center().justify_center().size(pt(side)).overflow_hidden().border_1().border_color(color).text_color(color);
+        return match pic {
+            Some(p) => frame.child(img(p).size_full()),
+            None => frame.text_size(pt(text)).line_height(pt(text)).font_weight(FontWeight::BOLD).child(letter()),
+        };
+    }
     div()
         .flex()
         .flex_none()
@@ -514,8 +574,19 @@ pub(crate) fn face(name: &str, color: Hsla, url: Option<&str>, side: f32, text: 
         .font_weight(FontWeight(750.0))
         .map(|d| match pic {
             Some(p) => d.child(img(p).size_full().rounded_full()),
-            None => d.child(name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())),
+            None => d.child(letter()),
         })
+}
+
+/// How the line is, as a terminal's cursor.
+fn cursor(tone: Tone, cx: &App) -> AnyElement {
+    let block = div().flex_none().w(pt(7.0)).h(pt(12.0));
+    match tone {
+        Tone::Big => block.bg(c("red")).into_any_element(),
+        Tone::Off => block.border_1().border_color(c("txt3")).into_any_element(),
+        Tone::Wait if cx.reduce_motion() => block.bg(c("amber")).into_any_element(),
+        Tone::Wait => block.with_animation("cursor", Animation::new(Duration::from_secs(1)).repeat().with_max_fps(4.0), |d, t| if t < 0.5 { d.bg(c("amber")) } else { d }).into_any_element(),
+    }
 }
 
 /// `filter: grayscale(0.85) brightness(0.75)`: somebody who was here when the line went down.

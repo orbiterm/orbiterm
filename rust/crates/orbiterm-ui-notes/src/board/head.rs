@@ -1,4 +1,5 @@
 //! What stands above the squares: the search, the note deleted last, what AI may do, a new note; the first word about AI.
+use orbiterm_ui::hand::Looks;
 use super::*;
 use crate::pop::{Hang, hang};
 
@@ -34,9 +35,15 @@ impl NotesBoard {
                     .px(pt(9.0))
                     .border_1()
                     .border_color(crate::line())
-                    .when(self.find.read(cx).focus_handle(cx).contains_focused(window, cx), |d| d.border_color(c("accent")).shadow(crate::glow(0.3)))
-                    .bg(black().opacity(0.25))
+                    .when(self.find.read(cx).focus_handle(cx).contains_focused(window, cx), |d| {
+                        let lit = d.border_color(orbiterm_ui::hand::on());
+                        if orbiterm_ui::hand::own() { lit } else { lit.shadow(crate::glow(0.3)) }
+                    })
+                    .bg(orbiterm_ui::hand::well(0.25))
+                    .as_field()
+                    .when(orbiterm_ui::hand::own(), |d| d.px(pt(4.0)))
                     .text_color(c("hi"))
+                    .children(orbiterm_ui::hand::prompt(true))
                     .child(div().flex_1().min_w_0().child(Input::new(&self.find)))
                     .children(orbiterm_ui::controls::search_clear(&self.find, cx).map(|x| x.ml(pt(4.0)).size(pt(10.0)))),
             )
@@ -101,8 +108,9 @@ fn deleted(cx: &App) -> Option<Div> {
                     .border_1()
                     .border_color(c("accent"))
                     .text_color(c("accent"))
+                    .when(orbiterm_ui::hand::own(), |d| d.border_color(transparent_black()).as_key())
                     .cursor(shape::pointer())
-                    .hover(|s| s.bg(c("accent")).text_color(c("ink")))
+                    .hover(|s| if orbiterm_ui::hand::own() { s.as_key_over() } else { s.bg(c("accent")).text_color(c("ink")) })
                     .role(Role::Button)
                     .aria_label(t("notes.board.undo"))
                     .on_click(move |_, _, _| {

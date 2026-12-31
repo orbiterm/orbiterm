@@ -62,7 +62,11 @@ pub(super) fn pager(page: i64, total: i64, size: usize, scope: &'static str, go:
     fn cell(label: String, target: i64, disabled: bool, aria: String, id: String, go: &(impl Fn(i64, &mut Window, &mut App) + Clone + 'static)) -> Stateful<Div> {
         let go = go.clone();
         let base = div().id(SharedString::from(id)).flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(transparent_black()).text_color(c("accent-soft")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).font_features(common::tabular()).aria_label(aria).child(label);
-        if disabled { base.opacity(0.35) } else { base.cursor_pointer().hover(|s| s.border_color(ca("accent", 0.45)).text_color(c("hi"))).on_click(move |_, window, cx| go(target, window, cx)) }
+        if hand::own() {
+            let base = base.border_0().text_color(c("txt2")).font_weight(FontWeight::NORMAL).text_size(p(12.5));
+            return if disabled { base.text_color(hand::tree()) } else { base.cursor_pointer().hover(|s| s.bg(hand::touch(0.0)).text_color(hand::on())).on_click(move |_, window, cx| go(target, window, cx)) };
+        }
+        if disabled { base.opacity(0.35) } else { base.cursor_pointer().hover(|s| s.border_color(hand::rim(0.45)).text_color(c("hi"))).on_click(move |_, window, cx| go(target, window, cx)) }
     }
     let mut row = div().flex().flex_wrap().items_center().gap(p(4.0));
     row = row.child(cell("<".into(), page - 1, page <= 1, t("comments.page.prev"), format!("{scope}-prev"), &go));
@@ -72,7 +76,7 @@ pub(super) fn pager(page: i64, total: i64, size: usize, scope: &'static str, go:
             row = row.child(div().px(p(2.0)).text_color(c("txt3")).text_size(p(12.0)).child("…"));
         }
         row = if x == page {
-            row.child(div().flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(ca("accent", 0.55)).bg(ca("accent", 0.16)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).font_features(common::tabular()).child(i18n::grouped(x)))
+            row.child(div().flex().items_center().justify_center().min_w(p(28.0)).h(p(28.0)).px(p(6.0)).rounded(p(4.0)).border_1().border_color(hand::rim(0.55)).bg(hand::wash(0.16)).text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(p(12.0)).when(hand::own(), |d| d.border_0().text_color(hand::on()).font_weight(FontWeight::BOLD).text_size(p(12.5)).as_chosen_word()).font_features(common::tabular()).child(i18n::grouped(x)))
         } else {
             row.child(cell(i18n::grouped(x), x, false, tp("comments.page.to", &[("n", &i18n::grouped(x))]), format!("{scope}-{x}"), &go))
         };
@@ -94,7 +98,7 @@ pub(super) fn body(raw: &str, filter: bool, cid: i64, revealed: &HashSet<(i64, u
     for (n, part) in parts.into_iter().enumerate() {
         let b = match part {
             Part::Rule => {
-                col = col.child(div().my(p(8.0)).h(px(1.0)).bg(ca("accent", 0.3)));
+                col = col.child(if hand::own() { div().my(p(8.0)).child(hand::dashes()) } else { div().my(p(8.0)).h(px(1.0)).bg(hand::rim(0.3)) });
                 continue;
             }
             Part::Text(b) => b,
@@ -107,13 +111,14 @@ pub(super) fn body(raw: &str, filter: bool, cid: i64, revealed: &HashSet<(i64, u
             let line = |color: Hsla| UnderlineStyle { thickness: px(1.0), color: Some(color), wavy: false };
             let mut h = HighlightStyle { font_weight: s.bold.then_some(FontWeight::BOLD), font_style: s.italic.then_some(FontStyle::Italic), ..Default::default() };
             if let Some(sp) = covered {
-                h.color = Some(c("txt3"));
-                h.background_color = Some(c("txt3"));
+                let cover = if hand::own() { hand::tree() } else { c("txt3") };
+                h.color = Some(cover);
+                h.background_color = Some(cover);
                 acts.push((r.clone(), Ok(sp)));
             } else {
-                h.color = if link.is_some() { Some(c("accent-soft")) } else { s.bold.then(|| c("hi")) };
-                h.underline = if link.is_some() { Some(line(ca("accent", 0.5))) } else { s.underline.then(|| line(c("txt"))) };
-                h.background_color = s.spoiler.map(|_| ca("accent", 0.14));
+                h.color = if link.is_some() { Some(c(hand::either("accent-soft", "sky"))) } else { s.bold.then(|| c("hi")) };
+                h.underline = if link.is_some() { Some(line(if hand::own() { hand::tree() } else { ca("accent", 0.5) })) } else { s.underline.then(|| line(c("txt"))) };
+                h.background_color = s.spoiler.map(|_| if hand::own() { hand::pick(0.0) } else { ca("accent", 0.14) });
                 if s.strike {
                     h.strikethrough = Some(StrikethroughStyle { thickness: px(1.0), color: None });
                     h.fade_out = Some(0.2);
@@ -136,6 +141,14 @@ pub(super) fn body(raw: &str, filter: bool, cid: i64, revealed: &HashSet<(i64, u
                     Err(url) => leave(url.clone(), window, cx),
                 });
             });
+        if hand::own() && (1..=3).contains(&b.level) {
+            // A heading keeps the mark it is written with, as in a plain text file.
+            let size = if b.level == 1 { 15.0 } else { 13.0 };
+            let color = if hand::blocks() && b.level == 2 { hand::on() } else { hand::heading(c("hi")) };
+            let mark = hand::characters().then(|| div().flex_none().child(format!("{}\u{a0}", "#".repeat(b.level as usize))));
+            col = col.child(div().flex().my(p(4.0)).text_size(p(size)).line_height(p(20.0)).text_color(color).font_weight(FontWeight::BOLD).children(mark).child(div().min_w_0().child(text)));
+            continue;
+        }
         let size = match b.level {
             1 => Some((20.0, 26.0)),
             2 => Some((17.0, 23.0)),
@@ -160,7 +173,9 @@ pub(super) fn leave(url: String, window: &mut Window, cx: &mut App) {
 
 /// One of a comment's two small buttons at the right.
 pub(super) fn act(id: String, svg: &'static str, label: &str, tip: &str, danger: bool) -> Stateful<Div> {
-    let hot = if danger { "red" } else { "hi" };
+    let own = hand::own();
+    let hot = if own { hand::on() } else { c(if danger { "red" } else { "hi" }) };
+    let rest = c(hand::either("dim", "txt3"));
     div()
         .id(SharedString::from(id.clone()))
         .group(SharedString::from(id.clone()))
@@ -171,12 +186,13 @@ pub(super) fn act(id: String, svg: &'static str, label: &str, tip: &str, danger:
         .px(p(8.0))
         .rounded(p(4.0))
         .cursor_pointer()
-        .text_color(c("dim"))
+        .text_color(rest)
         .text_size(p(12.0))
-        .hover(move |s| s.bg(ca("accent", 0.16)).text_color(c(hot)))
+        .when(own, |d| d.px(p(6.0)))
+        .hover(move |s| if own { s.text_color(hot) } else { s.bg(hand::touch(0.16)).text_color(hot) })
         .aria_label(t(tip))
         .tooltip(orbiterm_ui::tip(t(tip)))
-        .child(icon(svg, 1.12, c("dim")).group_hover(SharedString::from(id), move |s| s.text_color(c(hot))))
+        .child(icon(svg, hand::either(1.12, 12.0 / 12.5), rest).group_hover(SharedString::from(id), move |s| s.text_color(hot)))
         .child(t(label))
 }
 
@@ -230,9 +246,9 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                 .cursor_pointer()
                 .text_color(c("hi"))
                 .aria_label(tp("comments.open", &[("name", &by.name)]))
-                .hover(|s| s.underline())
+                .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.underline() })
                 .child(div().min_w_0().truncate().font_weight(FontWeight::BOLD).child(by.name.clone()))
-                .child(div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(p(11.0)).child(common::tag(by.tag.unwrap_or(0))))
+                .child(div().flex_none().text_color(c("txt3")).font_family(mono()).text_size(p(hand::either(11.0, 12.0))).child(common::tag(by.tag.unwrap_or(0))))
                 .on_click(open()),
         )
         .when(by.admin, |d| d.child(orbiterm_ui::person::admin_mark(orbiterm_ui::person::Mark::Row).top(crate::common::u(2.0))))
@@ -245,13 +261,14 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
                     .top(p(4.5))
                     .px(p(6.0))
                     .border_1()
-                    .border_color(ca("accent", 0.4))
+                    .border_color(hand::rim(0.4))
                     .rounded(p(3.0))
                     .text_color(c("accent-soft"))
                     .font_family(mono())
                     .text_size(p(10.0))
                     .line_height(p(16.0))
                     .font_weight(FontWeight::BOLD)
+                    .when(hand::own(), |d| d.px_0().border_0().text_color(c("amber")).text_size(p(11.0)).line_height(p(18.0)))
                     .tooltip(orbiterm_ui::tip(t("comments.pendingTip")))
                     .child(orbiterm_ui::shape::spaced(&common::upper(&t("comments.pending")), 0.08)),
             )
@@ -263,8 +280,12 @@ pub(super) fn item(cm: &Comment, scope: &'static str, first: bool, filter: bool,
         .flex()
         .gap(p(12.0))
         .py(p(12.0))
-        .map(|d| if first { d.pt_0() } else { d.border_t_1().border_color(ca("accent", 0.12)) })
-        .when(cm.pending, |d| d.opacity(0.85))
+        .map(|d| match (first, hand::parting()) {
+            (true, _) => d.pt_0(),
+            (_, Some(dashes)) => d.relative().child(dashes),
+            _ => d.border_t_1().border_color(hand::rim(0.12)),
+        })
+        .when(cm.pending && !hand::own(), |d| d.opacity(0.85))
         .aria_label(tp("comments.by", &[("name", &by.name)]))
         .child(div().id(SharedString::from(key("av"))).flex_none().cursor_pointer().child(common::face(by.avatar.as_deref(), &by.name, 36.0, 2.0, color, cx)).on_click(open()))
         .child(div().flex_1().min_w_0().flex().flex_col().child(head).child(div().mt(p(2.0)).child(body(&cm.body, filter, cm.id, revealed, doing))))

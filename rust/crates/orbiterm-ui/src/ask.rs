@@ -11,6 +11,7 @@ mod windows;
 use windows as native;
 
 use super::scope::{self, cpx};
+use super::hand::{self, Looks};
 use super::{backdrop::BackdropExt, c, ca, ease, em, mono, shape, system::may_show};
 use gpui::prelude::*;
 use gpui::*;
@@ -342,7 +343,13 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
             .border_1()
             .cursor(shape::pointer())
             .map(|d| match kind {
-                Kind::Plain => d.border_color(ca("accent", 0.4)).text_color(c("txt")).hover(|d| d.border_color(c("accent-soft"))),
+                _ if hand::own() => {
+                    let d = d.border_color(transparent_black()).font_weight(FontWeight::BOLD);
+                    let d = if *kind == Kind::Main { d.as_main_key() } else { d.text_color(if *kind == Kind::Danger { c("red") } else { c("txt2") }).as_key() };
+                    let main = *kind == Kind::Main;
+                    d.hover(move |s| if main { s.as_main_key_over() } else { s.as_key_over() })
+                }
+                Kind::Plain => d.border_color(hand::rim(0.4)).text_color(c("txt")).hover(|d| d.border_color(c("accent-soft"))),
                 Kind::Main => d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD).hover(|d| d.bg(c("accent-soft"))),
                 Kind::Danger => d.border_color(rgb(0xff5f57)).bg(rgb(0xff5f57)).text_color(rgb(0x1a0505)).font_weight(FontWeight::BOLD).hover(|d| d.bg(rgb(0xff7a73))),
             })
@@ -354,7 +361,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
     let body = div()
         .text_size(em(1.0))
         .line_height(relative(1.5))
-        .child(div().mb(cpx(6.0)).truncate().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
+        .child(div().mb(cpx(6.0)).truncate().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
         .when(!q.text.is_empty(), |d| d.child(div().mb(cpx(14.0)).text_color(ca("txt", 0.85)).child(q.text.clone())))
         .child(div().flex().flex_wrap().justify_end().gap(cpx(8.0)).children(buttons));
     let come = if cx.reduce_motion() { 1.0 } else { (q.opened.elapsed().as_secs_f32() / 0.15).min(1.0) };
@@ -371,7 +378,8 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(black().opacity(0.45))
+                .bg(hand::dimmed(black().opacity(0.45)))
+                .children(hand::veil())
                 .font_family(mono())
                 .opacity(ease::ease_out(come))
                 .child(
@@ -390,8 +398,9 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
                         .pb(cpx(14.0))
                         .rounded(cpx(10.0))
                         .border_1()
-                        .border_color(ca("accent", 0.55))
+                        .border_color(hand::rim(0.55))
                         .bg(ca("surface", 0.8))
+                        .as_float()
                         .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.25)).blur_radius(px(24.0)), BoxShadow::new(px(0.0), px(20.0), black().opacity(0.6)).blur_radius(px(60.0))])
                         .child(scope::dialog(body))
                         .backdrop(16.0, 1.4, cpx(10.0)),

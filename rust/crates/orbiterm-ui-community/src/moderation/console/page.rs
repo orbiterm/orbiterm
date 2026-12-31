@@ -4,6 +4,9 @@ use orbiterm_ui::person::dot;
 
 /// The small capitals over a number or a group of tiles.
 fn caps(label: &str) -> Div {
+    if hand::own() {
+        return shape::spaced(&upper(label), 0.04).text_color(txt3()).font_family(mono()).text_size(fs(11.0)).line_height(fs(14.0));
+    }
     div().text_color(txt3()).font_family(mono()).font_weight(FontWeight::BOLD).text_size(fs(10.0)).line_height(fs(14.0)).child(shape::spaced(&upper(label), 0.16))
 }
 
@@ -62,9 +65,9 @@ impl Console {
     /// The strip of three, one under the other where it is very narrow.
     fn strip(&self, cells: Vec<Div>) -> Div {
         let tiny = self.tier > 1;
-        div().flex().when(tiny, |d| d.flex_col()).rounded(rem(0.5)).bg(raise()).shadow(vec![ring(hair())]).children(cells.into_iter().enumerate().map(|(i, cell)| {
+        div().flex().when(tiny, |d| d.flex_col()).rounded(rem(0.5)).when(!hand::own(), |d| d.bg(raise()).shadow(vec![ring(hair())])).children(cells.into_iter().enumerate().map(|(i, cell)| {
             let cell = cell.min_w_0().flex().flex_col().gap(rem(0.125)).px(rem(0.875)).pt(rem(0.5625)).pb(rem(0.625)).border_color(hair());
-            cell.when(!tiny, |d| d.flex_1()).when(i > 0, |d| if tiny { d.border_t_1() } else { d.border_l_1() })
+            cell.when(i == 0 && hand::own(), |d| d.pl_0()).when(!tiny, |d| d.flex_1()).when(i > 0, |d| if tiny { d.border_t_1() } else { d.border_l_1() })
         }))
     }
 
@@ -136,7 +139,10 @@ impl Console {
             .role(Role::Button)
             .aria_label(format!("{title}. {sub}"))
             .transition(ms(120).only(&[Fading::Background, Fading::Shadow]).calm())
-            .map(|d| if open { d.bg(kind.tint(0.12)).shadow(vec![ring(kind.lit(0.7))]) } else { d.bg(raise()).shadow(vec![ring(line()), lip(cream(0.06))]) })
+            .map(|d| if hand::own() {
+                let key = d.text_color(txt2()).as_key();
+                if open { key.bg(hand::pick(0.0)) } else { key }
+            } else if open { d.bg(kind.tint(0.12)).shadow(vec![ring(kind.lit(0.7))]) } else { d.bg(raise()).shadow(vec![ring(line()), lip(cream(0.06))]) })
             .child(kind_box(kind, txt3()))
             .child(
                 div()
@@ -144,15 +150,15 @@ impl Console {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .child(div().text_color(if kind == Kind::Ban { red_text() } else { cream(1.0) }).font_weight(FontWeight(650.0)).child(title))
+                    .child(div().text_color(if hand::own() { if busy { txt3() } else { kind.lit(1.0) } } else if kind == Kind::Ban { red_text() } else { cream(1.0) }).font_weight(FontWeight(650.0)).child(title))
                     .child(orbiterm_ui::one_line(sub).text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0))),
             );
         let b = if self.tier > 0 { b.flex_1().min_w(rem(12.0)) } else { b.w(rem(14.5)) };
         if busy {
-            b.opacity(0.4).cursor_default()
+            b.map(|d| if hand::own() { hand::resting(d) } else { d.opacity(0.4) }).cursor_default()
         } else {
             b.cursor(shape::pointer())
-                .hover(move |s| if open { s } else { s.bg(cream(0.08)).shadow(vec![ring(kind.lit(0.5)), lip(cream(0.08))]) })
+                .hover(move |s| if open { s } else if hand::own() { s.bg(hand::touch(0.0)) } else { s.bg(cream(0.08)).shadow(vec![ring(kind.lit(0.5)), lip(cream(0.08))]) })
                 .on_click(cx.listener(move |this, _, window, cx| this.open_form(kind, window, cx)))
         }
     }

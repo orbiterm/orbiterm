@@ -10,6 +10,7 @@ use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, themes, tp};
 use orbiterm_model::shortcuts::{KeyPress, Platform, Recording, Row, Shortcuts};
 use orbiterm_ui::ease::ease_in_out;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::pictures::shining;
 use orbiterm_ui::{c, ca, controls, icon, line, mono, shape};
@@ -164,7 +165,7 @@ impl SettingsPage {
     /// The search over the list, in sight while the list scrolls under it.
     pub(crate) fn search(&self, window: &Window, cx: &mut App) -> Div {
         let typing = self.keys.search.focus_handle(cx).is_focused(window);
-        self.keys.search.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), caret: c("accent"), ..Default::default() }));
+        self.keys.search.update(cx, |s, _| s.set_editor_style(hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: c("txt3"), caret: c("accent"), ..Default::default() })));
         div()
             .block_mouse_except_scroll()
             .flex()
@@ -176,7 +177,8 @@ impl SettingsPage {
             .border_1()
             .border_color(if typing { c("accent") } else { ca("accent", 0.35) })
             .bg(c("surface"))
-            .child(icon(mine::SEARCH, 15.2 / orbiterm_ui::TEXT, c("txt3")))
+            .when(hand::own(), |d| d.px(u(6.0)).gap(px(0.0)).border_color(if typing { hand::on() } else { line() }).as_field().bg(hand::over_page(black())))
+            .child(hand::prompt(true).map_or_else(|| icon(mine::SEARCH, 15.2 / orbiterm_ui::TEXT, c("txt3")).into_any_element(), |sign| sign.text_size(u(14.0)).into_any_element()))
             .child(div().id("search-field").aria_label(t("settings.keys.searchAria")).flex_1().min_w_0().child(Input::new(&self.keys.search)))
             .children(controls::search_clear(&self.keys.search, cx))
     }
@@ -193,12 +195,12 @@ impl SettingsPage {
             .size(u(30.0))
             .rounded(u(7.0))
             .cursor(shape::pointer())
-            .text_color(c("dim"))
+            .text_color(c(hand::either("dim", "txt2")))
             .text_size(u(16.0))
             .font_family(mono())
-            .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("accent")))
+            .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.bg(hand::touch(0.12)).text_color(c("accent")) })
             .tab_index(0)
-            .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("accent")))
+            .focus_visible(|s| s.bg(hand::touch(0.12)).text_color(c("accent")))
             .role(Role::Button)
             .aria_label(name)
             .tooltip(orbiterm_ui::tip(t("cloud.keys.back")))
@@ -237,8 +239,12 @@ impl SettingsPage {
             .font_weight(FontWeight::MEDIUM)
             .text_size(u(13.0))
             .line_height(relative(1.0))
+            .when(hand::own(), |d| {
+                let color = if waits { hand::on() } else if row.label.is_empty() { c("txt3") } else { c("sky") };
+                d.border_0().h(u(26.0)).text_color(color).font_weight(FontWeight::NORMAL).as_key().when(waits, |d| d.bg(hand::pick(0.0)))
+            })
             .cursor(shape::pointer())
-            .hover(|s| s.border_color(c("accent")))
+            .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")) })
             .tab_index(0)
             .focus_visible(|s| s.border_color(c("accent")))
             .role(Role::Button)
@@ -250,7 +256,7 @@ impl SettingsPage {
                 }
             }))
             .child(shape::spaced(&text, 0.06));
-        if !waits || cx.reduce_motion() {
+        if !waits || hand::own() || cx.reduce_motion() {
             return cap.into_any_element();
         }
         // `ks-rec`: a glow that comes and goes.
@@ -275,7 +281,8 @@ impl SettingsPage {
                 .bg(ca("red", 0.1))
                 .text_color(c("red"))
                 .text_size(u(13.0))
-                .child(text.clone()),
+                .when(hand::own(), |d| d.px_0().border_0().bg(transparent_black()))
+                .child(if hand::own() { format!("[!] {text}") } else { text.clone() }),
         )
     }
 
@@ -323,9 +330,10 @@ impl SettingsPage {
             .py(u(14.0))
             .rounded(u(10.0))
             .border_1()
-            .border_color(ca("accent", 0.2))
-            .bg(black().opacity(0.24))
-            .child(shining(&wheel_icon, (58.0, 58.0), accent, 8.0, accent, 0.35, cx))
+            .border_color(hand::rim(0.2))
+            .bg(hand::well(0.24))
+            .when(hand::own(), kit::own::ground)
+            .child(shining(&wheel_icon, (58.0, 58.0), accent, 8.0, accent, hand::either(0.35, 0.0), cx))
             .child(
                 div()
                     .flex_1()
@@ -333,7 +341,7 @@ impl SettingsPage {
                     .flex()
                     .flex_col()
                     .gap(u(3.0))
-                    .child(div().text_color(c("txt")).font_weight(FontWeight::MEDIUM).text_size(u(14.0)).line_height(relative(1.3)).child(t("menu.shortcutsWheel")))
+                    .child(div().text_color(hand::heading(c("txt"))).font_weight(hand::either(FontWeight::MEDIUM, FontWeight::BOLD)).text_size(u(14.0)).line_height(relative(1.3)).child(t("menu.shortcutsWheel")))
                     .child(kit::hint(t("cloud.ring.lead")))
                     .child(small(help).line_height(relative(1.4))),
             )
@@ -412,7 +420,7 @@ impl SettingsPage {
             }
         }
         for (name, rows) in groups.into_iter().filter(|(_, rows)| !rows.is_empty()) {
-            out.push((20, div().mt(u(20.0)).child(kit::heading(name.to_owned())).child(kit::bx_of(44.0, rows)).into_any_element()));
+            out.push((20, kit::group_of(name.to_owned(), kit::bx_of(44.0, rows)).into_any_element()));
         }
         if out.is_empty() {
             let none = tp("cloud.keys.noMatch", &[("query", self.keys.query.trim())]);
@@ -467,13 +475,18 @@ fn see_all(keys: &str) -> Div {
     let text = tp("cloud.keys.seeAllWith", &[("keys", keys)]);
     let (before, rest) = text.split_once("<kbd>").unwrap_or((&text, ""));
     let (key, after) = rest.split_once("</kbd>").unwrap_or((rest, ""));
-    let cap = div().px(u(6.0)).py(px(1.0)).rounded(u(4.0)).border_1().border_b_2().border_color(ca("accent", 0.35)).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(u(12.0)).line_height(relative(1.2)).child(key.to_owned());
+    let cap = div().px(u(6.0)).py(px(1.0)).rounded(u(4.0)).border_1().border_b_2().border_color(hand::rim(0.35)).text_color(c("hi")).font_family(mono()).font_weight(FontWeight::MEDIUM).text_size(u(12.0)).line_height(relative(1.2)).child(key.to_owned());
+    // The key in it reads as one line's own letters turned over.
+    let cap = if hand::own() { cap.border_0().px(u(4.0)).bg(c("txt2")).text_color(c("bg")).font_weight(FontWeight::BOLD) } else { cap };
     note.flex().items_center().gap(u(3.5)).child(before.trim().to_owned()).child(cap).child(after.trim().to_owned())
 }
 
 /// The Ring card's own small choice of three.
 fn choices<T: Copy + PartialEq + 'static>(all: &[(T, &'static str)], now: &T, pick: impl Fn(T, &mut App) + Clone + 'static) -> Div {
-    div().flex().w(u(176.0)).h(u(30.0)).p(px(2.0)).rounded(u(7.0)).border_1().border_color(line()).bg(c("panel").opacity(0.9)).children(all.iter().enumerate().map(|(i, (value, name))| {
+    let row = div().flex().w(u(176.0)).h(u(30.0)).p(px(2.0)).rounded(u(7.0)).border_1().border_color(line()).bg(c("panel").opacity(0.9));
+    // A monospaced face is wider: as wide as the words there.
+    let row = if hand::own() { row.w_auto().min_w(u(176.0)).p_0().border_0().bg(transparent_black()) } else { row };
+    row.children(all.iter().enumerate().map(|(i, (value, name))| {
         let (value, on, pick) = (*value, value == now, pick.clone());
         div()
             .id(("ring", i))
@@ -493,7 +506,8 @@ fn choices<T: Copy + PartialEq + 'static>(all: &[(T, &'static str)], now: &T, pi
             .role(Role::RadioButton)
             .aria_label(t(name))
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .map(|d| if on { d.bg(ca("accent", 0.18)).text_color(c("accent")) } else { d.text_color(c("dim")).hover(|s| s.text_color(c("hi"))) })
+            .map(|d| if on { d.bg(hand::pick(0.18)).text_color(c("accent")) } else { d.text_color(c("dim")).hover(|s| s.text_color(if hand::own() { hand::on() } else { c("hi") })) })
+            .when(hand::own(), |d| kit::own::segment(d, on, i == 0).text_size(u(12.0)).px(u(6.0)))
             .focus_visible(|s| s.shadow(kit::ring_in("accent", 1.0)))
             .on_click(move |_, _, cx| pick(value, cx))
             .child(t(name))

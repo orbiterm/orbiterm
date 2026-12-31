@@ -1,6 +1,7 @@
 //! The panels laid out by hand: a panel moved by its strip, and the lines between the parts that size them.
 
 use super::*;
+use orbiterm_ui::hand;
 
 pub(super) const SMALLEST: f32 = 60.0;
 
@@ -37,10 +38,10 @@ impl Render for Ghost {
                     .w(self.size.width)
                     .h(self.size.height)
                     .border_1()
-                    .border_color(c("accent"))
-                    .bg(ca("panel", 0.85))
+                    .border_color(hand::either(c("accent"), hand::on()))
+                    .bg(hand::over_page(ca("panel", 0.85)))
                     .shadow(vec![light(12.0, black().opacity(0.55), 40.0), light(0.0, ca("accent", 0.3), 24.0)])
-                    .opacity(0.92)
+                    .opacity(hand::either(0.92, 1.0))
                     .font_family(ui::mono())
                     .text_size(em(1.0))
                     .flex()
@@ -258,7 +259,7 @@ impl Home {
         let under = if shown.contains(&"p-research") { Some("p-research") } else { shown.first().copied() };
         let hole = || {
             let glow = BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.12)).blur_radius(cpx(22.0)).inset();
-            let mut hole = div().flex_basis(relative(0.0)).min_w(cpx(SMALLEST)).min_h(cpx(SMALLEST)).mx(cpx(1.0)).border_1().border_dashed().border_color(c("accent")).bg(ca("accent", 0.07)).shadow(vec![glow]);
+            let mut hole = div().flex_basis(relative(0.0)).min_w(cpx(SMALLEST)).min_h(cpx(SMALLEST)).mx(cpx(1.0)).border_1().border_dashed().border_color(hand::either(c("accent"), hand::on())).bg(hand::touch(0.07)).shadow(vec![glow]);
             hole.style().flex_grow = Some(1.0);
             hole
         };
@@ -282,7 +283,7 @@ impl Home {
             out = out.child(hole());
         }
         // Where a moved panel can go is outlined, stronger where it would go now.
-        let edge = self.moving.is_some().then(|| div().absolute().inset(cpx(-3.0)).border_1().border_dashed().border_color(ca("accent", if drop.is_some() { 0.55 } else { 0.18 })));
+        let edge = self.moving.is_some().then(|| div().absolute().inset(cpx(-3.0)).border_1().border_dashed().border_color(hand::rim(if drop.is_some() { 0.55 } else { 0.18 })));
         Some(out.children(edge))
     }
 }

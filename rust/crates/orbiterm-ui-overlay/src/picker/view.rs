@@ -58,6 +58,10 @@ impl Picker {
                 None => t("overlay.choose"),
             }
         };
+        if hand::own() {
+            let close = hand::window_close("pk-close").aria_label(t("common.cancel")).tooltip(orbiterm_ui::tip(t("common.cancel"))).on_click(cx.listener(|this, _, window, cx| this.cancel(true, window, cx)));
+            return hand::window_title(Some(close), None, &t(self.title), Some(div().text_color(c("txt3")).child(label).into_any_element()));
+        }
         let light = |color: u32| div().size(px(12.0)).rounded_full().bg(rgb(color));
         div()
             .flex()
@@ -87,7 +91,11 @@ impl Picker {
     /// The row under the title: back, forward, up, the path, the filter and the hidden switch.
     fn toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let flat = |id: &'static str, text: &'static str, on: bool, label: String| {
-            let b = div().id(id).flex().items_center().justify_center().w(px(26.0)).h(px(24.0)).border_1().border_color(ca("accent", 0.35)).aria_label(label.clone()).tooltip(orbiterm_ui::tip(label)).child(text);
+            let b = div().id(id).flex().items_center().justify_center().w(px(26.0)).h(px(24.0)).border_1().border_color(hand::rim(0.35)).aria_label(label.clone()).tooltip(orbiterm_ui::tip(label)).child(text);
+            if hand::own() {
+                let b = b.border_color(transparent_black()).text_color(c("txt2")).font_weight(FontWeight::BOLD).as_key();
+                return if on { b.cursor(shape::pointer()).hover(|d| d.as_key_over()) } else { b.opacity(0.45).cursor_default() };
+            }
             if on { b.cursor(shape::pointer()).hover(|d| d.border_color(c("accent")).text_color(c("hi")).shadow(vec![shade(ca("accent", 0.45), 0.0, 10.0)])) } else { b.opacity(0.3).cursor_default() }
         };
         let cmd = if cfg!(windows) { "Ctrl+↑" } else { "⌘↑" };
@@ -102,10 +110,12 @@ impl Picker {
             .px(px(12.0))
             .pt(px(1.0))
             .relative()
-            .border_b_1()
-            .border_color(ca("accent", 0.32))
-            .bg(black().opacity(0.25))
-            .child(div().absolute().top_0().left_0().right_0().h(px(1.0)).bg(ca("accent", 0.18)))
+            .map(|d| {
+                if hand::own() {
+                    return d.child(hand::dashes().absolute().bottom_0().left_0());
+                }
+                d.border_b_1().border_color(hand::rim(0.32)).bg(hand::well(0.25)).child(div().absolute().top_0().left_0().right_0().h(px(1.0)).bg(hand::rim(0.18)))
+            })
             .child(flat("pk-back", "‹", !self.back.is_empty(), t("common.back")).when(!self.back.is_empty(), |d| d.on_click(cx.listener(|this, _, window, cx| {
                 if let Some(p) = this.back.pop() {
                     this.go(p, Some("back"), window, cx);
@@ -143,7 +153,7 @@ impl Picker {
 
     fn filter_field(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let focused = self.filter.read(cx).focus_handle(cx).is_focused(window);
-        self.filter.update(cx, |f, _| f.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: plain_hint(), ..InputEditorStyle::default() }));
+        self.filter.update(cx, |f, _| f.set_editor_style(hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: plain_hint(), ..InputEditorStyle::default() })));
         div()
             .flex()
             .flex_none()
@@ -152,10 +162,13 @@ impl Picker {
             .h(px(24.0))
             .px(px(8.0))
             .border_1()
-            .border_color(if focused { c("accent") } else { ca("accent", 0.3) })
+            .border_color(if focused { hand::on() } else { hand::rim(0.3) })
             .when(focused, |d| d.shadow(vec![shade(ca("accent", 0.35), 0.0, 10.0)]))
-            .bg(black().opacity(0.35))
+            .bg(hand::well(0.35))
             .text_color(c("hi"))
+            .as_field()
+            .gap(px(6.0))
+            .children(hand::prompt(true))
             .child(div().flex_1().child(Input::new(&self.filter)))
     }
 
@@ -199,7 +212,7 @@ impl Picker {
                 acc = format!("{}/{part}", if acc == "/" { "" } else { &acc });
             }
             if i > 0 {
-                out.push(div().text_color(c("dim2")).child("›").into_any_element());
+                out.push(div().text_color(hand::either(c("dim2"), hand::tree())).child("›").into_any_element());
             }
             let target = if i == 0 && part.is_empty() { "/".to_owned() } else { acc.clone() };
             out.push(
@@ -208,9 +221,9 @@ impl Picker {
                     .px(px(5.0))
                     .py(px(2.0))
                     .cursor(shape::pointer())
-                    .text_color(if i == last { c("accent") } else { c("dim") })
+                    .text_color(if i == last { hand::heading(c("accent")) } else { c(hand::either("dim", "sky")) })
                     .when(i == last, |d| d.font_weight(FontWeight::BOLD))
-                    .hover(|d| d.text_color(c("hi")).bg(ca("accent", 0.12)))
+                    .hover(|d| if hand::own() { d.text_color(hand::on()).underline() } else { d.text_color(c("hi")).bg(hand::touch(0.12)) })
                     .on_click(cx.listener(move |this, _, window, cx| this.go(target.clone(), None, window, cx)))
                     .child(if part.is_empty() { "/".to_owned() } else { (*part).to_owned() })
                     .into_any_element(),
@@ -273,8 +286,12 @@ impl Render for Picker {
                 }
             }))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.key(ev, window, cx)))
-            .children(behind::material(behind::come(self.opened) * gone))
-            .child(div().absolute().inset_0().bg(black().opacity(0.18 * gone)))
+            .map(|d| {
+                if let Some(veil) = hand::veil() {
+                    return d.child(veil.opacity(behind::come(self.opened) * gone));
+                }
+                d.children(behind::material(behind::come(self.opened) * gone)).child(div().absolute().inset_0().bg(black().opacity(0.18 * gone)))
+            })
             .child(body)
             .children(self.menu.as_ref().map(|(m, _)| m.clone()))
             .focus_trap("picker-trap", &focus);

@@ -6,6 +6,7 @@ use super::{geom, NoteEditor};
 use crate::{c, ca, glyph};
 use gpui::*;
 use orbiterm_notes::util::len16;
+use orbiterm_ui::hand;
 use std::time::Duration;
 
 /// The light's way over a block, how much later it starts on each next one, and how long a new block takes to come.
@@ -20,7 +21,7 @@ impl NoteEditor {
     fn landing(&self, i: usize, whole: f32) -> Option<f32> {
         let m = self.marks.as_ref().filter(|m| !m.soon)?;
         let since = m.landed.elapsed().as_secs_f32();
-        if since > whole + LIT as f32 * NEXT {
+        if hand::own() || since > whole + LIT as f32 * NEXT {
             return None;
         }
         let k = m.ids.iter().position(|id| *id == self.blocks[i].id).filter(|k| *k < LIT)?;
@@ -52,7 +53,7 @@ impl NoteEditor {
                 if !m.soon {
                     window.paint_drop_shadows(Bounds::centered_at(spot.center(), size(px(5.0 * u), px(5.0 * u))), Corners::all(px(2.5 * u)), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.6)).blur_radius(px(6.0 * u))]);
                 }
-                paint_icon(glyph::CUT_SPARK, spot, if m.soon { c("accent-soft") } else { c("amber") }, window, cx);
+                paint_icon(glyph::CUT_SPARK, spot, if m.soon { c(hand::either("accent-soft", "amber")) } else { c("amber") }, window, cx);
             }
             any = true;
             if m.soon {
@@ -61,17 +62,24 @@ impl NoteEditor {
             }
             self.paint_wash(*i, bx(x, y, self.width, h), window);
             let bar = bx(left, y, 3.0 * u, h);
+            if hand::own() {
+                window.paint_quad(fill(bar, c("amber")));
+                continue;
+            }
             let (from, to): (Hsla, Hsla) = (rgb(0xffd23f).into(), rgb(0xf88008).into());
             window.paint_drop_shadows(bar, Corners::all(px(2.0 * u)), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.55)).blur_radius(px(6.0 * u))]);
             window.paint_quad(fill(bar, linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0))).corner_radii(px(1.5 * u)));
         }
-        if any && !m.soon && m.landed.elapsed() < Duration::from_secs_f32(SWEEP + LIT as f32 * NEXT) {
+        if any && !m.soon && !hand::own() && m.landed.elapsed() < Duration::from_secs_f32(SWEEP + LIT as f32 * NEXT) {
             window.request_animation_frame();
         }
     }
 
     /// The wash on a changed block, and the light that crosses it once.
     fn paint_wash(&self, i: usize, block: Bounds<Pixels>, window: &mut Window) {
+        if hand::own() {
+            return window.paint_quad(fill(block, ca("amber", 0.13)));
+        }
         let r = px(4.0 * self.unit);
         let (x, y, w, h) = (f32::from(block.origin.x), f32::from(block.origin.y), f32::from(block.size.width), f32::from(block.size.height));
         let warm = |a: f32| ca("accent-soft", a);
@@ -90,7 +98,8 @@ impl NoteEditor {
     /// A dashed bar, and the words that will change on a faint ground, a dashed line under each row.
     fn paint_soon(&self, i: usize, top: f32, bar: Bounds<Pixels>, window: &mut Window) {
         let u = self.unit;
-        let color = c("accent-soft").opacity(0.85);
+        let own = hand::own();
+        let color = if own { c("amber") } else { c("accent-soft").opacity(0.85) };
         // Dashes twice as long as the bar is wide, the gaps between them such that it ends in one (as the browser draws a border).
         let (tall, dash) = (f32::from(bar.size.height), 4.0 * u);
         let gaps = ((tall - dash) / (2.0 * dash)).round().max(1.0);
@@ -102,7 +111,9 @@ impl NoteEditor {
         let b = &self.blocks[i];
         let g = geom(b, u, i == 0);
         let text = self.on_window(g.x, top + g.top + g.pad_t);
-        window.paint_quad(fill(Bounds::new(text, size(px(self.width - g.x - g.right), px(s.height))), c("accent-soft").opacity(0.08)).corner_radii(px(2.0 * u)));
+        if !own {
+            window.paint_quad(fill(Bounds::new(text, size(px(self.width - g.x - g.right), px(s.height))), c("accent-soft").opacity(0.08)).corner_radii(px(2.0 * u)));
+        }
         for (x, y, w) in s.span_rects(&b.text, 0, len16(&b.text)) {
             // 3 px under the base line.
             let under = text + point(px(x), px(y + s.line_h / 2.0 + g.font_px * 0.355 + 3.0 * u));
@@ -124,7 +135,7 @@ impl NoteEditor {
         let (_, y) = self.local(self.pointer);
         let Some((i, top, _)) = self.vis.iter().find(|(i, top, _)| y >= *top && y < top + self.height_of(*i) && m.ids.contains(&self.blocks[*i].id)) else { return };
         let g = geom(&self.blocks[*i], u, *i == 0);
-        let ink = if m.soon { c("accent-soft") } else { c("ink") };
+        let ink = if m.soon { c(hand::either("accent-soft", "amber")) } else { c("ink") };
         let label = shape_tag(if crate::state::streamer(cx) { "" } else { &m.label }, 650.0, 10.0 * u, ink, window);
         let from = self.on_window(0.0, top + g.top).y;
         let below = from - px(13.0 * u) < self.area.origin.y;
@@ -133,7 +144,12 @@ impl NoteEditor {
         let tag = Bounds::new(point(self.area.origin.x + px(u), at), size(label.width() + px(20.0 * u), px(12.0 * u)));
         let r = px(3.0 * u);
         let round = Corners { top_left: if below { px(0.0) } else { r }, top_right: r, bottom_right: r, bottom_left: if below { r } else { px(0.0) } };
-        if m.soon {
+        if hand::own() {
+            window.paint_quad(fill(tag, if m.soon { c("bg") } else { c("amber") }));
+            if m.soon {
+                window.paint_quad(outline(tag, c("amber"), BorderStyle::Dashed));
+            }
+        } else if m.soon {
             window.paint_quad(fill(tag, ca("glass-top", 0.9)).corner_radii(round).border_widths(px(1.0)).border_color(c("accent-soft").opacity(0.8)));
         } else {
             molten(tag, round, window);

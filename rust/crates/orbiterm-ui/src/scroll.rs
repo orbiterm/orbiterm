@@ -23,12 +23,12 @@ pub fn thin_in(color: Hsla) -> ScrollBar {
 
 /// css's `scrollbar-width: thin` alone.
 pub fn slim() -> ScrollBar {
-    if cfg!(windows) { thin() } else { ScrollBar::Shown { thin: true, color: None } }
+    if cfg!(windows) { thin() } else { ScrollBar::Shown { thin: true, color: crate::hand::own().then(crate::line) } }
 }
 
 /// The bar of main's own (Swift) views, which are in the dark look on the Mac.
 pub fn light() -> ScrollBar {
-    if cfg!(windows) { thin() } else { ScrollBar::Shown { thin: false, color: Some(white().opacity(0.55)) } }
+    if cfg!(windows) || crate::hand::own() { slim() } else { ScrollBar::Shown { thin: false, color: Some(white().opacity(0.55)) } }
 }
 
 pub fn init(cx: &mut App) {
@@ -45,18 +45,25 @@ pub fn look(windows: bool) -> ScrollBars {
             thumb: black(),
             track: transparent_black(),
             lit: stands_out,
+            stripes,
         }
     } else {
         ScrollBars {
             over: None,
             chromium: false,
-            usual: || ScrollBar::Shown { thin: false, color: None },
+            usual: || if crate::hand::own() { slim() } else { ScrollBar::Shown { thin: false, color: None } },
             shape: aqua,
             thumb: black().opacity(0.5),
             track: black().opacity(0.05),
-            lit: |color| color,
+            lit: |color| if crate::hand::own() { crate::hand::on() } else { color },
+            stripes,
         }
     }
+}
+
+/// The two themes with a hand of their own type their thumbs: ≡.
+fn stripes() -> Option<(Pixels, Pixels)> {
+    crate::hand::own().then_some((px(2.0), px(3.0)))
 }
 
 fn aqua(thin: bool, over: bool) -> ScrollBarShape {

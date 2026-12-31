@@ -3,7 +3,8 @@
 
 use orbiterm_ui::codicon::{ci, ci_sized};
 use crate::fileview::FileView;
-use crate::look::{self, u};
+use crate::look::{self, cpx, u};
+use crate::own;
 use crate::parts::{Act, al, al_toggle, bare, file_icon, frame, hot};
 use crate::scm::{MOD, SourceControl, Tab};
 use gpui::prelude::*;
@@ -11,6 +12,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_git::diff::DiffToggles;
 use orbiterm_git::editor::{Act as FileAct, Action, Mode, Row};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::Item;
 use orbiterm_ui::{c, line, one_line, tip};
 
@@ -18,8 +20,8 @@ const WIN: bool = cfg!(windows);
 
 impl SourceControl {
     pub(crate) fn card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let card = frame().flex_1().flex_col().overflow_hidden().bg(look::code_bg());
         let front = self.front(cx);
+        let card = frame(front.is_some()).flex_1().flex_col().when(!hand::own(), |d| d.overflow_hidden().bg(look::code_bg()));
         let card = match front {
             None => card.child(watermark()),
             Some(tab) => {
@@ -49,7 +51,8 @@ impl SourceControl {
             let spec = pane.read(cx).spec().clone();
             let color = look::letter(spec.staged, &spec.status);
             let repo = self.repos.iter().find(|r| r.root == spec.root).map_or(spec.root.clone(), |r| r.path.clone());
-            let label = one_line(spec.title()).italic().text_color(color);
+            let color = if hand::own() && front == Tab::Diff { own::tab_ink() } else { color };
+            let label = one_line(spec.title()).text_color(color).when(!hand::own(), |d| d.italic());
             let letter = div().ml(u(6.0)).text_size(rems(0.9)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(spec.status.clone());
             tabs.push(self.tab(Tab::Diff, front, format!("{repo}/{}", spec.path), &spec.path, false, cx).child(label).child(letter).child(self.closer(Tab::Diff, front, false, cx)).into_any_element());
         }
@@ -58,6 +61,11 @@ impl SourceControl {
             let label = one_line(name.clone()).when(gone, |d| d.line_through());
             let twin = (!twin.is_empty()).then(|| one_line(twin).ml(u(6.0)).text_size(rems(0.9)).text_color(c("dim")));
             tabs.push(self.tab(tab, front, tip, &name, dirty, cx).child(label).children(twin).child(self.closer(tab, front, dirty, cx)).into_any_element());
+        }
+        let row = div().id("tabs").flex().flex_shrink_1().h_full().min_w_0().overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.tabs_scroll);
+        if hand::own() {
+            let row = row.h(u(if hand::characters() { 24.0 } else { 28.0 })).gap(cpx(1.0)).children(tabs);
+            return own::top_row(row, self.toolbar(front, cx)).overflow_hidden();
         }
         div()
             .relative()
@@ -68,30 +76,28 @@ impl SourceControl {
             .pl(u(2.0))
             .bg(look::side())
             .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(line()))
-            .child(div().id("tabs").flex().flex_shrink_1().items_end().h_full().min_w_0().overflow_x_scroll().scroll_bar(orbiterm_ui::scroll::NONE).track_scroll(&self.tabs_scroll).children(tabs))
+            .child(row.items_end().children(tabs))
             .child(self.toolbar(front, cx))
     }
 
     fn tab(&self, tab: Tab, front: Tab, about: String, path: &str, dirty: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = tab == front;
         let id = if let Tab::File(id) = tab { id } else { 0 };
-        div()
-            .id(("tab", id))
-            .group("tab")
-            .relative()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(u(30.0))
-            .pl(u(8.0))
-            .border_1()
-            .border_b_0()
-            .cursor_pointer()
-            .when(on, |d| d.border_color(line()).bg(look::code_bg()).child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(2.0)).bg(c("accent"))))
-            .when(!on, |d| d.border_color(transparent_black()).text_color(c("dim")).hover(|s| s.bg(look::hover())))
+        let place = div().id(("tab", id)).group("tab").relative().flex().flex_none().items_center().pl(u(8.0)).cursor_pointer();
+        let place = if hand::own() {
+            own::tab(place, on)
+        } else {
+            place
+                .h(u(30.0))
+                .border_1()
+                .border_b_0()
+                .when(on, |d| d.border_color(line()).bg(look::code_bg()).child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(2.0)).bg(c("accent"))))
+                .when(!on, |d| d.border_color(transparent_black()).text_color(c("dim")).hover(|s| s.bg(look::hover())))
+        };
+        place
             .aria_label(if dirty { format!("{about} *") } else { about.clone() })
             .tooltip(tip(about))
-            .child(file_icon(path))
+            .when(!hand::own(), |d| d.child(file_icon(path)))
             .act(cx, move |this, _, window, cx| this.pick(tab, window, cx))
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(tab, window, cx)))
     }
@@ -101,14 +107,18 @@ impl SourceControl {
         let id = if let Tab::File(id) = tab { id } else { 0 };
         let shown = tab == front || dirty;
         let icon = || div().relative().size(u(16.0)).flex().items_center().justify_center();
+        let on = tab == front && hand::blocks();
+        let ink = if on { c("ink") } else if hand::own() { c("dim") } else { look::code_fg() };
+        let (dot, dot_ink) = if hand::own() { (8.0, if on { ink } else { c("warn") }) } else { (12.0, look::code_fg()) };
+        let over = if hand::own() && !on { c("red") } else if on { ink } else { look::icon_hi() };
         let mark = if dirty {
             icon()
-                .child(ci_sized("circle-filled", 12.0, look::code_fg()).group_hover("al", |s| s.opacity(0.0)))
-                .child(div().absolute().inset_0().opacity(0.0).group_hover("al", |s| s.opacity(1.0)).child(ci("close", look::icon_hi())))
+                .child(ci_sized("circle-filled", dot, dot_ink).group_hover("al", |s| s.opacity(0.0)))
+                .child(div().absolute().inset_0().opacity(0.0).group_hover("al", |s| s.opacity(1.0)).child(ci("close", over)))
         } else {
-            icon().child(hot(ci("close", look::code_fg())))
+            icon().child(ci("close", ink).group_hover("al", move |s| s.text_color(over)))
         };
-        div().flex().flex_none().items_center().justify_center().w(u(28.0)).when(!shown, |d| d.opacity(0.0).group_hover("tab", |s| s.opacity(1.0))).child(
+        div().flex().flex_none().items_center().justify_center().w(u(hand::either(28.0, 26.0))).when(!shown, |d| d.opacity(0.0).group_hover("tab", |s| s.opacity(1.0))).child(
             bare(("close", id), tp("git.closeTab", &[("mod", MOD)])).child(mark).act(cx, move |this, _, window, cx| this.close_tab(tab, window, cx)),
         )
     }
@@ -144,7 +154,8 @@ impl SourceControl {
     }
 
     fn toolbar(&self, front: Tab, cx: &mut Context<Self>) -> Div {
-        let bar = div().flex().flex_none().items_center().h_full().gap(u(4.0)).ml_auto().pl(u(4.0)).pr(u(12.0));
+        let bar = div().flex().flex_none().items_center().h_full().gap(u(4.0));
+        let bar = if hand::characters() { bar } else { bar.ml_auto().pl(u(4.0)).pr(u(12.0)) };
         let Tab::File(id) = front else {
             let st = self.toggles(cx);
             return bar
@@ -167,6 +178,17 @@ impl SourceControl {
                 FileAct::Reveal => "folder-opened",
             };
             let button = match act {
+                FileAct::Mode if hand::own() => bare(("fact", i), title)
+                    .h(u(22.0))
+                    .gap(u(2.0))
+                    .pl(u(6.0))
+                    .pr(u(8.0))
+                    .py_0()
+                    .text_size(u(11.0))
+                    .text_color(c("accent"))
+                    .as_key()
+                    .child(ci(icon, c("accent")))
+                    .child(t(if preview { "common.edit" } else { "editor.preview" })),
                 // The original's is as tall as this too: over the bar's edges.
                 FileAct::Mode => bare(("fact", i), title)
                     .h(u(34.0))
@@ -236,10 +258,16 @@ impl SourceControl {
         if front == Tab::Diff {
             parts.push("\u{2026}".into());
         }
-        let color = look::code_fg().opacity(0.6);
+        let own = hand::own();
+        let color = if own { c("txt2") } else { look::code_fg().opacity(0.6) };
+        let last = parts.len().saturating_sub(1);
         let mut row = div().flex().flex_none().items_center().h(u(22.0)).pl(u(14.0)).overflow_hidden().whitespace_nowrap().text_color(color);
         for (i, part) in parts.into_iter().enumerate() {
-            row = row.when(i > 0, |d| d.child(ci("chevron-right", color))).when(i == file, |d| d.child(file_icon(&path))).child(part);
+            row = if own {
+                row.when(i > 0, |d| d.child(own::chevron())).child(div().when(i < last, |d| d.text_color(c("sky"))).child(part))
+            } else {
+                row.when(i > 0, |d| d.child(ci("chevron-right", color))).when(i == file, |d| d.child(file_icon(&path))).child(part)
+            };
         }
         row
     }
@@ -260,6 +288,9 @@ impl SourceControl {
             None => vec![],
         };
         right.push(item("bell", t("git.sb.noNotifications")).child(small("bell")));
+        if hand::own() {
+            (left, right) = (own::parted(left), own::parted(right));
+        }
         div()
             .flex()
             .flex_none()
@@ -339,7 +370,8 @@ fn item(id: &'static str, about: String) -> Stateful<Div> {
 
 /// A picture in the bar's own colour, so it lights up with the text beside it.
 fn small(name: &str) -> Div {
-    let mut d = ci(name, c("dim")).size(u(14.0)).text_size(u(14.0));
+    let size = hand::either(14.0, 16.0);
+    let mut d = ci(name, c("dim")).size(u(size)).text_size(u(size));
     d.style().text.color = None;
     d
 }
@@ -369,7 +401,8 @@ fn diff_items(f: crate::diffpane::Facts) -> Vec<Stateful<Div>> {
 /// What the card says while nothing is open.
 fn watermark() -> Div {
     let row = |label: &str| div().flex().gap(u(14.0)).child(div().w(u(110.0)).flex().justify_end().child(t(label)));
-    let kbd = div().px(u(6.0)).rounded(u(4.0)).border_1().border_color(orbiterm_ui::hair()).text_size(u(12.0)).line_height(u(18.0)).child(format!("{MOD}N"));
+    let key = format!("{MOD}N");
+    let kbd = if hand::own() { own::cap(key) } else { div().px(u(6.0)).rounded(u(4.0)).border_1().border_color(orbiterm_ui::hair()).text_size(u(12.0)).line_height(u(18.0)).child(key) };
     div()
         .flex_1()
         .flex()

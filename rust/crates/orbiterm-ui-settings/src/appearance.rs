@@ -13,9 +13,10 @@ use orbiterm_model::shortcuts::Shortcuts;
 use orbiterm_model::termlook::{TerminalFont, TerminalSize};
 use orbiterm_term::settings as term;
 use orbiterm_ui::controls::{Picked, Select};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::scope::cpx;
-use orbiterm_ui::{c, ca, fmt, layer, mono, shape, sysmono};
+use orbiterm_ui::{c, fmt, hair, layer, line, mono, shape, sysmono};
 
 pub const UI_SCALES: [f64; 4] = [1.0, 1.1, 1.25, 1.4];
 pub const MASCOT_CREDIT: &str = "Model: Mei Sakuraniwa \u{a9} ProjectCorelinjp";
@@ -134,11 +135,11 @@ pub fn mascot_slot(cx: &App) -> Option<AnyElement> {
                         .role(Role::ProgressIndicator)
                         .aria_label(t("cloud.mascot.downloading"))
                         .w(u(120.0))
-                        .h(u(6.0))
+                        .h(u(hand::either(6.0, 8.0)))
                         .rounded(u(3.0))
                         .overflow_hidden()
-                        .bg(ca("accent", 0.18))
-                        .child(toward("far", share, std::time::Duration::from_millis(250), |k| div().h_full().w(relative(k)).bg(c("accent")).into_any_element()).curve(|t| t)),
+                        .bg(hand::wash(0.18))
+                        .child(toward("far", share, std::time::Duration::from_millis(250), |k| hand::bar(k, c("accent"), hand::RAIL).unwrap_or_else(|| div().h_full().w(relative(k)).bg(c("accent")).into_any_element())).curve(|t| t)),
                 )
                 .child(div().min_w(u(72.0)).text_color(c("txt")).text_size(u(12.0)).line_height(relative(1.0)).font_weight(FontWeight::SEMIBOLD).font_features(shape::tabular()).child(format!("{} / {of} MB", got / 1_048_576)))
                 .child(
@@ -319,7 +320,7 @@ impl SettingsPage {
                 .role(Role::Button)
                 .aria_label(t(name))
                 .tooltip(orbiterm_ui::tip(t(name)))
-                .text_color(c("accent-soft"))
+                .text_color(c(hand::either("accent-soft", "txt2")))
                 .text_size(u(17.6))
                 .line_height(relative(1.0))
                 .map(|d| {
@@ -328,8 +329,8 @@ impl SettingsPage {
                     }
                     d.cursor(shape::pointer())
                         .tab_index(0)
-                        .hover(|s| s.bg(c("accent")).text_color(c("ink")))
-                        .focus_visible(|s| s.bg(ca("accent", 0.3)))
+                        .hover(|s| if hand::own() { s.as_key_over() } else { s.bg(c("accent")).text_color(c("ink")) })
+                        .focus_visible(|s| s.bg(hand::touch(0.3)))
                         .on_click(move |_, _, cx| {
                             TerminalSize::set(size + by);
                             terminal_changed(cx);
@@ -341,10 +342,11 @@ impl SettingsPage {
             .flex()
             .rounded(u(7.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
+            .when(hand::own(), |d| d.border_0())
             .font_family(mono())
             .child(step("size-less", "\u{2212}", -1.0, "fonts.smaller"))
-            .child(div().min_w(u(64.0)).border_x_1().border_color(ca("accent", 0.25)).flex().items_center().justify_center().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(tp("fonts.size", &[("n", &size.to_string())])))
+            .child(div().min_w(u(64.0)).map(|d| if hand::own() { d.border_1().border_color(line()).as_field() } else { d.border_x_1().border_color(hand::rim(0.25)) }).flex().items_center().justify_center().text_color(c(hand::either("hi", "sky"))).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).child(tp("fonts.size", &[("n", &size.to_string())])))
             .child(step("size-more", "+", 1.0, "fonts.bigger"));
         // A line of a terminal, in the font and at the size the terminals draw it.
         let points = size as f32;
@@ -355,8 +357,9 @@ impl SettingsPage {
             .py(u(10.0))
             .rounded(u(8.0))
             .border_1()
-            .border_color(ca("accent", 0.22))
+            .border_color(hand::rim(0.22))
             .bg(c("code-bg"))
+            .when(hand::own(), |d| d.bg(transparent_black()).border_dashed().border_color(hair()))
             .text_color(c("code-fg"))
             .font_family(SharedString::from(if term::has_font(&family) { term::drawn_as(&family).to_owned() } else { term::terminal_font() }))
             .text_size(cpx(points))

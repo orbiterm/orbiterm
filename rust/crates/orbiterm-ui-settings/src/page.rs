@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, themes};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::hand;
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::Online;
@@ -255,16 +256,19 @@ impl SettingsPage {
             .w(u(if narrow { 57.6 } else { 184.0 }))
             .h_full()
             .overflow_y_scroll()
-            .px(u(if narrow { 8.0 } else { 10.0 }))
-            .py(u(if narrow { 12.0 } else { 16.0 }))
-            .gap(u(3.0))
+            .px(u(if narrow || hand::characters() { 8.0 } else { 10.0 }))
+            .py(u(if hand::own() { 8.0 } else if narrow { 12.0 } else { 16.0 }))
+            .gap(u(if hand::characters() { 0.0 } else { hand::either(3.0, 4.0) }))
             .border_r_1()
-            .border_color(ca("accent", 0.16))
-            .bg(black().opacity(0.2))
+            .border_color(hand::rim(0.16))
+            .bg(hand::well(0.2))
             .children(self.panes(cx).into_iter().map(|p| {
                 let on = p.key == self.pane;
                 let key = p.key.clone();
-                let glyph = if on { shining(p.icon, (16.8, 16.8), accent, 4.0, accent, 0.6, cx).into_any_element() } else { icon(p.icon, 16.8 / orbiterm_ui::TEXT, c("txt2")).into_any_element() };
+                let glyph = if hand::own() {
+                    let color = if !on { c("sky") } else if hand::blocks() { c("ink") } else { hand::on() };
+                    icon(p.icon, 16.0 / orbiterm_ui::TEXT, color).into_any_element()
+                } else if on { shining(p.icon, (16.8, 16.8), accent, 4.0, accent, 0.6, cx).into_any_element() } else { icon(p.icon, 16.8 / orbiterm_ui::TEXT, c("txt2")).into_any_element() };
                 div()
                     .id(SharedString::from(format!("pane-{}", p.key)))
                     .relative()
@@ -273,7 +277,7 @@ impl SettingsPage {
                     .items_center()
                     .gap(u(11.0))
                     .h(u(40.0))
-                    .when(!narrow, |d| d.px(u(12.0)))
+                    .when(!narrow, |d| if hand::characters() { d.pl(u(18.0)).pr(u(8.0)) } else { d.px(u(hand::either(12.0, 10.0))) })
                     .rounded(u(8.0))
                     .cursor(shape::pointer())
                     .line_height(relative(1.2))
@@ -281,10 +285,12 @@ impl SettingsPage {
                     .text_color(if on { c("hi") } else { c("txt2") })
                     .transition(ms(120).only(&[Fading::Background, Fading::Text]))
                     .map(|d| {
-                        if on {
-                            d.bg(ca("accent", 0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")).shadow(vec![light(ca("accent", 0.75), 8.0)])).when(ring, |d| d.shadow(kit::ring_in("accent", 2.0)))
+                        if hand::own() {
+                            kit::own::part(d, on)
+                        } else if on {
+                            d.bg(hand::pick(0.17)).child(div().absolute().left_0().top(u(9.0)).bottom(u(9.0)).w(px(3.0)).rounded(px(2.0)).bg(c("accent")).shadow(vec![light(ca("accent", 0.75), 8.0)])).when(ring, |d| d.shadow(kit::ring_in("accent", 2.0)))
                         } else {
-                            d.hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
+                            d.hover(|s| s.bg(hand::touch(0.08)).text_color(c("hi")))
                         }
                     })
                     .role(Role::Tab)
@@ -326,7 +332,7 @@ impl Render for SettingsPage {
         let title = self.panes(cx).into_iter().find(|p| p.key == self.pane).map(|p| p.title).unwrap_or_default();
         let narrow = self.narrow;
         let wide = || div().w_full().max_w(u(820.0)).px(u(if narrow { 16.0 } else { 26.0 }));
-        let head = wide().flex_none().pt(u(if narrow { 16.0 } else { 20.0 })).child(kit::title(title, self.lead()));
+        let head = wide().flex_none().pt(u(if hand::own() { 10.0 } else if narrow { 16.0 } else { 20.0 })).child(kit::title(title, self.lead()));
         let content = wide().pb(u(if narrow { 24.0 } else { 30.0 }));
         let content = if self.pane == "shortcuts" {
             let (body, search) = (self.body(window, cx), self.search(window, cx));
@@ -465,19 +471,23 @@ impl Focusable for Sheet {
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title = kit::sheet_title(t("cloud.settings.title"), true);
-        let foot = div()
+        let foot = if hand::own() {
+            kit::sheet_foot(t("cloud.settings.escClose"))
+        } else {
+            div()
             .flex()
             .flex_none()
             .items_center()
             .h(u(44.0))
             .px(u(14.0))
             .border_t_1()
-            .border_color(ca("accent", 0.3))
-            .bg(black().opacity(0.3))
+            .border_color(hand::rim(0.3))
+            .bg(hand::well(0.3))
             .text_size(u(12.0))
             .text_color(c("dim"))
             .font_family(orbiterm_ui::mono())
-            .child(t("cloud.settings.escClose"));
+            .child(t("cloud.settings.escClose"))
+        };
         let panel = kit::glass(div())
             .id("settings-box")
             .font_family(orbiterm_ui::mono())

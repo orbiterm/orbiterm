@@ -44,9 +44,10 @@ impl Render for AllSheet {
             .max_h_full()
             .rounded(p(8.0))
             .border_1()
-            .border_color(ca("accent", 0.5))
+            .border_color(hand::rim(0.5))
             .bg(c("panel"))
             .shadow_lg()
+            .as_sheet(orbiterm_ui::line())
             .font_family(common::sans())
             .child(
                 div()
@@ -57,8 +58,7 @@ impl Render for AllSheet {
                     .gap(p(16.0))
                     .px(p(20.0))
                     .py(p(12.0))
-                    .border_b_1()
-                    .border_color(ca("accent", 0.2))
+                    .map(|d| if hand::own() { d.relative().child(hand::dashes().absolute().bottom_0().left_0().right_0()) } else { d.border_b_1().border_color(hand::rim(0.2)) })
                     .child(crate::stats::heading(tp("comments.allTitle", &[("count", &self.total.to_string())]), None))
                     .child(small("cm-close", t("comments.close"), true).on_click(|_, window, cx| layer::close_sheet(window, cx))),
             )

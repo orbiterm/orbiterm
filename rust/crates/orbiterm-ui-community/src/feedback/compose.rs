@@ -13,6 +13,7 @@ use gpui::*;
 use gpui_base::input::{Enter, InputEvent, Textarea, TextareaState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::feedback::{self, Going, Kind, Sent};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::Online;
 use orbiterm_ui::scope::cpx;
 use orbiterm_ui::{self as ui, c, ca, layer};

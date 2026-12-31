@@ -1,6 +1,7 @@
 //! The command palette of VS Code (⇧⌘P, F1).
 use super::quick::{ROW_H, quick, quick_row};
 use super::*;
+use crate::hand::{self, Looks};
 use crate::pt;
 
 /// One command of the palette: what it is called, and the keys that do it.
@@ -106,10 +107,14 @@ fn keys(command: &Command, on: bool) -> impl Iterator<Item = Div> {
             .px(pt(5.0))
             .rounded(pt(3.0))
             .border_1()
-            .map(|d| if on { d.border_color(white().opacity(0.3)) } else { d.border_color(rgba(0x33333399)).bg(rgba(0x8080802b)) })
+            .map(|d| match on {
+                _ if hand::own() => d.text_color(c("amber")).border_color(transparent_black()).as_key(),
+                true => d.border_color(white().opacity(0.3)),
+                false => d.border_color(rgba(0x33333399)).bg(rgba(0x8080802b)),
+            })
             .text_size(pt(11.0))
             .child(k.clone())
-            .child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(black().opacity(0.36)));
+            .when(!hand::own(), |d| d.child(div().absolute().left_0().right_0().bottom_0().h(px(1.0)).bg(hand::well(0.36))));
         let plus = (cfg!(windows) && i > 0).then(|| div().mr(pt(2.0)).child("+"));
         div().flex().flex_none().items_center().ml(pt(if cfg!(windows) { 2.0 } else { 4.0 })).children(plus).child(key)
     });
@@ -123,7 +128,7 @@ impl Render for Palette {
             quick_row(on)
                 .id(("palette-row", row))
                 .cursor_pointer()
-                .when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.1))))
+                .when(!on, |d| d.hover(|s| s.bg(hand::touch(0.1))))
                 .child(div().flex_1().min_w_0().overflow_hidden().child(StyledText::new(command.label.clone()).with_highlights(lit(&command.label, places))))
                 .children(keys(command, on))
                 .on_click(cx.listener(move |this, _, _, cx| {

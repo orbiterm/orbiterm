@@ -81,5 +81,8 @@ pub const COPY: char = '\u{ebcc}';
 
 /// One of them, `size` css pixels tall, in the colour of what it stands in.
 pub fn sign(sign: char, size: f32) -> Div {
+    if let Some(own) = orbiterm_ui::glyphs::at_place(sign) {
+        return div().flex_none().size(crate::pt(size)).child(svg().data(own.as_bytes()).cells(orbiterm_ui::glyphs::cells()).size_full());
+    }
     div().flex_none().font_family("codicon").font_weight(FontWeight::NORMAL).text_size(crate::pt(size)).line_height(crate::pt(size)).child(sign.to_string())
 }

@@ -223,21 +223,23 @@ impl Card {
             .border_1()
             .border_color(self.q.opacity(0.55))
             .bg(rgba(0x111317f7))
-            .text_color(rgb(0xc9ced4))
+            .text_color(if hand::own() { c("txt2") } else { rgb(0xc9ced4).into() })
+            .when(hand::own(), |d| d.as_float())
             .map(|d| if big { self.beside_name(d, cx).shadow(vec![fall(12.0, 34.0, black().opacity(0.65)), light(self.q.opacity(0.18), 24.0)]) } else { self.of_inventory(d).shadow(vec![fall(10.0, 30.0, black().opacity(0.6))]) })
             // Its upper edge: 3 px in the badge's colour.
-            .child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(3.0)).overflow_hidden().child(div().h(p(20.0)).when(big, |d| d.rounded(p(6.0))).bg(self.q)))
+            .when(!hand::own(), |d| d.child(div().absolute().top(px(-1.0)).left(px(-1.0)).right(px(-1.0)).h(px(3.0)).overflow_hidden().child(div().h(p(20.0)).when(big, |d| d.rounded(p(6.0))).bg(self.q))))
     }
 
     /// How many have it (gold when that is few), and since when its owner has.
     fn facts(&self, size: f32) -> impl Iterator<Item = Div> {
-        let line = move |color: u32, text: &str| div().text_color(rgb(color)).text_size(p(size)).child(text.to_owned());
-        let rare = self.rare.as_ref().map(|(text, hot)| line(if *hot { 0xffd23f } else { MUTED }, text).when(*hot, |d| d.font_weight(FontWeight::BOLD)));
-        rare.into_iter().chain(self.earned.as_ref().map(|e| line(MUTED, e)))
+        let line = move |color: Hsla, text: &str| div().text_color(color).text_size(p(size)).child(text.to_owned());
+        let gold = if hand::own() { c("amber") } else { rgb(0xffd23f).into() };
+        let rare = self.rare.as_ref().map(|(text, hot)| line(if *hot { gold } else { quiet() }, text).when(*hot, |d| d.font_weight(FontWeight::BOLD)));
+        rare.into_iter().chain(self.earned.as_ref().map(|e| line(quiet(), e)))
     }
 
     fn top_tier(&self, size: f32) -> Option<Div> {
-        self.top.then(|| div().text_color(rgb(BODY)).font_weight(FontWeight::SEMIBOLD).text_size(p(size)).child(t("badges.topTier")))
+        self.top.then(|| div().text_color(plain()).font_weight(FontWeight::SEMIBOLD).text_size(p(size)).child(t("badges.topTier")))
     }
 
     /// The card of a badge beside a name (`.bdg-hover`): the badge big.
@@ -248,8 +250,8 @@ impl Card {
             .flex_col()
             .gap(p(4.0))
             .min_w_0()
-            .child(div().text_color(orbiterm_ui::lit(self.q, 1.3)).font_weight(FontWeight::BOLD).text_size(p(18.0)).line_height(p(20.7)).child(self.name.clone()))
-            .child(div().text_color(rgb(MUTED)).text_size(p(12.0)).child(self.tier.clone()))
+            .child(div().text_color(if hand::own() { c("hi") } else { orbiterm_ui::lit(self.q, 1.3) }).font_weight(FontWeight::BOLD).text_size(p(18.0)).line_height(p(20.7)).child(self.name.clone()))
+            .child(div().text_color(quiet()).text_size(p(12.0)).child(self.tier.clone()))
             .children(self.top_tier(12.0));
         card.gap(p(6.0))
             .w(p(300.0))
@@ -261,7 +263,7 @@ impl Card {
             .text_size(p(13.0))
             .line_height(relative(1.45))
             .child(div().flex().items_center().gap(p(12.0)).children(art).child(words))
-            .when(!self.how.is_empty(), |d| d.child(div().mt(p(2.0)).text_color(rgb(BODY)).child(self.how.clone())))
+            .when(!self.how.is_empty(), |d| d.child(div().mt(p(2.0)).text_color(plain()).child(self.how.clone())))
             .children(self.facts(12.0))
     }
 
@@ -275,21 +277,24 @@ impl Card {
             .font_family(orbiterm_ui::mono())
             .text_size(p(12.0))
             .line_height(relative(1.35))
-            .child(div().text_color(orbiterm_ui::lit(self.q, 1.3)).font_weight(FontWeight::BOLD).text_size(p(15.6)).child(self.name.clone()))
-            .child(orbiterm_ui::shape::spaced(&self.tier, 0.04).text_color(rgb(MUTED)).text_size(p(11.04)))
-            .when(!self.how.is_empty(), |d| d.child(div().my(p(3.0)).text_color(rgb(BODY)).line_height(relative(1.45)).child(self.how.clone())))
+            .child(div().text_color(if hand::own() { c("hi") } else { orbiterm_ui::lit(self.q, 1.3) }).font_weight(FontWeight::BOLD).text_size(p(15.6)).child(self.name.clone()))
+            .child(orbiterm_ui::shape::spaced(&self.tier, 0.04).text_color(quiet()).text_size(p(11.04)))
+            .when(!self.how.is_empty(), |d| d.child(div().my(p(3.0)).text_color(plain()).line_height(relative(1.45)).child(self.how.clone())))
             .children(self.progress.as_ref().map(|(label, share, text)| {
                 div()
                     .flex()
                     .items_center()
                     .gap(p(8.0))
                     .text_size(p(10.8))
-                    .child(div().text_color(rgb(MUTED)).child(label.clone()))
-                    .child(div().flex_1().h(px(4.0)).rounded(px(2.0)).bg(rgb(0x33373d)).child(div().h_full().w(relative(*share)).rounded(px(2.0)).bg(self.q)))
-                    .child(div().text_color(rgb(BODY)).text_size(p(9.72)).child(text.clone()))
+                    .child(div().text_color(quiet()).child(label.clone()))
+                    .child(match hand::bar(*share, self.q, hand::RAIL) {
+                        Some(own) => div().flex_1().h(p(6.0)).child(own),
+                        None => div().flex_1().h(px(4.0)).rounded(px(2.0)).bg(rgb(0x33373d)).child(div().h_full().w(relative(*share)).rounded(px(2.0)).bg(self.q)),
+                    })
+                    .child(div().text_color(plain()).text_size(p(9.72)).child(text.clone()))
             }))
             .children(self.top_tier(10.8))
             .children(self.facts(10.8))
-            .children(self.hint.as_ref().map(|h| div().mt(p(3.0)).text_color(rgb(0x6b7179)).text_size(p(10.56)).child(h.clone())))
+            .children(self.hint.as_ref().map(|h| div().mt(p(3.0)).text_color(if hand::own() { quiet() } else { rgb(0x6b7179).into() }).text_size(p(10.56)).child(h.clone())))
     }
 }

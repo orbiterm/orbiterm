@@ -13,7 +13,7 @@ impl World {
         for s in list {
             if self.si(&s.id).is_none() {
                 let ci = self.color_idx[&s.id];
-                let n = Session::new(s, ci, now, if self.booted { 0.0 } else { delay });
+                let n = Session::new(s, ci, &self.pal.colors, now, if self.booted { 0.0 } else { delay });
                 delay += 160.0;
                 self.sessions.push(n);
                 if self.booted {
@@ -24,7 +24,7 @@ impl World {
             if self.sessions[i].status != s.status {
                 self.status(&s.id, &s.status, now);
             }
-            if self.sessions[i].set_session(s, now) {
+            if self.sessions[i].set_session(s, &self.pal.colors, now) {
                 self.act.until = self.act.until.max(now + 1600.0);
             }
             self.sync_drones(i, s, now);
@@ -38,7 +38,7 @@ impl World {
                 self.sparks(p, c, 26, 90.0, now);
             }
         }
-        self.assign_orbits();
+        self.assign_orbits(now);
         self.assign_parking();
     }
 
@@ -84,7 +84,8 @@ impl World {
         }
     }
 
-    pub(super) fn assign_orbits(&mut self) {
+    pub(super) fn assign_orbits(&mut self, now: f64) {
+        let plan = self.view0.plan;
         let mut orb: Vec<usize> = (0..self.sessions.len()).filter(|&i| self.sessions[i].dying == 0.0 && self.sessions[i].home_kind == Some(HomeKind::Orbit)).collect();
         orb.sort_by(|&a, &b| {
             let (x, y) = (&self.sessions[a], &self.sessions[b]);
@@ -94,10 +95,12 @@ impl World {
         for (i, &o) in orb.iter().enumerate() {
             let s = &mut self.sessions[o];
             s.phi_target = i as f32 * PI / n.max(1) as f32;
-            s.r_target = k::ATOM_R + i as f32 * k::ATOM_STEP;
+            s.r_target = plan.radius(i, n);
+            s.share = i as f32 / n as f32;
             if s.fresh {
                 s.phi = s.phi_target;
                 s.r = s.r_target;
+                s.theta = plan.place(now, s.share).unwrap_or(s.theta);
             }
         }
         for s in &mut self.sessions {

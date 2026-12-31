@@ -8,6 +8,7 @@ use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_ui::backdrop::{BackdropExt, MENU};
+use orbiterm_ui::hand::{self, Looks, Pieces};
 use orbiterm_ui::line::CssFont;
 use orbiterm_ui::{c, ca, fmt, hair, icon, mono, scope, shape};
 use serde_json::Value;
@@ -37,6 +38,7 @@ pub fn badge(a: &Value, size: f32, font: f32) -> Div {
         .font_weight(FontWeight::EXTRA_BOLD)
         .text_size(u(font))
         .shadow(vec![BoxShadow { color: black().opacity(0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }])
+        .when(hand::own(), |d| d.shadow(Vec::new()).as_face(hue_color(a["hue"].as_str().unwrap_or_default())))
         .child(a["initial"].as_str().unwrap_or("?").to_owned())
 }
 
@@ -151,7 +153,7 @@ fn window_row(name: &'static str, window: &Value) -> Option<Div> {
             .py(u(2.0))
             .css_font(mono(), 12.0)
             .child(div().flex_none().w(u(56.0)).text_color(c("dim")).child(t(name)))
-            .child(div().flex_1().h(u(5.0)).rounded(u(3.0)).overflow_hidden().bg(ca("dim2", 0.9)).child(div().h_full().rounded_l(u(3.0)).w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color)))
+            .child(div().flex_1().h(u(hand::either(5.0, 8.0))).rounded(u(3.0)).overflow_hidden().when(!hand::own(), |d| d.bg(ca("dim2", 0.9))).child(hand::bar(l.unwrap_or(0.0) as f32 / 100.0, color, hand::RAIL).unwrap_or_else(|| div().h_full().rounded_l(u(3.0)).w(relative(l.unwrap_or(0.0) as f32 / 100.0)).bg(color).into_any_element())))
             .child(div().flex_none().w(u(41.6)).flex().justify_end().text_color(color).font_weight(FontWeight::BOLD).child(percent(l)))
             .child(div().flex_none().w(u(102.4)).whitespace_nowrap().text_color(c("txt3")).css_font(mono(), 11.0).children(when.map(|w| tp(if l == Some(0.0) { "accounts.fillsAgain" } else { "accounts.resets" }, &[("when", &w)])))),
     ))
@@ -166,8 +168,7 @@ fn account(a: &Value, usual: bool) -> Div {
         .flex_col()
         .pt(u(9.0))
         .pb(u(8.0))
-        .border_t_1()
-        .border_color(hair())
+        .map(|d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()) })
         .child(
             div()
                 .flex()
@@ -225,18 +226,18 @@ fn action(id: &'static str, svg: &'static str, text: String, sub: Option<String>
         .py(u(4.0))
         .rounded(u(6.0))
         .cursor(shape::pointer())
-        .text_color(c("accent-soft"))
-        .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+        .text_color(c(hand::either("accent-soft", "sky")))
+        .hover(|s| if hand::own() { s.as_picked() } else { s.bg(hand::touch(0.12)).text_color(c("hi")) })
         .tab_index(0)
-        .focus_visible(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+        .focus_visible(|s| s.bg(hand::touch(0.12)).text_color(c("hi")))
         .role(Role::Button)
         .aria_label(text.clone())
         .on_click(cx.listener(move |_, _, window, cx| {
             cx.emit(DismissEvent);
             window.defer(cx, move |window, cx| if add { crate::add_claude_account(window, cx) } else { crate::open_settings(Some("claude"), window, cx) });
         }))
-        .child(icon(svg, 14.0 / orbiterm_ui::TEXT, c("accent-soft")))
-        .child(div().flex().flex_col().child(text).children(sub.map(|s| div().text_color(c("txt3")).text_size(u(11.0)).child(s))))
+        .child(icon(svg, hand::either(14.0, 16.0) / orbiterm_ui::TEXT, c(hand::either("accent-soft", "sky"))))
+        .child(div().flex().flex_col().when(hand::own(), |d| d.flex_1().min_w_0()).child(text).children(sub.map(|s| div().text_color(c("txt3")).text_size(u(11.0)).child(s))))
 }
 
 impl Render for AccountsPopover {
@@ -261,12 +262,13 @@ impl Render for AccountsPopover {
             .pb(u(8.0))
             .rounded(u(12.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(c("surface").opacity(0.96))
             .shadow(vec![
                 BoxShadow { color: black().opacity(0.6), offset: point(px(0.0), px(14.0)), blur_radius: px(36.0), spread_radius: px(0.0), inset: false },
                 BoxShadow { color: ca("accent", 0.18), offset: point(px(0.0), px(0.0)), blur_radius: px(18.0), spread_radius: px(0.0), inset: false },
             ])
+            .when(hand::own(), |d| d.shadow(Vec::new()).as_float())
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))
@@ -277,11 +279,11 @@ impl Render for AccountsPopover {
                     .items_end()
                     .justify_between()
                     .mb(u(4.0))
-                    .child(shape::spaced(&shape::upper(&t("accounts.limits.title")), 0.14).css_font(mono(), 11.0).font_weight(FontWeight::BOLD).text_color(c("accent")))
+                    .child(shape::spaced(&shape::upper(&t("accounts.limits.title")), 0.14).css_font(mono(), 11.0).font_weight(FontWeight::BOLD).text_color(hand::heading(c("accent"))))
                     .when(seen > 0.0, |d| d.child(div().mb(u(1.0)).text_color(c("txt3")).css_font(sans(), 11.0).child(tp("accounts.asOf", &[("time", &fmt::hour(seen))])))),
             )
             .children(blocks)
-            .child(div().mt(u(2.0)).pt(u(4.0)).border_t_1().border_color(hair()).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false, cx)))
+            .child(div().mt(u(2.0)).pt(u(4.0)).map(|d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()) }).flex().flex_col().child(add).child(action("pop-manage", mine::DIAL, t("accounts.manage"), None, false, cx)))
             .backdrop(MENU.0, MENU.1, u(12.0));
         // The bar it hangs from is drawn with the dashboard's em; this is measured in the page's own.
         scope::base(pop)

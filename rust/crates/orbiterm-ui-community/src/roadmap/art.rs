@@ -3,9 +3,10 @@
 use crate::common::{letter, upper};
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::hand::{self, Looks, Pieces, either};
 use orbiterm_ui::line::CssFont;
 use orbiterm_ui::shape::spaced;
-use orbiterm_ui::{c, ca, em, icon, lit, tagged};
+use orbiterm_ui::{c, em, icon, lit, tagged};
 
 macro_rules! ic {
     ($name:ident, $view:literal, $width:literal, $body:literal) => {
@@ -44,9 +45,9 @@ ic!(HP_OFF_TRACK_X, "0 0 16 16", "1.6", r#"<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4
 /// The tick in a box (css draws it with two borders, turned).
 pub const TICK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="#000" stroke-width="2"><path d="M3.55 8.21 7.09 11.74 13.45 5.38"/></svg>"##;
 
-/// The roadmap's `--read`: the system's font, whatever the interface's is.
+/// The roadmap's `--read`: the system's font, whatever the interface's is, but the theme's one face where it has only one.
 pub fn read_font() -> SharedString {
-    orbiterm_ui::shape::family_of("system")
+    if hand::own() { orbiterm_ui::mono() } else { orbiterm_ui::shape::family_of("system") }
 }
 
 /// A size in the web page's pixels, in em of the app's text (12.5 px), so it grows with the text setting.
@@ -94,13 +95,15 @@ pub fn rich(text: &str, values: &[(&str, &str)], look: &Look) -> Div {
 
 /// The small label over a title, in capitals (`.bld-lbl`).
 pub fn label(text: &str) -> Div {
-    div().text_color(c("accent")).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::BOLD).child(spaced(&upper(text), 0.06))
+    let wide = if hand::blocks() { 0.16 } else { 0.06 };
+    div().text_color(hand::heading(c("accent"))).css_font(orbiterm_ui::mono(), 12.0).font_weight(FontWeight::BOLD).child(spaced(&upper(text), wide))
 }
 
 /// A status icon at `size` px in a colour. Shipped is a disc with the check cut out of it.
 pub fn status_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
-    let one = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).into_any_element();
+    let one = |svg: &'static str| icon(svg, either(size, 16.0) / orbiterm_ui::TEXT, color).into_any_element();
     match kind {
+        _ if hand::own() && !matches!(kind, "vote" | "open" | "build" | "review") => one(CHECK),
         "vote" => one(ST_VOTE),
         "open" => one(ST_OPEN),
         "build" => one(ST_BUILD),
@@ -121,16 +124,19 @@ pub fn status_color(kind: &str) -> Hsla {
         "build" => c("amber"),
         "review" => c("violet"),
         "shipped" => c("green"),
+        _ if hand::own() => c("sky"),
         _ => c("txt3"),
     }
 }
 
 /// A health icon at `size` px, lit with a group "seg" it stands in.
 pub fn health_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
-    let lit = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).group_hover("seg", |s| s.text_color(c("hi")));
+    let size = either(size, if size < 14.0 { 8.0 } else { 16.0 });
+    let lit = |svg: &'static str| icon(svg, size / orbiterm_ui::TEXT, color).group_hover("seg", |s| s.text_color(either(c("hi"), hand::on())));
     let one = |svg: &'static str| lit(svg).into_any_element();
     match kind {
         "at_risk" => one(HP_AT_RISK),
+        "off_track" if hand::own() => one(HP_OFF_TRACK_X),
         "off_track" => div()
             .relative()
             .flex_none()
@@ -145,9 +151,9 @@ pub fn health_icon(kind: &str, size: f32, color: Hsla) -> AnyElement {
 /// The health's colour (`[data-h]` --hc).
 pub fn health_color(kind: &str) -> Hsla {
     match kind {
-        "at_risk" => c("accent-soft"),
-        "off_track" => c("accent"),
-        _ => c("txt2"),
+        "at_risk" => either(c("accent-soft"), c("amber")),
+        "off_track" => either(c("accent"), hand::letters(c("red"))),
+        _ => either(c("txt2"), c("green")),
     }
 }
 
@@ -168,7 +174,8 @@ pub fn person_av(name: &str, size: f32, picture: Option<&str>, you: bool, cx: &m
         .font_weight(FontWeight::BOLD)
         .text_size(p(size * 0.45))
         .when(you, |d| d.bg(c("accent")).text_color(c("ink")))
-        .when(!you, |d| d.bg(ca("accent", 0.18)).text_color(c("accent-soft")))
+        .when(!you, |d| d.bg(orbiterm_ui::hand::wash(0.18)).text_color(c("accent-soft")))
+        .when(hand::own(), |d| d.as_face(if you { hand::on() } else { orbiterm_ui::line() }).text_color(if you { hand::on() } else { c("txt2") }))
         .when(pic.is_some(), |d| d.text_color(gpui::transparent_black()))
         .child(letter)
         .when_some(pic, |d, pic| d.child(img(pic).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Cover)))
@@ -176,7 +183,7 @@ pub fn person_av(name: &str, size: f32, picture: Option<&str>, you: bool, cx: &m
 
 /// The dashed circle of "nobody yet".
 pub fn nobody(size: f32) -> Div {
-    div().flex_none().size(p(size)).rounded_full().border_dashed().border_color(c("txt3")).border(px(1.5))
+    div().flex_none().size(p(size)).rounded_full().border_dashed().border_color(either(c("txt3"), orbiterm_ui::line())).border(px(either(1.5, 1.0)))
 }
 
 /// The page's buttons (`.bld-btn`): in a frame, filled, filled but not to be used now, only words.
@@ -209,6 +216,7 @@ pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: B
         .font_weight(FontWeight::SEMIBOLD)
         .aria_label(label.clone())
         .map(|d| match kind {
+            _ if hand::own() => own_button(d, kind),
             Btn::Filled => {
                 d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).hover(|s| s.border_color(lit(c("accent"), 1.08)).bg(lit(c("accent"), 1.08)).text_color(lit(c("ink"), 1.08)))
             }
@@ -219,17 +227,32 @@ pub fn bld_btn(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: B
                 d.border_color(gpui::transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi")))
             }
             Btn::Framed => {
-                d.border_color(ca("accent", 0.5)).text_color(c("accent-soft")).hover(|s| s.border_color(c("accent")).bg(ca("accent", 0.08)).text_color(c("hi")))
+                d.border_color(orbiterm_ui::hand::rim(0.5)).text_color(c("accent-soft")).hover(|s| s.border_color(c("accent")).bg(orbiterm_ui::hand::touch(0.08)).text_color(c("hi")))
             }
         })
         .when(!label.is_empty(), |d| d.child(label))
 }
 
+/// The page's buttons in the two themes that have their own.
+fn own_button(b: Stateful<Div>, kind: Btn) -> Stateful<Div> {
+    let b = b.font_weight(FontWeight::BOLD).text_color(c("txt2"));
+    match kind {
+        Btn::Filled => b.as_main_key().hover(|s| s.as_main_key_over()),
+        Btn::FilledOff => hand::resting(b).cursor_default(),
+        Btn::Plain => b.border_0().hover(|s| s.as_key_over()),
+        Btn::Framed => b.as_key().hover(|s| s.as_key_over()),
+    }
+}
+
 /// The same with its icon in front of the words.
 pub fn bld_icon(id: impl Into<ElementId>, ic: &'static str, label: impl Into<SharedString>, primary: bool) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let mark = icon(ic, 16.0 / orbiterm_ui::TEXT, c(if primary { "ink" } else { "accent-soft" }));
-    bld_btn(id, "", if primary { Btn::Filled } else { Btn::Framed }).aria_label(label.clone()).child(if primary { mark } else { mark.group_hover("btn", |s| s.text_color(c("hi"))) }).child(label)
+    let (rest, over) = match primary {
+        true => (either(c("ink"), hand::main_ink()), either(c("ink"), hand::main_ink_over())),
+        false => (either(c("accent-soft"), c("txt2")), either(c("hi"), hand::on())),
+    };
+    let mark = icon(ic, 16.0 / orbiterm_ui::TEXT, rest).group_hover("btn", move |s| s.text_color(over));
+    bld_btn(id, "", if primary { Btn::Filled } else { Btn::Framed }).aria_label(label.clone()).child(mark).child(label)
 }
 
 /// The same, but one that can't be used now.

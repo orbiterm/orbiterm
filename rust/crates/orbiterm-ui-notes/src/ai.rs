@@ -2,7 +2,7 @@
 
 use crate::aibar::clock;
 use crate::host::host;
-use crate::pop::tip_at;
+use crate::pop::{parted, tip_at};
 use crate::state::{self, NotesEvent};
 use crate::trust::mach;
 use crate::{c, ca, glyph, pt, window};
@@ -11,6 +11,7 @@ use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_notes::ai::{self, Mode, TOOLS};
 use orbiterm_ui::backdrop::BackdropExt;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::menu::ButtonPlace;
 use orbiterm_ui::{ask, ease, motion, shape};
 use std::cell::Cell;
@@ -86,6 +87,13 @@ pub(crate) fn chip(open: bool, cx: &App) -> Stateful<Div> {
         Mode::Write => (c("accent"), ca("accent", 0.18), c("hi")),
     };
     let place = ButtonPlace::default();
+    let own = hand::own();
+    let (edge, ground, ink) = match m {
+        _ if !own => (edge, ground, ink),
+        Mode::Off => (transparent_black(), transparent_black(), c("txt2")),
+        Mode::Read => (transparent_black(), transparent_black(), c("sky")),
+        Mode::Write => (transparent_black(), transparent_black(), c("accent")),
+    };
     div()
         .id("notes-ai")
         .relative()
@@ -101,10 +109,14 @@ pub(crate) fn chip(open: bool, cx: &App) -> Stateful<Div> {
         .border_color(edge)
         .bg(ground)
         .text_color(ink)
+        .when(own, |d| if open { d.as_chosen() } else { d.as_key() }.font_weight(FontWeight::BOLD))
         .whitespace_nowrap()
         .cursor(shape::pointer())
         .transition(motion::ms(200).calm())
-        .hover(|s| {
+        .hover(move |s| {
+            if own {
+                return if open { s } else { s.as_key_over() };
+            }
             let s = s.border_color(c("accent")).text_color(c("hi"));
             if open { s } else { s.shadow(crate::glow(0.35)) }
         })
@@ -112,10 +124,13 @@ pub(crate) fn chip(open: bool, cx: &App) -> Stateful<Div> {
         .aria_label(label)
         .aria_expanded(open)
         .tooltip(tip_at(place, tip))
-        .child(glyph::sign(glyph::GEAR, 14.0).when(m == Mode::Write, |d| d.text_color(c("accent"))))
+        .child(glyph::sign(glyph::GEAR, if own { 16.0 } else { 14.0 }).when(m == Mode::Write && !own, |d| d.text_color(c("accent"))))
         .child(word("chip", m))
         .when(asked.is_some(), |d| {
             // An AI asked and was refused: one quiet dot.
+            if own {
+                return d.child(div().absolute().top(pt(-3.0)).right(pt(-3.0)).size(pt(7.0)).bg(c("warn")));
+            }
             let around = vec![BoxShadow::new(px(0.0), px(0.0), c("panel")).spread_radius(pt(2.0)), BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.8)).blur_radius(pt(8.0))];
             d.child(div().absolute().top(pt(-5.0)).right(pt(-5.0)).size(pt(8.0)).rounded_full().bg(c("accent")).shadow(around))
         })
@@ -261,13 +276,14 @@ impl AiCard {
                         .rounded(pt(5.0))
                         .border_1()
                         .border_color(c("accent"))
-                        .bg(ca("accent", 0.08))
+                        .bg(hand::wash(0.08))
                         .text_color(c("accent-soft"))
                         .text_size(pt(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .role(Role::Button)
                         .aria_label(label.clone())
-                        .map(|b| if self.connecting { b.opacity(0.55) } else { b.cursor(shape::pointer()).hover(|s| s.bg(c("accent")).text_color(c("ink"))).on_click(cx.listener(|card, _, window, cx| card.connect(window, cx))) })
+                        .when(hand::own(), |b| b.border_color(transparent_black()).text_color(c("accent")).as_key())
+                        .map(|b| if self.connecting { b.opacity(0.55) } else { b.cursor(shape::pointer()).hover(|s| if hand::own() { s.as_key_over() } else { s.bg(c("accent")).text_color(c("ink")) }).on_click(cx.listener(|card, _, window, cx| card.connect(window, cx))) })
                         .child(label)
                         .into_any_element(),
                 );
@@ -275,44 +291,43 @@ impl AiCard {
             }
         };
         let out = d.is_some_and(|d| !d.found && !d.connected);
-        Some(row(glyph::DESK, "Claude Desktop".into(), sub, right).when(out, |d| d.opacity(0.6)).border_t_1().border_color(crate::hair()))
+        Some(parted(row(glyph::DESK, "Claude Desktop".into(), sub, right).when(out, |d| d.opacity(0.6))))
     }
 }
 
 fn pill(m: Mode) -> Div {
+    if hand::own() {
+        return div().flex_none().text_size(pt(11.0)).font_weight(FontWeight::BOLD).text_color(c(["txt3", "sky", "accent"][m as usize])).child(word("pill", m));
+    }
     let p = div().flex().flex_none().items_center().h(pt(20.0)).px(pt(8.0)).rounded(pt(10.0)).border_1().text_size(pt(11.0)).font_weight(FontWeight::BOLD).child(word("pill", m));
     match m {
         Mode::Off => p.border_color(crate::line()).text_color(c("dim")),
-        Mode::Read => p.border_color(transparent_black()).bg(ca("accent", 0.16)).text_color(c("accent-soft")),
+        Mode::Read => p.border_color(transparent_black()).bg(hand::wash(0.16)).text_color(c("accent-soft")),
         Mode::Write => p.border_color(transparent_black()).bg(c("accent")).text_color(c("ink")),
     }
 }
 
 fn link(id: &'static str, label: String) -> Stateful<Div> {
+    if hand::own() {
+        return div().id(id).flex_none().text_color(c("sky")).cursor(shape::pointer()).hover(|s| s.text_color(hand::on())).role(Role::Button).aria_label(label.clone()).child(label);
+    }
     div().id(id).flex_none().text_color(c("accent-soft")).cursor(shape::pointer()).hover(|s| s.text_color(c("hi")).underline()).role(Role::Button).aria_label(label.clone()).child(label)
 }
 
 /// Who can use the notes: an icon, a name with a line under it, and what they may do.
 fn row(sign: char, name: String, sub: Div, right: Option<AnyElement>) -> Div {
+    let icon = div().flex().flex_none().items_center().justify_center();
+    let icon = if hand::own() {
+        icon.text_color(c("sky")).child(glyph::sign(sign, 16.0))
+    } else {
+        icon.size(pt(32.0)).rounded(pt(8.0)).border_1().border_color(ca("accent", 0.25)).bg(ca("accent", 0.1)).text_color(c("accent-soft")).child(glyph::sign(sign, 15.0))
+    };
     div()
         .flex()
         .items_center()
         .gap(pt(10.0))
         .py(pt(6.0))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .size(pt(32.0))
-                .rounded(pt(8.0))
-                .border_1()
-                .border_color(ca("accent", 0.25))
-                .bg(ca("accent", 0.1))
-                .text_color(c("accent-soft"))
-                .child(glyph::sign(sign, 15.0)),
-        )
+        .child(icon)
         .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).line_height(relative(1.3)).child(name)).child(sub))
         .children(right)
 }
@@ -324,7 +339,8 @@ fn small(s: String) -> Div {
 
 /// The title of a part of the card.
 fn head(key: &str) -> Div {
-    div().mt(pt(14.0)).mb(pt(4.0)).pt(pt(12.0)).border_t_1().border_color(crate::hair()).text_size(pt(11.0)).line_height(pt(11.0)).font_weight(FontWeight::BOLD).font_family(orbiterm_ui::mono()).text_color(c("txt3")).child(shape::spaced(&shape::upper(&t(key)), 0.12))
+    let (color, wide) = if hand::own() { ("amber", 0.04) } else { ("txt3", 0.12) };
+    parted(div().mt(pt(14.0)).mb(pt(4.0)).pt(pt(12.0))).text_size(pt(11.0)).line_height(pt(11.0)).font_weight(FontWeight::BOLD).font_family(orbiterm_ui::mono()).text_color(c(color)).child(shape::spaced(&shape::upper(&t(key)), wide))
 }
 
 /// An AI asked for more than it may have.
@@ -337,10 +353,10 @@ fn asked_for((by, need, at): (String, String, f64)) -> Div {
         .px(pt(10.0))
         .py(pt(8.0))
         .border_1()
-        .border_color(ca("accent", 0.35))
+        .border_color(hand::either(ca("accent", 0.35), c("warn")))
         .rounded(pt(6.0))
-        .bg(ca("accent", 0.12))
-        .child(div().w(pt(16.0)).flex_none().text_color(c("accent")).child(glyph::sign(glyph::SPARKLE, 14.0).line_height(pt(20.0))))
+        .bg(hand::either(ca("accent", 0.12), transparent_black()))
+        .child(div().w(pt(16.0)).flex_none().text_color(c(hand::either("accent", "warn"))).child(glyph::sign(glyph::SPARKLE, 14.0).line_height(pt(20.0))))
         .child(
             div()
                 .flex_1()
@@ -368,9 +384,9 @@ fn abilities(m: Mode) -> [Stateful<Div>; 4] {
             .flex()
             .gap(pt(8.0))
             .py(pt(2.5))
-            .text_color(c(if yes { "txt" } else { "dim" }))
+            .text_color(c(if yes { "txt" } else { hand::either("dim", "txt3") }))
             .transition(motion::ms(200).calm())
-            .child(mark(if yes { glyph::TICK } else { glyph::DASH }, 14.0, if yes { "accent" } else { "faint" }))
+            .child(mark(if yes { glyph::TICK } else { glyph::DASH }, hand::either(14.0, 16.0), if yes { "accent" } else { hand::either("faint", "txt3") }))
             .child(div().flex_1().min_w_0().child(text))
     })
 }
@@ -379,7 +395,7 @@ fn abilities(m: Mode) -> [Stateful<Div>; 4] {
 fn how_to_hide() -> Div {
     let how = tp("notes.ai.hide.how", &[("icon", "\u{1}")]);
     let (before, after) = how.split_once('\u{1}').unwrap_or((&how, ""));
-    let key = div().flex().flex_none().items_center().justify_center().size(pt(18.0)).mx(pt(2.0)).mt(pt(3.0)).border_1().border_color(crate::line()).rounded(pt(4.0)).text_color(c("hi")).child(glyph::sign(glyph::EYE, 12.0));
+    let key = div().flex().flex_none().items_center().justify_center().size(pt(18.0)).mx(pt(2.0)).mt(pt(3.0)).border_1().border_color(crate::line()).rounded(pt(4.0)).text_color(c("hi")).when(hand::own(), |d| d.border_color(transparent_black()).text_color(c("txt")).as_key()).child(glyph::sign(glyph::EYE, 12.0));
     // (Words of their own, so the line breaks where it must and the key stays among them.)
     let words = |s: &str| s.split_whitespace().map(|w| div().mr(pt(4.0)).child(w.to_owned())).collect::<Vec<_>>();
     div().flex().flex_wrap().items_start().children(words(before)).child(key.mr(pt(5.5))).children(words(after))
@@ -387,6 +403,10 @@ fn how_to_hide() -> Div {
 
 /// A light that runs under the answer clicked, while the question is up.
 fn waiting() -> AnyElement {
+    if hand::own() {
+        let line = div().absolute().left(relative(0.2)).right(relative(0.2)).bottom(pt(3.0)).h(px(1.0));
+        return line.with_animation("ai-wait", Animation::new(Duration::from_secs(1)).repeat().with_max_fps(4.0), |d, t| if t < 0.5 { d.bg(c("amber")) } else { d }).into_any_element();
+    }
     let line = div().absolute().left(relative(0.2)).right(relative(0.2)).bottom(pt(2.0)).h(pt(2.0)).rounded(pt(1.0)).overflow_hidden();
     line.with_animation("ai-wait", Animation::new(Duration::from_secs(1)).repeat().with_max_fps(30.0), |d, k| {
         let half = |from: f32, a: Hsla, b: Hsla| div().absolute().top_0().bottom_0().left(relative(from)).w(relative(0.5)).bg(linear_gradient(90.0, linear_color_stop(a, 0.0), linear_color_stop(b, 1.0)));
@@ -453,9 +473,14 @@ impl AiCard {
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
                 .relative()
                 .transition(motion::ms(200).only(&[Fading::Text]))
-                .map(|d| if on { d.text_color(c("ink")) } else { d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))) })
+                .map(|d| match (on, hand::own()) {
+                    (true, true) => d.as_chosen(),
+                    (false, true) => d.text_color(c("txt2")).hover(|s| s.text_color(hand::on())),
+                    (true, false) => d.text_color(c("ink")),
+                    (false, false) => d.text_color(c("txt3")).hover(|s| s.text_color(c("hi"))),
+                })
                 .when(self.picked == Some(to), |d| d.child(waiting()))
-                .when(focused && self.at == to, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("hi")).spread_radius(pt(1.5)).inset()]))
+                .when(focused && self.at == to, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), hand::either(c("hi"), hand::on())).spread_radius(pt(hand::either(1.5, 1.0))).inset()]))
                 .on_click(cx.listener(move |card, _, window, cx| card.pick(to, window, cx)))
                 .child(label)
         })
@@ -485,9 +510,9 @@ impl AiCard {
                 .role(Role::Button)
                 .aria_label(text.clone())
                 .text_color(c("txt3"))
-                .hover(|s| s.text_color(c("hi")))
+                .hover(|s| s.text_color(hand::either(c("hi"), hand::on())))
                 .on_click(self.away(move |_, cx| window::show(&id, cx), cx))
-                .child(div().flex_none().text_color(c("accent")).child(glyph::sign(glyph::SPARKLE, 12.0).line_height(relative(1.4))))
+                .child(div().flex_none().text_color(c(hand::either("accent", "amber"))).child(glyph::sign(glyph::SPARKLE, hand::either(12.0, 16.0)).line_height(relative(1.4))))
                 .child(div().flex_1().min_w_0().child(text)),
         )
     }
@@ -545,22 +570,23 @@ impl Render for AiCard {
             .pb(pt(12.0))
             .rounded(pt(10.0))
             .border_1()
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(crate::pop::ground())
             .shadow(light)
-            .text_size(pt(13.0))
+            .as_float()
+            .text_size(pt(hand::either(13.0, 12.0)))
             .line_height(relative(1.4))
             .text_color(c("txt"))
             .font_family(shape::sans())
             .font_weight(FontWeight::NORMAL)
             .whitespace_normal()
-            .child(div().text_size(pt(15.0)).line_height(relative(1.3)).font_weight(FontWeight(650.0)).text_color(c("hi")).child(t("notes.ai.title")))
+            .child(div().text_size(pt(hand::either(15.0, 13.0))).line_height(relative(1.3)).font_weight(FontWeight(650.0)).text_color(hand::heading(c("hi"))).child(t("notes.ai.title")))
             .children(asked.map(asked_for))
             .child(div().mt(pt(12.0)).mb(pt(7.0)).text_color(c("txt2")).child(t("notes.ai.question")))
             .child(
-                div().flex_none().h(pt(28.0)).p(pt(2.0)).border_1().border_color(ca("accent", 0.45)).rounded(pt(7.0)).child(div().relative().flex().size_full().child(self.thumb(m, shares)).children(answers)),
+                div().flex_none().h(pt(28.0)).p(pt(hand::either(2.0, 0.0))).border_1().border_color(hand::rim(0.45)).rounded(pt(7.0)).as_field().child(div().relative().flex().size_full().children((!hand::own()).then(|| self.thumb(m, shares))).children(answers)),
             )
-            .when(!self.say.is_empty(), |d| d.child(div().id("ai-say").role(Role::Status).aria_label(self.say.clone()).mt(pt(6.0)).min_h(pt(16.0)).text_size(pt(12.0)).text_color(c("accent-soft")).child(self.say.clone())))
+            .when(!self.say.is_empty(), |d| d.child(div().id("ai-say").role(Role::Status).aria_label(self.say.clone()).mt(pt(6.0)).min_h(pt(16.0)).text_size(pt(12.0)).text_color(c(hand::either("accent-soft", "amber"))).child(self.say.clone())))
             .child(
                 div()
                     .mt(pt(10.0))
@@ -582,7 +608,7 @@ impl Render for AiCard {
             .child(how_to_hide())
             .child(small(format!("{} {hidden}", t("notes.ai.hide.rule"))).line_height(relative(1.4)).mt(pt(2.0)))
             .when(last.is_some() || privacy.is_some(), |d| {
-                d.child(div().flex().flex_wrap().items_center().gap_x(pt(12.0)).gap_y(pt(6.0)).mt(pt(12.0)).pt(pt(10.0)).border_t_1().border_color(crate::hair()).text_size(pt(12.0)).children(last).children(privacy))
+                d.child(parted(div().flex().flex_wrap().items_center().gap_x(pt(12.0)).gap_y(pt(6.0)).mt(pt(12.0)).pt(pt(10.0))).text_size(pt(12.0)).children(last).children(privacy))
             })
             .with_animation("notes-ai-in", Animation::new(Duration::from_millis(180)).with_easing(crate::pop::out), |d, k| d.opacity(k))
             .backdrop(16.0, 1.4, pt(10.0))
@@ -627,7 +653,7 @@ pub(crate) fn hint_card(narrow: bool, yes: impl Fn(&ClickEvent, &mut Window, &mu
     let words = div()
         .min_w_0()
         .font_family(shape::sans())
-        .child(div().text_size(pt(13.0)).line_height(relative(1.3)).font_weight(FontWeight(650.0)).text_color(c("hi")).child(t("notes.ai.hint.title")))
+        .child(div().text_size(pt(13.0)).line_height(relative(1.3)).font_weight(FontWeight(650.0)).text_color(c(hand::either("hi", "amber"))).child(t("notes.ai.hint.title")))
         .child(div().mt(pt(2.0)).text_size(pt(12.0)).line_height(relative(1.45)).text_color(c("txt2")).child(t("notes.ai.hint.body")));
     let later = div()
         .id("ai-hint-no")
@@ -637,7 +663,7 @@ pub(crate) fn hint_card(narrow: bool, yes: impl Fn(&ClickEvent, &mut Window, &mu
         .px(pt(6.0))
         .text_color(c("txt3"))
         .cursor(shape::pointer())
-        .hover(|s| s.text_color(c("hi")).underline())
+        .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.text_color(c("hi")).underline() })
         .role(Role::Button)
         .aria_label(t("notes.ai.hint.no"))
         .on_click(no)
@@ -653,9 +679,9 @@ pub(crate) fn hint_card(narrow: bool, yes: impl Fn(&ClickEvent, &mut Window, &mu
         .px(pt(12.0))
         .py(pt(10.0))
         .border_1()
-        .border_color(ca("accent", 0.35))
+        .border_color(hand::either(ca("accent", 0.35), crate::hair()))
         .rounded(pt(6.0))
-        .bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.02), 0.78)))
+        .when(!hand::own(), |d| d.bg(linear_gradient(100.0, linear_color_stop(ca("accent", 0.14), 0.0), linear_color_stop(ca("accent", 0.02), 0.78))))
         .child(orb())
         .map(|d| {
             // In a narrow page the answers go under the words.
@@ -671,6 +697,9 @@ pub(crate) fn hint_card(narrow: bool, yes: impl Fn(&ClickEvent, &mut Window, &mu
 
 /// The glowing ball the hint's sparkle is in.
 fn orb() -> Div {
+    if hand::own() {
+        return div().flex_none().text_color(c("amber")).child(glyph::sign(glyph::SPARKLE_FULL, 24.0));
+    }
     let stop = |at: &str, color: Hsla, a: f32| {
         let c = color.to_rgb();
         format!(r#"<stop offset="{at}" stop-color="rgb({},{},{})" stop-opacity="{a}"/>"#, (c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8)

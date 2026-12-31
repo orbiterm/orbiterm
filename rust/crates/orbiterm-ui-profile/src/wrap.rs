@@ -4,17 +4,22 @@
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes;
+use orbiterm_ui::shape::{Hand, hand, hand_of};
 use std::panic::Location;
 
-/// Runs `draw` in this theme (an unknown one: the first of the list, as the original does) and puts the shown one back.
+/// Runs `draw` in this theme (an unknown one: the first of the list, as the original does) and puts the shown one back. A theme
+/// that draws all in its own hand gives and takes only the colours.
 pub fn in_theme<R>(id: Option<&str>, draw: impl FnOnce() -> R) -> R {
-    let kept = themes::current().spec.id.clone();
-    let Some(id) = id.filter(|id| *id != kept) else { return draw() };
-    if !themes::preview(id) {
+    let kept = themes::current();
+    let Some(id) = id.filter(|id| *id != kept.spec.id) else { return draw() };
+    let mine = hand() != Hand::Usual;
+    if mine || hand_of(id) != Hand::Usual {
+        themes::show(themes::dressed(id, mine));
+    } else if !themes::preview(id) {
         themes::preview(&themes::all()[0].spec.id);
     }
     let out = draw();
-    themes::preview(&kept);
+    themes::show(kept);
     out
 }
 

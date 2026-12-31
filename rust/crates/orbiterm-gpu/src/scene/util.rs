@@ -5,6 +5,42 @@ use std::sync::Arc;
 
 pub(crate) const BLIT_WGSL: &str = include_str!("blit.wgsl");
 
+/// What takes a while to make (pipelines): made on another thread the first time it is asked for. That thread says so when
+/// it is done (`Gpu::on_compiled`).
+pub(crate) struct Later<T> {
+    made: Option<T>,
+    coming: Option<std::sync::mpsc::Receiver<T>>,
+}
+
+impl<T> Default for Later<T> {
+    fn default() -> Self {
+        Later { made: None, coming: None }
+    }
+}
+
+impl<T: Send + 'static> Later<T> {
+    pub fn get(&mut self, gpu: &Arc<Gpu>, work: impl FnOnce(&Gpu) -> T + Send + 'static) -> Option<&T> {
+        if self.made.is_none() {
+            let coming = self.coming.get_or_insert_with(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let own = gpu.clone();
+                gpu.compile(
+                    move || work(&own),
+                    move |it| {
+                        let _ = tx.send(it);
+                    },
+                );
+                rx
+            });
+            self.made = coming.try_recv().ok();
+        }
+        self.made.as_ref()
+    }
+    pub fn made(&self) -> Option<&T> {
+        self.made.as_ref()
+    }
+}
+
 /// Blits one texture into another (used for mips and plain copies); pipelines per target format.
 pub(crate) struct Blit {
     module: wgpu::ShaderModule,

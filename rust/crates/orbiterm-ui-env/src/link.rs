@@ -11,6 +11,7 @@ use orbiterm_env::hub::PillKind;
 use orbiterm_env::kit::{self as ek, os_key};
 use orbiterm_env::link::{LinkModel, LinkState, Outcome, Phase, Preview};
 use orbiterm_env::streamer;
+use orbiterm_ui::hand::{self, Pieces};
 use orbiterm_ui::{c, ca, hair, layer, one_line, shape};
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ pub(crate) fn pane(m: &Arc<LinkModel>, scroll: &ScrollHandle, cx: &mut App) -> A
         (Phase::Done, Some(o)) => (done(&st, o), div().flex().justify_end().child(btn("link-close", t("env.invite.done.close"), if win { Kind::Primary } else { Kind::Second }, if win { Size::Lg } else { Size::Md }).click(on(m, |m| m.close())))),
         _ => (ask(m, &st, cx), foot(m, &st)),
     };
-    let content = wide(content.pt(r(if win { 2.0 } else { 2.5 })));
+    let content = wide(content.pt(r(if win { 2.0 } else { 2.5 })).when(hand::own(), |d| d.pb(r(1.5))));
     // The Mac's last page comes anew.
     let content = kit::anew("link-page", !win && st.phase == Phase::Done, Move::Out(0.24), |k, _| kit::rise(content, k).into_any_element());
     div()
@@ -64,7 +65,7 @@ pub(crate) fn pane(m: &Arc<LinkModel>, scroll: &ScrollHandle, cx: &mut App) -> A
         .size_full()
         .child(div().id("link-scroll").track_scroll(scroll).map(|d| if cfg!(windows) { d.flex_1() } else { d.flex_initial() }).min_h_0().overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::light()).child(content))
         // What scrolls under the answers fades into their ground.
-        .child(wide(foot.map(|d| if cfg!(windows) { d.pt(r(1.0)).pb(r(1.25)) } else { d.py(r(1.5)) })).flex_none().bg(kit::fade_in(kit::win_bottom(), 0.35)))
+        .child(wide(foot.map(|d| if cfg!(windows) { d.pt(r(1.0)).pb(r(1.25)) } else { d.py(r(1.5)) })).flex_none().relative().bg(kit::fade_in(kit::win_bottom(), 0.35)).children(hand::parting()))
         .into_any_element()
 }
 
@@ -72,13 +73,12 @@ fn ask(m: &Arc<LinkModel>, st: &LinkState, cx: &mut App) -> Div {
     let found = (st.candidates.len() > usize::from(cfg!(not(windows)))).then(|| kit::count("env.invite.folder.found", st.candidates.len()));
     div()
         .child(head(st, cx))
-        .child(section(t("env.invite.folder"), found))
-        .child(folder(m, st))
-        .when(st.linked_elsewhere, |d| d.child(warn(icons::WARN, t("env.invite.folder.linked"), c(if cfg!(windows) { "red-soft" } else { "amber" })).pt(r(0.5))))
+        .child(section(t("env.invite.folder"), found, folder(m, st)))
+        .when(st.linked_elsewhere, |d| d.child(warn(icons::WARN, t("env.invite.folder.linked"), c(if hand::own() { "red" } else if cfg!(windows) { "red-soft" } else { "amber" })).pt(r(0.5))))
         .when(st.root.is_some() && !st.previews.is_empty(), |d| {
-            d.child(section(t("env.invite.preview"), Some(t("env.invite.preview.note"))))
-                .when(st.asking && cfg!(not(windows)), |d| d.child(warn(icons::POINTING, t("env.invite.ask"), c("amber")).pb(r(0.625))))
-                .child(kit::card(st.previews.iter().enumerate().map(|(i, p)| preview(m, st, i, p)).collect()))
+            let asks = (st.asking && cfg!(not(windows))).then(|| warn(icons::POINTING, t("env.invite.ask"), c("amber")).pb(r(0.625)));
+            let list = kit::card(st.previews.iter().enumerate().map(|(i, p)| preview(m, st, i, p)).collect());
+            d.child(section_with(t("env.invite.preview"), Some(t("env.invite.preview.note")), asks, list))
         })
 }
 
@@ -86,16 +86,13 @@ fn warn(svg: &'static str, text: String, color: Hsla) -> Div {
     div().flex().gap(r(0.5)).px(r(0.25)).text_size(r(0.75)).text_color(color).child(div().pt(r(0.1)).child(ic(svg, os(0.75, 0.8), color))).child(div().flex_1().min_w_0().child(text))
 }
 
-fn section(title: String, trailing: Option<String>) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(r(0.75))
-        .px(r(0.25))
-        .pt(r(1.75))
-        .pb(r(0.625))
-        .child(kit::section(title, None, false, false).flex_1())
-        .children(trailing.map(|s| one_line(s).text_size(r(0.75)).text_color(c("txt3"))))
+fn section(title: String, trailing: Option<String>, list: impl Styled + IntoElement + 'static) -> Div {
+    section_with(title, trailing, None, list)
+}
+
+fn section_with(title: String, trailing: Option<String>, between: Option<Div>, list: impl Styled + IntoElement + 'static) -> Div {
+    let end = trailing.map(|s| one_line(s).text_size(r(0.75)).text_color(c("txt3")).into_any_element());
+    kit::listed(1.75, kit::section(title, None, false, false), end, between.map(IntoElement::into_any_element), list)
 }
 
 fn head(st: &LinkState, cx: &mut App) -> Div {
@@ -111,13 +108,13 @@ fn head(st: &LinkState, cx: &mut App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(div().flex().text_size(r(1.375)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(crate::track::tight(t("env.invite.title"), -0.02)))
-                .child(facts().pt(r(0.375)).child(kit::rich(&from, vec![kit::strong(&st.from.name, c("hi"))])).child(kit::dot()).children(counts(st).into_iter().take(if cfg!(windows) { 1 } else { 3 }))),
+                .child(div().flex().child(kit::title(t("env.invite.title"), 1.375, 1.0)))
+                .child(facts().pt(r(0.375)).child(kit::rich(&from, vec![kit::strong(&st.from.name, kit::name_ink())])).child(kit::dot()).children(counts(st).into_iter().take(if cfg!(windows) { 1 } else { 3 }))),
         )
 }
 
 fn facts() -> Div {
-    div().flex().flex_wrap().items_center().gap(r(0.875)).whitespace_nowrap().text_size(r(0.75)).text_color(c("txt2"))
+    div().flex().flex_wrap().items_center().gap(r(0.875)).whitespace_nowrap().text_size(r(0.75)).text_color(hand::either(c("txt2"), c("txt3")))
 }
 
 /// "**2** files · **12** variables".
@@ -132,7 +129,7 @@ fn counts(st: &LinkState) -> Vec<AnyElement> {
 
 // ---------- the folder ----------
 
-fn folder(m: &Arc<LinkModel>, st: &LinkState) -> AnyElement {
+fn folder(m: &Arc<LinkModel>, st: &LinkState) -> Stateful<Div> {
     if !st.searched {
         let row = div()
             .flex()
@@ -143,7 +140,7 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState) -> AnyElement {
             .map(|d| if cfg!(windows) { d.text_size(r(0.75)).text_color(c("txt3")) } else { d.text_color(c("txt2")) })
             .child(kit::spinner(0.875, c("txt3")))
             .child(t(&os_key("env.invite.folder.searching")));
-        return kit::card(vec![row.into_any_element()]).into_any_element();
+        return kit::card(vec![row.into_any_element()]).id("link-searching");
     }
     if st.candidates.is_empty() && st.root.is_none() {
         let row = div()
@@ -162,19 +159,19 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState) -> AnyElement {
                     .size(r(2.5))
                     .rounded(r(0.75))
                     .relative()
-                    .bg(ca("deep", 0.5))
-                    .child(kit::dashes(1.0, Some(0.75), c("faint"), [3.0, 2.5]).inset_0())
+                    .bg(hand::either(ca("deep", 0.5), transparent_black()))
+                    .child(kit::dashes(1.0, Some(0.75), hand::either(c("faint"), kit::hair2()), [3.0, 2.5]).inset_0())
                     .child(ic(icons::FOLDER, os(0.875, 1.0), c("txt3"))),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(t("env.invite.folder.none.title")))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(kit::name_ink()).child(t("env.invite.folder.none.title")))
                     .child(kit::spread(div(), 0.75, 15.0, 0.3, 1.45).pt(r(0.1875)).text_color(c("txt3")).child(t("env.invite.folder.none.text"))),
             )
             .child(btn("link-choose", t("env.invite.folder.choose"), Kind::Second, Size::Sm).icon(icons::FOLDER).click(choose_folder(m)));
-        return kit::card(vec![row.into_any_element()]).into_any_element();
+        return kit::card(vec![row.into_any_element()]).id("link-none");
     }
     let many = st.candidates.len() > 1;
     let mut rows: Vec<AnyElement> = Vec::new();
@@ -195,7 +192,7 @@ fn folder(m: &Arc<LinkModel>, st: &LinkState) -> AnyElement {
     }
     let other = btn("link-other", t("env.invite.folder.other"), Kind::Second, Size::Xs).icon(icons::FOLDER).off(st.phase != Phase::Choosing).click(choose_folder(m));
     rows.push(div().flex().justify_end().py(r(0.5)).px(r(0.75)).child(other).into_any_element());
-    kit::card(rows).id("link-folders").role(Role::RadioGroup).aria_label(t("env.invite.folder")).into_any_element()
+    kit::card(rows).id("link-folders").role(Role::RadioGroup).aria_label(t("env.invite.folder"))
 }
 
 /// One folder to pick: its path and why it is there, and whether it is the same repo.
@@ -215,21 +212,22 @@ fn option(m: &Arc<LinkModel>, st: &LinkState, i: usize, root: &str, same: Option
         .py(r(0.5))
         .pl(r(1.0))
         .pr(r(0.875))
-        .when(picked, |d| d.bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.16), 0.0), linear_color_stop(ca("accent", 0.04), 1.0))))
+        .when(picked && hand::own(), |d| d.as_your_row())
+        .when(picked && !hand::own(), |d| d.bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.16), 0.0), linear_color_stop(ca("accent", 0.04), 1.0))))
         .when(free, |d| {
             d.cursor(shape::pointer())
                 .tab_index(0)
-                .focus_visible(|s| s.bg(ca("accent", 0.2)))
-                .when(!picked, |d| d.hover(|s| s.bg(ca("txt", 0.045))))
+                .focus_visible(|s| s.bg(hand::touch(0.2)))
+                .when(!picked, |d| d.hover(|s| s.bg(hand::either(ca("txt", 0.045), hand::touch(0.0)))))
                 .on_click(on(m, move |m| m.choose(&to)))
         })
         .child(kit::radio(picked))
-        .child(ic(icons::FOLDER, os(0.8125, 0.9375), c("accent-soft")))
+        .child(ic(icons::FOLDER, os(0.8125, 0.9375), c(hand::either("accent-soft", "amber"))))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(kit::folder(shown).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+                .child(kit::folder(shown).font_weight(FontWeight::SEMIBOLD).text_color(if picked { hand::either(c("hi"), hand::on()) } else { hand::either(c("hi"), c("sky")) }))
                 .child(one_line(why).pt(r(0.1875)).text_size(r(0.75)).text_color(c("txt3"))),
         )
         .children(same.or(cfg!(windows).then_some(false)).map(|same| {
@@ -315,10 +313,9 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
             .px(r(0.625))
             .rounded(r(0.625))
             .border_1()
-            .border_color(ca("red", 0.3))
-            .bg(ca("red", 0.08))
+            .map(|d| if hand::own() { d.relative().border_color(transparent_black()).child(kit::dashes(1.0, None, c("red"), [3.0, 3.0])) } else { d.border_color(ca("red", 0.3)).bg(ca("red", 0.08)) })
             .text_size(r(0.75))
-            .child(ic(os(icons::SHIELD_WARN, icons::SHIELD), os(0.75, 0.875), c("red-soft")))
+            .child(ic(os(icons::SHIELD_WARN, icons::SHIELD), os(0.75, 0.875), c(hand::either("red-soft", "red"))))
             .child(div().flex_1().min_w_0().child(kit::rich(&tp("env.invite.preview.danger", &[("key", MARK[0])]), vec![kit::name_tag(&shown, true)])))
             .child(
                 div()
@@ -332,7 +329,7 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
                     .gap(r(0.375))
                     .rounded(r(0.3125))
                     .text_color(c("txt2"))
-                    .when(free, |d| d.cursor(shape::pointer()).tab_index(0).focus_visible(|s| s.bg(ca("accent", 0.2))).on_click(on(m, move |m| m.set_add(&path, &n, !ticked))))
+                    .when(free, |d| d.cursor(shape::pointer()).tab_index(0).focus_visible(|s| s.bg(hand::touch(0.2))).on_click(on(m, move |m| m.set_add(&path, &n, !ticked))))
                     .child(kit::tick(ticked, false))
                     .child(t("env.invite.preview.dangerAdd")),
             )
@@ -346,7 +343,7 @@ fn preview(m: &Arc<LinkModel>, st: &LinkState, i: usize, p: &Preview) -> AnyElem
                 .items_center()
                 .gap(r(0.5))
                 .child(ic(if p.creates { icons::DOC_IN } else { icons::DOC }, os(0.8125, 1.0), c("txt")))
-                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&p.path), c("hi"), c("hi"))))
+                .child(div().flex_1().min_w_0().child(kit::path(&streamer::alias_path(&p.path), hand::either(c("hi"), c("txt3")), kit::name_ink())))
                 .child(div().flex().flex_none().gap(r(0.375)).children(marks(p))),
         )
         .children(before)
@@ -458,7 +455,7 @@ fn done(st: &LinkState, o: &Outcome) -> Div {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(crate::track::tight(st.title.clone(), -0.025).text_size(r(1.75)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")))
+                        .child(kit::project_title(st.title.clone()))
                         .child(
                             div()
                                 .flex()
@@ -467,7 +464,7 @@ fn done(st: &LinkState, o: &Outcome) -> Div {
                                 .pt(r(0.5))
                                 .text_color(c("txt2"))
                                 .child(ic(icons::FOLDER, 0.75, c("txt2")))
-                                .child(kit::folder(streamer::folder_text(&o.root)).font_weight(FontWeight::MEDIUM)),
+                                .child(kit::folder(streamer::folder_text(&o.root)).font_weight(FontWeight::MEDIUM).when(hand::own(), |d| d.text_color(c("sky")))),
                         )
                         .child(facts().pt(r(0.875)).children(counts(st)).children(role)),
                 ),
@@ -499,8 +496,8 @@ fn added_band(o: &Outcome) -> Div {
         .px(r(1.0))
         .rounded(r(0.875))
         .border_1()
-        .border_color(ca("accent", 0.4))
-        .bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.2), 0.0), linear_color_stop(ca("accent", 0.05), 1.0)))
+        .border_color(hand::either(ca("accent", 0.4), c("accent")))
+        .when(!hand::own(), |d| d.bg(linear_gradient(90.0, linear_color_stop(ca("accent", 0.2), 0.0), linear_color_stop(ca("accent", 0.05), 1.0))))
         .shadow(vec![kit::shade(ca("accent", 0.12), 0.0, 2.0)])
         .child(
             div()
@@ -510,15 +507,17 @@ fn added_band(o: &Outcome) -> Div {
                 .justify_center()
                 .size(r(2.25))
                 .rounded_full()
-                .bg(c("accent"))
-                .shadow(vec![kit::shade(ca("accent", 0.6), 0.0, 1.25)])
-                .child(ic(icons::CHECK_HEAVY, 1.0, c("ink"))),
+                .map(|d| if hand::characters() {
+                    d.child(ic(icons::CHECK_HEAVY, 1.5, c("accent")))
+                } else {
+                    d.bg(c("accent")).shadow(vec![kit::shade(ca("accent", 0.6), 0.0, 1.25)]).child(ic(icons::CHECK_HEAVY, 1.0, c("ink")))
+                }),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .child(one_line(tp("env.invite.done.title", &[("root", &streamer::folder_text(&o.root))])).when(cfg!(target_os = "macos"), |d| d.text_ellipsis_middle()).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+                .child(one_line(tp("env.invite.done.title", &[("root", &streamer::folder_text(&o.root))])).when(cfg!(target_os = "macos"), |d| d.text_ellipsis_middle()).font_weight(FontWeight::SEMIBOLD).text_color(hand::either(c("hi"), c("accent"))))
                 .when(!parts.is_empty(), |d| d.child(div().pt(r(0.125)).text_size(r(0.75)).text_color(c("txt2")).child(parts.join(" · ")))),
         )
         .child(btn("added-open", t("env.invite.done.open"), Kind::Second, Size::Sm).icon(icons::TERMINAL).click(move |_, window, cx| crate::open_env(&root, window, cx)))
@@ -580,7 +579,7 @@ impl Render for LinkSheet {
                     }
                     cx.stop_propagation();
                 }))
-                .child(div().flex().flex_none().items_center().justify_center().h(r(2.5)).border_b_1().border_color(hair()).text_size(r(0.8125)).font_weight(FontWeight::SEMIBOLD).text_color(c("txt2")).child(t("env.invite.window.title")))
+                .child(div().flex().flex_none().items_center().justify_center().h(r(2.5)).border_b_1().border_color(hair()).text_size(r(0.8125)).font_weight(FontWeight::SEMIBOLD).text_color(hand::heading(c("txt2"))).child(t("env.invite.window.title")))
                 .child(div().flex_1().min_h_0().child(pane(&self.model, &self.scroll, cx))),
         ))
     }

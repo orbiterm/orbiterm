@@ -7,13 +7,13 @@ impl World {
         self.poke(now, ms);
     }
     pub fn reset_view(&mut self, now: f64) {
-        let p = Cam::view_at(self.cam.fit, k::POLAR, 0.0);
+        let p = self.cam.home();
         self.fly_camera(now, Vec3::ZERO, p, 1100.0);
     }
     pub(super) fn intro(&mut self, now: f64) {
         self.cam.pos = Cam::view_at(self.cam.fit * 2.4, 0.5, -0.9);
         self.cam.target = Vec3::ZERO;
-        let p = Cam::view_at(self.cam.fit, k::POLAR, 0.0);
+        let p = self.cam.home();
         self.fly_camera(now, Vec3::ZERO, p, 2600.0);
     }
     /// A jump by the minimap: the view moves over the ground (the point is clamped to 700 units).

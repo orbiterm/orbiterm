@@ -18,6 +18,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_cloud::client::ApiError;
 use orbiterm_cloud::xp;
 use orbiterm_ui::controls::Look;
+use orbiterm_ui::hand::{self, Looks, either};
 use orbiterm_ui::menu::Menu;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::pages::Page;
@@ -117,8 +118,8 @@ impl FriendsPage {
     pub fn new(store: Entity<Messages>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("cloud.friends.search")));
         let add = cx.new(|cx| InputState::new(window, cx).placeholder_from(|| t("cloud.friends.addPlaceholder")));
-        add.update(cx, |s, _| s.set_editor_style(add_style()));
-        search.update(cx, |s, _| s.set_editor_style(add_style()));
+        add.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(add_style())));
+        search.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(add_style())));
         let mut subs = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| {
@@ -243,9 +244,9 @@ impl Render for FriendsPage {
                 .gap(u(16.0))
                 .p(u(18.0))
                 .rounded(u(10.0))
-                .bg(ca("accent", 0.05))
-                .child(div().flex().flex_none().items_center().justify_center().size(u(40.0)).rounded_full().bg(ca("accent", 0.13)).child(ui::icon(icon, 19.0 / ui::TEXT, c("accent-soft"))))
-                .child(div().min_w_0().child(div().font_weight(FontWeight::SEMIBOLD).text_size(u(14.5)).line_height(u(20.0)).text_color(c("hi")).child(title)).children(text.map(|t| div().text_color(c("txt2")).child(t))))
+                .map(|d| if hand::own() { d.border_1().border_dashed().border_color(ui::hair()) } else { d.bg(ca("accent", 0.05)) })
+                .child(div().flex().flex_none().items_center().justify_center().size(u(40.0)).rounded_full().when(!hand::own(), |d| d.bg(ca("accent", 0.13))).child(ui::icon(icon, either(19.0, 24.0) / ui::TEXT, either(c("accent-soft"), c("amber")))))
+                .child(div().min_w_0().child(div().font_weight(either(FontWeight::SEMIBOLD, FontWeight::BOLD)).text_size(u(14.5)).line_height(u(20.0)).text_color(either(c("hi"), c("amber"))).child(title)).children(text.map(|t| div().text_color(c("txt2")).child(t))))
         };
         let body: AnyElement = if !loaded {
             if offline { div().px(u(8.0)).py(u(18.0)).text_color(c("dim")).child(t("cloud.friends.offline")).into_any_element() } else { skeleton(self.grid(), cx).into_any_element() }
@@ -256,8 +257,8 @@ impl Render for FriendsPage {
                 .items_center()
                 .mt(u(90.0))
                 .text_center()
-                .child(div().relative().flex().items_center().justify_center().size(u(92.0)).child(radial((0.5, 0.5), Far::Corner, vec![(0.0, ca("accent", 0.18)), (0.68, ca("accent", 0.0))], 46.0)).child(div().absolute().top(u(6.0)).left(u(60.0)).size(u(8.0)).rounded_full().bg(c("accent-soft")).shadow(vec![BoxShadow { color: ca("accent", 0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(12.0), spread_radius: px(3.0), inset: false }])).child(div().flex().items_center().justify_center().size(u(72.0)).rounded_full().border_1().border_dashed().border_color(ca("accent", 0.35)).child(ui::icon(TWO, 34.0 / ui::TEXT, c("accent-soft")))))
-                .child(div().mt(u(18.0)).font_weight(FontWeight::BOLD).text_size(u(22.0)).line_height(u(28.0)).text_color(c("hi")).child(t("cloud.friends.emptyTitle")))
+                .child(if hand::own() { div().flex().items_center().justify_center().size(u(92.0)).child(ui::icon(TWO, 64.0 / ui::TEXT, c("amber"))) } else { div().relative().flex().items_center().justify_center().size(u(92.0)).child(radial((0.5, 0.5), Far::Corner, vec![(0.0, ca("accent", 0.18)), (0.68, ca("accent", 0.0))], 46.0)).child(div().absolute().top(u(6.0)).left(u(60.0)).size(u(8.0)).rounded_full().bg(c("accent-soft")).shadow(vec![BoxShadow { color: ca("accent", 0.7), offset: point(px(0.0), px(0.0)), blur_radius: px(12.0), spread_radius: px(3.0), inset: false }])).child(div().flex().items_center().justify_center().size(u(72.0)).rounded_full().border_1().border_dashed().border_color(ca("accent", 0.35)).child(ui::icon(TWO, 34.0 / ui::TEXT, c("accent-soft")))) })
+                .child(div().mt(u(18.0)).font_weight(FontWeight::BOLD).text_size(u(either(22.0, 17.0))).line_height(u(28.0)).text_color(hand::heading(c("hi"))).child(t("cloud.friends.emptyTitle")))
                 .child(div().mt(u(8.0)).max_w(u(500.0)).text_size(u(13.5)).line_height(u(20.0)).text_color(c("txt2")).child(t("cloud.friends.emptyBody")))
                 .child(div().flex().items_center().gap(u(6.0)).mt(u(14.0)).line_height(u(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent-soft")).child(ui::icon(ADD_PERSON, 15.0 / ui::TEXT, c("accent-soft"))).child(t("cloud.friends.emptyUp")))
                 .into_any_element()
@@ -311,7 +312,8 @@ impl Render for FriendsPage {
                                 canvas(
                                     move |b, window, cx| {
                                         // WebKit (the Mac app) compares a container query's px with the zoomed width, Chromium (Windows) with the css one.
-                                        let width = if cfg!(target_os = "macos") { f32::from(b.size.width) } else { b.size.width / window.rem_size() * ui::TEXT }.round();
+                                        // The themes in letters of one width have no room for the first at 140 %.
+                                        let width = if cfg!(target_os = "macos") && !hand::own() { f32::from(b.size.width) } else { b.size.width / window.rem_size() * ui::TEXT }.round();
                                         if width != known {
                                             cx.defer(move |cx| {
                                                 let _ = this.update(cx, |p, cx| {

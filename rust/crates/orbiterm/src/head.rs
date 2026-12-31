@@ -13,10 +13,10 @@ pub use foot::foot;
 pub use title::head;
 
 use crate::hub::Hub;
-use crate::ui::c;
+use crate::ui::{c, hand};
 use crate::ui::scope::cpx;
 use crate::workspace::Workspace;
-use crate::worktrees;
+use crate::{marks, worktrees};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::folders::tildify;
@@ -72,8 +72,22 @@ pub fn status_color(status: &str) -> Hsla {
     })
 }
 
+/// The words beside the figures.
+fn faint() -> Hsla {
+    c(if hand::own() { "txt3" } else { "dim" })
+}
+
+/// A field for a terminal's name, in the two themes with a hand of their own: it lies over the name.
+pub fn name_field(field: Div) -> Div {
+    use hand::Looks;
+    if hand::own() { field.border_1().border_color(hand::on()).as_field().bg(c("bg")).text_color(c("hi")) } else { field }
+}
+
 /// A line round a box, half in and half out of its edge as Swift strokes one.
 fn frame(color: Hsla) -> Div {
+    if hand::own() {
+        return marks::edge(0.0, color);
+    }
     div().absolute().inset(cpx(-0.5)).border(cpx(1.0)).border_color(color)
 }
 

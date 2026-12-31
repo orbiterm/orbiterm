@@ -2,6 +2,7 @@
 //! seen while the mouse is over the editor, and for a moment when it scrolls.
 use super::edge::{DOWN, Laid, SIDE, Scene, Seen};
 use super::*;
+use crate::hand;
 use std::time::{Duration, Instant};
 
 /// A slider's way: how long that is, the slider's size and place in it, and how far it goes for one pixel of the text.
@@ -131,17 +132,22 @@ impl Scene {
         }
         let color = |part: Part| {
             let color = match (self.held(part), self.edge.over.get().slider == Some(part)) {
+                (false, false) if hand::own() => ca("rule", 0.38),
+                _ if hand::own() => hand::on().opacity(0.6),
                 (true, _) => c("accent").opacity(1.0 / 3.0),
                 (_, true) => c("code-fg").opacity(0.2),
                 _ => c("code-fg").opacity(0.122),
             };
             color.opacity(shown)
         };
+        let mut slider = |at: Bounds<Pixels>, part: Part| {
+            if hand::own() { hand::paint_stripes(at, color(part), window) } else { window.paint_quad(fill(at, color(part))) }
+        };
         if let Some(b) = l.side {
-            window.paint_quad(fill(s.place(s.gutter + b.at, s.down.view - SIDE, b.size, SIDE), color(Part::Side)));
+            slider(s.place(s.gutter + b.at, s.down.view - SIDE, b.size, SIDE), Part::Side);
         }
         if let Some(b) = l.down {
-            window.paint_quad(fill(s.place(s.wide - DOWN, b.at, DOWN, b.size), color(Part::Down)));
+            slider(s.place(s.wide - DOWN, b.at, DOWN, b.size), Part::Down);
         }
     }
 

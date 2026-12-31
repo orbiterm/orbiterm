@@ -8,7 +8,7 @@ use crate::common::{self, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
-use orbiterm_ui::{sysmono, tip};
+use orbiterm_ui::{c, hand, sysmono, tip};
 
 pub use orbiterm_flame::flame;
 
@@ -22,6 +22,20 @@ pub fn words(fire: i64) -> String {
 /// The small flame beside a name: orange, or blue with a 5 for the hottest.
 pub fn mark(fire: i64, cx: &mut App) -> Stateful<Div> {
     let (ink, light, strength) = if fire >= 2 { (0x9fd0ff, 0x5aa0ff, 0.9) } else { (0xff9a1f, 0xff780a, 0.8) };
+    if hand::own() {
+        let color = c(if fire >= 2 { "sky" } else { "warn" });
+        return div()
+            .id("flame")
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(u(2.0))
+            .role(Role::Image)
+            .aria_label(words(fire))
+            .tooltip(tip(words(fire)))
+            .child(orbiterm_ui::picture(GLYPH).size(u(16.0)).text_color(color))
+            .when(fire >= 2, |d| d.child(div().text_color(color).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0)).child("5")));
+    }
     div()
         .id("flame")
         .flex()

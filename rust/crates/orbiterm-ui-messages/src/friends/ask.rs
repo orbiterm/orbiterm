@@ -157,7 +157,7 @@ pub fn nick_box(store: &Entity<Messages>, id: &str, place: Place, window: &mut W
     let view = cx.new(|cx| {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("cloud.nick.placeholder")).default_value(nick.clone().unwrap_or_default()));
         // `.hk-input`: 0.12em between letters (0.06em in the placeholder, regular), a glow in the accent.
-        input.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: c("dim2"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("accent"), letter_spacing: 0.12, placeholder_spacing: 0.06, placeholder_weight: Some(FontWeight::NORMAL), glow: Some((ca("accent", 0.55), 12.0)), ..InputEditorStyle::default() }));
+        input.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: c("dim2"), background: black().opacity(0.004), border: black().opacity(0.004), caret: c("accent"), letter_spacing: 0.12, placeholder_spacing: 0.06, placeholder_weight: Some(FontWeight::NORMAL), glow: Some((ca("accent", 0.55), 12.0)), ..InputEditorStyle::default() })));
         let sub = cx.subscribe_in(&input, window, |this: &mut NickBox, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.save(window, cx),
             InputEvent::Change => {

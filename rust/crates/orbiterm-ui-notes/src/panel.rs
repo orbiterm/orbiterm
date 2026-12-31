@@ -12,6 +12,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_notes::library::Brief;
 use orbiterm_notes::sync::{Joined, ProviderEvent};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{ask, layer, shape};
 use serde_json::Value;
 use std::cell::Cell;
@@ -423,7 +424,7 @@ pub(crate) fn face_color(id: &str, told: &str, note: Option<&Brief>) -> Hsla {
 
 /// An icon `side` pixels tall at a text size of 100 %.
 pub(crate) fn svg_icon(data: &'static str, side: f32, color: Hsla) -> Svg {
-    svg().data(data.as_bytes()).size(pt(side)).flex_none().text_color(color)
+    orbiterm_ui::picture(data).size(pt(side)).flex_none().text_color(color)
 }
 
 impl Render for NotePanel {
@@ -439,7 +440,7 @@ impl Render for NotePanel {
                 todo_list(window).into_any_element()
             }
             // `#notes.has-bar .np-ed`: the last line is full until 4.25 rem above the end, then fades to 0.18 at 1.75 rem.
-            (Some(e), _) if bar.is_some() => orbiterm_ui::fade::faded(e.clone()).down_to(orbiterm_ui::fade::Edge::Bottom, 0.18, |_| (pt(28.0), pt(68.0))).into_any_element(),
+            (Some(e), _) if bar.is_some() && !hand::own() => orbiterm_ui::fade::faded(e.clone()).down_to(orbiterm_ui::fade::Edge::Bottom, 0.18, |_| (pt(28.0), pt(68.0))).into_any_element(),
             (Some(e), _) => e.clone().into_any_element(),
             (None, Some(_)) => self.away(cx).into_any_element(),
             _ => div().into_any_element(),
@@ -459,6 +460,10 @@ impl Render for NotePanel {
             |_, _, _, _| {},
         );
         let ground = |d: Stateful<Div>| {
+            if hand::own() {
+                let lit = self.focus_handle(cx).contains_focused(window, cx);
+                return own_ground(d, self.window_note, if lit && !self.window_note { c("accent") } else { crate::line() });
+            }
             if self.window_note {
                 return d.child(glass()).rounded(px(10.0));
             }
@@ -483,10 +488,10 @@ impl Render for NotePanel {
             .child(if self.window_note { strip.into_any_element() } else { orbiterm_ui::scope::fs(strip).into_any_element() })
             // The sheet sits in the page below the strip, 34 px down (as main's `.sh-sheet` in its own page).
             .child(div().relative().flex_1().min_h_0().child(body).children(bar).children(sheet.map(|s| div().absolute().top(pt(34.0)).right(pt(8.0)).child(deferred(s).with_priority(1)))))
-            .when(!self.window_note, |d| d.children(shape::corner_marks()))
+            .when(!self.window_note && !hand::own(), |d| d.children(shape::corner_marks()))
             // The window's ring is a shadow in the page, not a border that takes room.
-            .when(self.window_note, |d| {
-                d.child(div().absolute().inset_0().rounded(px(10.0)).border_1().border_color(ca("accent", 0.5)))
+            .when(self.window_note && !hand::own(), |d| {
+                d.child(div().absolute().inset_0().rounded(px(10.0)).border_1().border_color(hand::rim(0.5)))
                     .child(div().absolute().top_0().left(px(8.0)).right(px(8.0)).h(px(1.0)).bg(white().opacity(0.12)))
             })
     }
@@ -510,7 +515,7 @@ impl NotePanel {
             .justify_center()
             .gap(pt(6.0))
             .text_size(pt(11.0))
-            .text_color(c("dim2"))
+            .text_color(c(hand::either("dim2", "txt3")))
             .child(t("notes.away.text"))
             .child(
                 div()
@@ -521,7 +526,8 @@ impl NotePanel {
                     .border_color(c("accent"))
                     .text_color(c("accent"))
                     .cursor(shape::pointer())
-                    .hover(|s| s.bg(c("accent")).text_color(c("ink")))
+                    .when(hand::own(), |d| d.flex().items_center().min_h(pt(24.0)).font_weight(FontWeight::BOLD).border_color(transparent_black()).as_key())
+                    .hover(|s| if hand::own() { s.as_key_over() } else { s.bg(c("accent")).text_color(c("ink")) })
                     .role(Role::Button)
                     .aria_label(t("notes.away.back"))
                     .on_click(cx.listener(|this, _, _, cx| this.dock(cx)))
@@ -543,6 +549,17 @@ fn todo_list(window: &Window) -> Div {
         .text_size(em)
         .child(div().absolute().top(pt(10.0)).left(pt(14.0)).text_size(em * 1.3).line_height((em * 1.3 * 1.35).floor()).font_weight(FontWeight::BOLD).text_color(c("hi")).child(t("app.streamer.todo.title")))
         .child(div().absolute().top(pt(40.0)).left(pt(14.0)).line_height(line).children(["☐", "☐", "☑", "☐"].iter().enumerate().map(|(i, b)| div().text_color(c("txt")).child(format!("{b}  {}", t(&format!("app.streamer.todo.{}", i + 1)))))))
+}
+
+/// The ground of the note where the theme frames its panels itself; the window's is whole behind its frame.
+fn own_ground(d: Stateful<Div>, window: bool, color: Hsla) -> Stateful<Div> {
+    if !window {
+        return d.border_1().border_color(transparent_black()).bg(orbiterm_ui::glass()).child(hand::panel_frame(color));
+    }
+    let frame = div().absolute().inset_0().border_1().border_color(transparent_black()).child(hand::panel_frame(color));
+    let characters = orbiterm_ui::shape::hand() == orbiterm_ui::shape::Hand::Characters;
+    // The bar draws the top line at half of its 28 px; the frame's sides begin there.
+    d.bg(c(if characters { "bg" } else { "panel" })).child(if characters { frame.top(pt(5.0)) } else { frame })
 }
 
 /// The ground of a note's window: as see-through as a terminal's.

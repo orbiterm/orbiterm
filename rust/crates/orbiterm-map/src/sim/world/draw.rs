@@ -134,6 +134,9 @@ impl World {
     }
 
     pub(super) fn draw_tethers(&mut self) {
+        if self.cam.plan == Plan::Disc {
+            self.fx.circle(Vec3::new(0.0, 11.0, 0.0), k::STATION_R, Vec3::X, Vec3::Z, self.pal.soft, 0.16, 180);
+        }
         for n in &self.sessions {
             if n.dying != 0.0 || !n.visible {
                 continue;
@@ -156,7 +159,12 @@ impl World {
             if n.dying != 0.0 || !n.visible {
                 continue;
             }
-            if n.status == "busy" {
+            if n.status == "busy" && self.cam.plan == Plan::Disc {
+                // what it does runs into the ring in the middle, a dotted line
+                if n.home_kind == Some(HomeKind::Orbit) {
+                    self.fx.path(&[n.pos * 0.86, n.pos * 0.6], n.color, |_| 0.8, true);
+                }
+            } else if n.status == "busy" {
                 let rad = k::HEX * 1.62 * n.scale;
                 for i in 0..3 {
                     let a = turn + i as f32 * TAU / 3.0;
@@ -215,7 +223,7 @@ impl World {
     }
 
     /// True when p is behind the core and inside its disc on screen (the core hides it like a planet).
-    pub(super) fn hidden_by_core(&self, p: Vec3) -> bool {
+    pub fn hidden_by_core(&self, p: Vec3) -> bool {
         let cam = &self.cam;
         let core_depth = -cam.pos.dot(cam.fwd);
         if (p - cam.pos).dot(cam.fwd) <= core_depth || core_depth <= 1.0 {

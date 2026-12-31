@@ -10,6 +10,8 @@ use crate::workspace::{HOME, Workspace};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::{self, Hand};
 use orbiterm_ui_community::welcome::tips;
 use orbiterm_ui_community::{inbox, roadmap};
 use orbiterm_ui_messages::store::{Messages, MessagesEvent};
@@ -124,12 +126,15 @@ impl Render for Activity {
             .gap(cpx(8.0))
             .pt(cpx(3.0))
             .border_1()
-            .border_color(ui::line())
+            .map(|d| match hand::own() {
+                true => d.border_color(transparent_black()).child(hand::strip_frame(ui::line())),
+                false => d.border_color(ui::line()),
+            })
             .bg(ui::glass())
             .children(top.into_iter().map(|p| place(p, cx)).collect::<Vec<_>>())
             .children(wrapped::EntryIcon::shown(cx).then(|| self.story.clone()))
             .children(feedback)
-            .children(ui::shape::brackets())
+            .children(shape::brackets())
     }
 }
 
@@ -145,6 +150,10 @@ fn friends_label(cx: &App) -> String {
 /// `.vs-badge`, `grown` times its size round its middle.
 fn count(n: usize, grown: f32) -> Div {
     let of = |css: f32| cpx(css * grown);
+    if hand::own() {
+        let text = if n > 99 { "99+".to_owned() } else { n.to_string() };
+        return div().absolute().top(cpx(1.0)).right_0().text_color(c("warn")).font_weight(FontWeight::BOLD).text_size(of(9.0)).line_height(of(12.0)).child(text);
+    }
     div()
         .absolute()
         .top(cpx(18.0) - (of(16.0) - cpx(16.0)) / 2.0)
@@ -174,8 +183,13 @@ fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Cont
     let fresh = p.key == roadmap::KEY && roadmap::badge(cx).is_some_and(|(_, fresh)| fresh);
     let (open, view) = (p.open, p.view());
     let (name, side) = (p.icon, if p.foot { 20.0 } else { 24.0 });
+    let look = shape::hand();
     let drawn = move |color: Hsla| {
-        if name.starts_with("<svg") {
+        if look != Hand::Usual && name.starts_with("<svg") {
+            ui::picture(name).flex_none().size(cpx(16.0)).text_color(color).into_any_element()
+        } else if look != Hand::Usual {
+            ui::codicon::at(ui::codicon::glyph(name), color).size(cpx(16.0)).text_size(cpx(16.0)).into_any_element()
+        } else if name.starts_with("<svg") {
             ui::icon(name, svg_em, color).into_any_element()
         } else {
             div()
@@ -192,7 +206,13 @@ fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Cont
                 .into_any_element()
         }
     };
-    let base = if p.foot { c("accent") } else if on { c("accent") } else { c("dim") };
+    let lit = if look == Hand::Blocks { c("ink") } else { hand::on() };
+    let base = if p.foot { c("accent") } else if on { lit } else { c(if hand::own() { "txt2" } else { "dim" }) };
+    let over = match (p.foot, on) {
+        (true, _) => if hand::own() { hand::on() } else { c("ink") },
+        (_, true) => lit,
+        _ => if hand::own() { hand::on() } else { c("accent-soft") },
+    };
     div()
         .id(p.key)
         .group("ab")
@@ -217,15 +237,25 @@ fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Cont
         })
         .when(TIPS.contains(&p.key), |d| d.child(tips::anchor(p.key)))
         .when(!p.foot, |d| d.children(companion::mark(format!("view:{view}"))))
-        .when(on && !p.foot, |d| d.child(div().absolute().inset(cpx(2.0)).rounded(cpx(6.0)).bg(ca("accent", 0.18))))
-        .child(div().relative().group_hover("ab", |s| s.opacity(0.0)).child(if fresh {
+        .map(|d| match look {
+            _ if p.foot => d,
+            Hand::Usual => d.when(on, |d| d.child(div().absolute().inset(cpx(2.0)).rounded(cpx(6.0)).bg(ca("accent", 0.18)))),
+            // `›` stands before the place that is open.
+            Hand::Characters if on => {
+                let mark = div().absolute().left(cpx(2.0)).text_color(lit).font_weight(FontWeight::BOLD).text_size(cpx(14.0)).line_height(relative(1.0)).child("\u{203a}");
+                d.bg(hand::pick(0.18)).child(mark)
+            }
+            Hand::Blocks if on => d.bg(hand::on()),
+            _ => d.hover(|s| s.bg(hand::touch(0.1))),
+        })
+        .child(div().relative().group_hover("ab", |s| s.opacity(0.0)).child(if fresh && !hand::own() {
             let glyph = ui::glow::glow(ui::codicon::glyph("rocket").to_string(), 10.0, ca("accent", 0.9));
             let lit = div().flex().justify_center().size(cpx(24.0)).font_family("codicon").text_size(cpx(24.0)).line_height(relative(1.0)).text_color(c("accent")).child(glyph);
             div().relative().child(drawn(base)).child(ui::motion::breathing(Duration::from_millis(2400), lit)).into_any_element()
         } else {
             drawn(base)
         }))
-        .child(div().absolute().invisible().group_hover("ab", |s| s.visible()).child(drawn(if p.foot { c("ink") } else if on { c("accent") } else { c("accent-soft") })))
+        .child(div().absolute().invisible().group_hover("ab", |s| s.visible()).child(drawn(over)))
         .when(badge > 0, |d| {
             if p.key != "friends" || jumps == 0 {
                 return d.child(count(badge, 1.0));
@@ -254,6 +284,31 @@ fn beacon() -> Svg {
 
 /// Feedback at the foot: the ring and its beacon, the name under it.
 fn ring(place: Stateful<Div>) -> Stateful<Div> {
+    let name = || {
+        let (own, words) = (hand::own(), t("git.ab.feedbackLabel"));
+        div()
+            .absolute()
+            .top(relative(1.0))
+            .mt(cpx(4.0))
+            .left_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    // Their letters are wider: two words stand under each other.
+                    .map(|d| if own { d.w_full().text_center() } else { d.whitespace_nowrap() })
+                    .text_size(cpx(if own { 6.5 } else { 8.0 }))
+                    .line_height(relative(1.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(c("accent-soft"))
+                    .map(|d| if own { d.child(words) } else { d.child(shape::spaced(&words, 0.04)) }),
+            )
+    };
+    if hand::own() {
+        let key = div().size_full().flex().items_center().justify_center().text_color(c("accent")).as_key().hover(|s| s.text_color(hand::on()));
+        return div().id("ring").text_selectable(false).relative().mt_auto().mb(cpx(20.0)).size(cpx(38.0)).min_h(cpx(22.0)).child(key.child(place)).child(name());
+    }
     div()
         .id("ring")
         .text_selectable(false)
@@ -265,30 +320,12 @@ fn ring(place: Stateful<Div>) -> Stateful<Div> {
         .min_h(cpx(22.0))
         .rounded_full()
         .border_1()
-        .border_color(ca("accent", 0.6))
-        .bg(ca("accent", 0.14))
+        .border_color(hand::rim(0.6))
+        .bg(hand::wash(0.14))
         .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(12.0))])
         .transition(ui::motion::ms(180))
         .hover(|s| s.bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.75)).blur_radius(cpx(22.0))]))
         .child(div().absolute().inset(px(-1.0)).group_hover("ring", |s| s.invisible()).child(beacon()))
         .child(div().absolute().inset(px(-1.0)).flex().items_center().justify_center().child(place))
-        .child(
-            div()
-                .absolute()
-                .top(relative(1.0))
-                .mt(cpx(4.0))
-                .left_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .child(
-                    div()
-                        .whitespace_nowrap()
-                        .text_size(cpx(8.0))
-                        .line_height(relative(1.0))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c("accent-soft"))
-                        .child(ui::shape::spaced(&t("git.ab.feedbackLabel"), 0.04)),
-                ),
-        )
+        .child(name())
 }

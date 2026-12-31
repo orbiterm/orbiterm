@@ -163,7 +163,7 @@ impl Render for NoticeStack {
         };
         let strip = matches!(card, Card::Online(_));
         let look = Look { light, ..Look::new(c(color)) };
-        let look = if matches!(card, Card::Wait) { look.edge([c("warn"), c("amber"), c("accent"), c("warn")], 2.4) } else { look };
+        let look = if matches!(card, Card::Wait) { look.edge([c("warn"), c("amber"), c("accent"), c("warn")], 2.4).loud() } else if strip { look.strip() } else { look };
         let card = notice::card(look, body)
             .id("notice")
             .map(|d| if strip { d.max_w(u(372.0)) } else { d.w(u(372.0)) })

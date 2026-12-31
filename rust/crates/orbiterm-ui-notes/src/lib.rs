@@ -10,6 +10,7 @@ mod clipboard;
 pub mod editor;
 mod glyph;
 mod host;
+mod ink;
 mod motion;
 mod native;
 pub mod panel;
@@ -38,6 +39,7 @@ pub use window::{close_window, present, reopen_windows, show, step_aside, window
 
 use gpui::prelude::*;
 use gpui::*;
+use orbiterm_ui::hand::Looks;
 
 /// A length of the earlier app's style sheet, in its pixels at a text size of 100 %.
 pub(crate) fn pt(n: f32) -> Pixels {
@@ -74,6 +76,10 @@ pub(crate) fn topbtn(id: impl Into<ElementId>, label: String, main: bool) -> Sta
         .role(Role::Button)
         .aria_label(label.clone())
         .map(|d| {
+            if orbiterm_ui::hand::own() {
+                let d = d.border_color(transparent_black()).font_weight(FontWeight::BOLD).text_color(c("txt2"));
+                return if main { d.as_main_key() } else { d.as_key() };
+            }
             if main {
                 d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(if soft { FontWeight::SEMIBOLD } else { FontWeight::BOLD })
             } else {
@@ -81,11 +87,14 @@ pub(crate) fn topbtn(id: impl Into<ElementId>, label: String, main: bool) -> Sta
             }
         })
         .hover(move |s| {
+            if orbiterm_ui::hand::own() {
+                return if main { s.as_main_key_over() } else { s.as_key_over() };
+            }
             let s = s.border_color(c("accent"));
             let s = if soft { s } else { s.shadow(glow(0.35)) };
             match (main, soft) {
                 (true, _) => s.bg(c("accent-soft")),
-                (false, true) => s.bg(ca("accent", 0.08)).text_color(c("hi")),
+                (false, true) => s.bg(orbiterm_ui::hand::touch(0.08)).text_color(c("hi")),
                 (false, false) => s.text_color(c("hi")),
             }
         })

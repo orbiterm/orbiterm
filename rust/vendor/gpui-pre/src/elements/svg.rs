@@ -23,6 +23,7 @@ pub struct Svg {
     external_path: Option<SharedString>,
     data: Option<Arc<[u8]>>,
     data_path: Option<SharedString>,
+    cells: Option<u32>,
 }
 
 /// Create a new SVG element.
@@ -35,6 +36,7 @@ pub fn svg() -> Svg {
         external_path: None,
         data: None,
         data_path: None,
+        cells: None,
     }
 }
 
@@ -61,6 +63,13 @@ impl Svg {
         let path = SharedString::from(format!("__binary_svg__{}", hash));
         self.data = Some(Arc::from(data));
         self.data_path = Some(path);
+        self
+    }
+
+    /// ORBITERM: a picture of `cells` by `cells` blocks: it is painted round the middle of its place in the size nearest to it
+    /// in which each block is a whole number of pixels, so that all of them come out sharp and as large as each other.
+    pub fn cells(mut self, cells: u32) -> Self {
+        self.cells = Some(cells);
         self
     }
 
@@ -155,8 +164,10 @@ impl Element for Svg {
             window,
             cx,
             |style, window, cx| {
-                let center = bounds.center();
                 let scale_factor = window.scale_factor();
+                // ORBITERM: see `cells`.
+                let bounds = self.cells.map_or(bounds, |cells| on_whole_pixels(bounds, cells, scale_factor));
+                let center = bounds.center();
                 let animation = self
                     .transformation
                     .filter(|timed| timed.is_animated() && (timed.always || !cx.reduce_motion()))
@@ -175,7 +186,9 @@ impl Element for Svg {
                 };
 
                 if let Some((data, path)) = self.data.as_ref().zip(self.data_path.as_ref()) {
-                    if let Some(color) = style.text.color {
+                    // ORBITERM: a picture of blocks stands for a sign of the text and takes its colour.
+                    let inherited = self.cells.map(|_| window.text_style().color);
+                    if let Some(color) = style.text.color.or(inherited) {
                         window
                             .paint_animated_svg(
                                 bounds,
@@ -237,6 +250,16 @@ impl InteractiveElement for Svg {
     fn interactivity(&mut self) -> &mut Interactivity {
         &mut self.interactivity
     }
+}
+
+/// ORBITERM: the square round the middle of `bounds` whose `cells` are whole pixels each. One that is nearly as near to the next
+/// size gets the larger one.
+fn on_whole_pixels(bounds: Bounds<Pixels>, cells: u32, scale: f32) -> Bounds<Pixels> {
+    let given = f32::from(bounds.size.width.min(bounds.size.height)) * scale / cells as f32;
+    let side = (given + 0.2).round().max(1.0) * cells as f32;
+    let start = |middle: Pixels| px((f32::from(middle) * scale - side / 2.0).round() / scale);
+    let middle = bounds.center();
+    Bounds::new(point(start(middle.x), start(middle.y)), size(px(side / scale), px(side / scale)))
 }
 
 /// A transformation to apply to an SVG element.

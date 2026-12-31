@@ -5,6 +5,7 @@ use crate::badge_art::{art, ask, clean_id, grand, known, medal_words, metal, nam
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_ui::em;
+use orbiterm_ui::hand;
 use orbiterm_ui::pictures::soften;
 use orbiterm_ui_moments::words::{Pose, lay};
 use orbiterm_ui_moments::Showing;
@@ -33,6 +34,8 @@ enum Layer {
     /// Its shape in black, and what glows round that until the burst.
     Shape,
     Shade,
+    /// Its shape in its colour, for a thin line round it.
+    Rim,
     /// Its light and its shadow (`.badge-art`'s two drop-shadows), the same at the slam's heat, and the slam's own glow, wide
     /// and drawn in.
     Aura,
@@ -50,7 +53,7 @@ struct Lit {
     glow: (Colour, Colour),
     /// A hundredth of the screen's height in the picture's pixels: what the shadows are measured in.
     vh: f32,
-    made: [OnceCell<Option<Made>>; 9],
+    made: [OnceCell<Option<Made>>; 10],
 }
 
 thread_local!(static LIT: RefCell<Vec<Rc<Lit>>> = const { RefCell::new(Vec::new()) });
@@ -87,6 +90,7 @@ impl Lit {
         let hot = [r, g, b].map(|v| (v as f32 * HEAT).min(255.0) as u8);
         match layer {
             Layer::Shape => whole(bake(&self.from, 0.0, 1.0)),
+            Layer::Rim => whole(tinted(&self.from, (r, g, b))),
             Layer::Hot => whole(bake(&self.from, HEAT, 1.0)),
             Layer::Warm => whole(bake(&self.from, WARMTH, 1.0)),
             Layer::Gleam => whole(bake(&self.from, 2.4, 0.4)),
@@ -110,6 +114,16 @@ impl Lit {
         });
         f.picture(&self.from, pixels.collect())
     }
+}
+
+/// The shape of a picture in one colour.
+fn tinted(from: &RenderImage, (r, g, b): Colour) -> Option<Arc<RenderImage>> {
+    let size = from.size(0);
+    let mut pixels = image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, from.as_bytes(0)?.to_vec())?;
+    for p in pixels.chunks_exact_mut(4) {
+        [p[0], p[1], p[2]] = [b, g, r];
+    }
+    Some(Arc::new(RenderImage::new(smallvec::SmallVec::from_elem(image::Frame::new(pixels), 1))))
 }
 
 /// brightness(`mul`), then saturate(`sat`).
@@ -256,6 +270,15 @@ struct Shown {
     now: Showing,
 }
 
+impl Shown {
+    /// What stands on a medal we draw ourselves.
+    fn words(&self, here: bool, now: &Showing, window: &Window) -> Option<Div> {
+        let shown = now.side * now.pose.scale;
+        let words = here.then(|| medal_words(&self.id, self.tier, shown / em(1.0).to_pixels(window.rem_size()))).flatten()?;
+        Some(div().absolute().left((now.side - shown) / 2.0 + now.pose.shift.x).top((now.side - shown) / 2.0 + now.pose.shift.y).size(shown).child(words))
+    }
+}
+
 impl RenderOnce for Shown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let now = self.now;
@@ -265,6 +288,14 @@ impl RenderOnce for Shown {
         let Some(picture) = picture else { return frame };
         let lit = lit(&picture, self.glow, (now.vh / now.side * picture.size(0).width.0 as f32 * 8.0).round() / 8.0);
         let part = |which: Layer, strength: f32, soft: bool| if strength > 0.0 { layer(lit.get(which), now.pose, strength, soft) } else { None };
+        if hand::own() {
+            // Its black shape with a thin line of its colour round it, then only itself.
+            if now.dark {
+                let rim = [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)].map(|(x, y)| Pose { shift: now.pose.shift + point(px(x), px(y)), ..now.pose });
+                return frame.children(rim.into_iter().filter_map(|pose| layer(lit.get(Layer::Rim), pose, 1.0, false))).children(part(Layer::Shape, 1.0, false));
+            }
+            return frame.children(layer(Some(Made(picture, Point::default(), size(1.0, 1.0))), now.pose, 1.0, false)).children(self.words(here, &now, window));
+        }
         if now.dark {
             lit.warm();
             return frame.children(part(Layer::Shade, 1.0, true)).children(part(Layer::Shape, 1.0, false));
@@ -273,9 +304,7 @@ impl RenderOnce for Shown {
         let (warm, hot) = (((now.bright - 1.0) / (WARMTH - 1.0)).clamp(0.0, 1.0), ((now.bright - WARMTH) / (HEAT - WARMTH)).clamp(0.0, 1.0));
         // Its glow draws in as it fades.
         let wide = ((now.flare * FAR - NEAR) / (FAR - NEAR)).clamp(0.0, 1.0);
-        let shown = now.side * now.pose.scale;
-        let words = here.then(|| medal_words(&self.id, self.tier, shown / em(1.0).to_pixels(window.rem_size()))).flatten();
-        let placed = words.map(|w| div().absolute().left((now.side - shown) / 2.0 + now.pose.shift.x).top((now.side - shown) / 2.0 + now.pose.shift.y).size(shown).child(w));
+        let placed = self.words(here, &now, window);
         frame
             .children(part(Layer::Flare, now.flare * wide, true))
             .children(part(Layer::Close, now.flare * (1.0 - wide), true))

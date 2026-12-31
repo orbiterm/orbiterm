@@ -11,6 +11,7 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, prefs, t};
 use orbiterm_ui::glow::{Glow, glow};
+use orbiterm_ui::hand;
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::person::{self, admin_mark};
 use orbiterm_ui::{self as ui, c, layer};
@@ -339,8 +340,22 @@ impl KillFeed {
         let parts = s.line.parts(&|id| nicks.get(id).cloned());
         let (kind, mark) = (s.line.kind, s.line.mark());
         let amber = matches!(kind, super::line::Kind::Badge | super::line::Kind::Top);
+        let own = hand::own();
+        let edge = if own { c(match kind {
+            super::line::Kind::Badge | super::line::Kind::Top => "amber",
+            super::line::Kind::Fire | super::line::Kind::Fires => "warn",
+            super::line::Kind::Goal => "green",
+        }) } else { c("accent") };
         let shade = rgba(0x0604029e);
         let mark_el = match mark {
+            _ if own => {
+                let (ink, said) = match mark {
+                    Mark::Hottest => (c("sky"), div().child("5").child(ui::glyphs::sign("emoji-flame", "🔥", 12.0))),
+                    Mark::Text("🔥") => (edge, div().child(ui::glyphs::sign("emoji-flame", "🔥", 16.0))),
+                    Mark::Text(m) => (edge, div().child(m)),
+                };
+                said.relative().flex().flex_none().items_center().justify_center().w(u(24.0)).text_color(ink).text_size(u(12.0)).font_weight(FontWeight::BOLD).into_any_element()
+            }
             Mark::Hottest => div()
                 .flex()
                 .flex_none()
@@ -384,7 +399,7 @@ impl KillFeed {
             .pl(u(8.0))
             .pr(u(30.0))
             .border_l_2()
-            .border_color(c("accent"))
+            .border_color(edge)
             .overflow_hidden()
             .text_color(white())
             .text_size(u(13.0))
@@ -392,8 +407,15 @@ impl KillFeed {
             .role(Role::ListItem)
             .aria_label(a11y)
             // The band: solid, and fading out over its last 26 px.
-            .child(div().absolute().top_0().bottom_0().left_0().right(u(26.0)).bg(shade))
-            .child(div().absolute().top_0().bottom_0().right_0().w(u(26.0)).bg(linear_gradient(90.0, linear_color_stop(shade, 0.0), linear_color_stop(shade.opacity(0.0), 1.0))))
+            .map(|d| {
+                if own {
+                    // Printed on its own ground, a double line before it.
+                    let second = hand::characters().then(|| div().absolute().left(px(1.0)).top_0().bottom_0().w(px(1.0)).bg(edge));
+                    return d.border_l_1().pr(u(12.0)).text_color(c("txt")).text_size(u(12.0)).bg(c("bg").opacity(0.93)).children(second);
+                }
+                d.child(div().absolute().top_0().bottom_0().left_0().right(u(26.0)).bg(shade))
+                    .child(div().absolute().top_0().bottom_0().right_0().w(u(26.0)).bg(linear_gradient(90.0, linear_color_stop(shade, 0.0), linear_color_stop(shade.opacity(0.0), 1.0))))
+            })
             .child(mark_el)
             .child(div().relative().flex().items_center().min_w_0().overflow_hidden().children(words));
         match s.phase {
@@ -427,7 +449,12 @@ fn words(i: usize, run: &[Part]) -> Div {
         }
     }
     let plate = run.last().is_some_and(|p| p.admin);
-    let text = div().id(("feed-words", i)).flex().min_w_0().font_weight(FontWeight::MEDIUM).child(shaded(text).bold(bold).shortens());
+    let text = if hand::own() {
+        let ink = HighlightStyle { color: Some(c("sky")), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        div().id(("feed-words", i)).min_w_0().truncate().child(StyledText::new(text).with_highlights(bold.into_iter().map(|at| (at, ink))))
+    } else {
+        div().id(("feed-words", i)).flex().min_w_0().font_weight(FontWeight::MEDIUM).child(shaded(text).bold(bold).shortens())
+    };
     div().flex().items_center().map(|d| if plate { d.flex_none() } else { d.min_w_0() }).child(text).when(plate, |d| d.child(admin_mark(person::Mark::Small)))
 }
 

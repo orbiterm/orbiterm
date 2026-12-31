@@ -10,6 +10,7 @@ use gpui::*;
 use orbiterm_base::{i18n, t, tp};
 use orbiterm_ui::ease::ease_in_out;
 use orbiterm_ui::fade::{Edge, faded};
+use orbiterm_ui::hand::{self, Column, Looks};
 use orbiterm_ui::shape::{self, pointer};
 use orbiterm_ui::{c, ca, fmt, icon, mono, online, tip};
 use serde_json::Value;
@@ -198,6 +199,9 @@ fn key_row() -> Div {
         .text_size(u(12.0))
         .child(div().mr(u(4.0)).child(t("profile.gh.less")))
         .children((0..5).map(|l| {
+            if hand::own() {
+                return div().size(u(10.0)).child(canvas(|_, _, _| (), move |b, _, window, _| hand::paint_level(b, l, c("accent"), window)).size_full());
+            }
             let square = div().size(u(10.0)).rounded(px(2.0)).bg(level_color(l));
             match l {
                 0 => square.shadow(vec![common::inner(1.0, 0.0, ca("accent", 0.07))]),
@@ -227,7 +231,7 @@ impl Render for GhCal {
             _ => js(&self.gh, "login"),
         };
         let who = (!login.is_empty()).then(|| {
-            link("gh-login", &login, format!("@{login}")).flex().items_center().gap(u(4.0)).min_w_0().text_color(c("txt3")).font_family(sans()).font_weight(FontWeight::NORMAL).text_size(u(13.0)).tooltip(tip(tp("profile.gh.open", &[("login", &login)]))).child(icon(OUT, 0.88, c("txt3")).opacity(0.8))
+            link("gh-login", &login, format!("@{login}")).flex().items_center().gap(u(4.0)).min_w_0().text_color(c(hand::either("txt3", "sky"))).font_family(sans()).font_weight(FontWeight::NORMAL).text_size(u(hand::either(13.0, 12.0))).tooltip(tip(tp("profile.gh.open", &[("login", &login)]))).child(icon(OUT, hand::either(0.88, 8.0 / 12.5), c(hand::either("txt3", "sky"))).opacity(hand::either(0.8, 1.0)))
         });
         let vis = self.is_self.then(|| {
             let this = cx.weak_entity();
@@ -246,40 +250,42 @@ impl Render for GhCal {
                 .when(!on, |d| d.child(div().flex().items_center().gap(u(6.0)).when(narrow, |d| d.mr_auto()).text_color(c("txt3")).child(icon(LOCK, 1.04, c("txt3"))).child(t("profile.gh.onlyYou"))))
                 .child(div().flex().items_center().gap(u(8.0)).child(div().id("gh-show").cursor(pointer()).on_click(move |_, _, cx| by_text(!on, cx)).child(t("profile.gh.show"))).child(orbiterm_ui_settings::kit::switch("gh-sw", on, true, t("profile.gh.showTip"), move |v, _, cx| set(v, cx))))
         });
-        let title = shape::spaced("GITHUB", 0.16).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
-        let head = div().flex().flex_wrap().items_center().justify_between().gap_x(u(16.0)).gap_y(u(8.0)).min_h(u(28.0)).mb(u(12.0)).child(div().flex().items_baseline().gap(u(8.0)).min_w_0().child(title).children(who)).children(vis);
+        let column = Column::of_page(c("sky"));
+        let own_head = |who: Option<Stateful<Div>>, vis: Option<Div>| {
+            let vis = vis.map(|v| v.font_weight(FontWeight::NORMAL).text_size(u(13.0)));
+            let (beside, below) = if narrow { (None, vis) } else { (vis, None) };
+            let row = column.head_with("GITHUB", who.map(IntoElement::into_any_element), beside.map(IntoElement::into_any_element)).mb(u(10.0));
+            div().flex().flex_col().child(row).children(below.map(|v| v.mb(u(10.0))))
+        };
+        let usual_head = |who: Option<Stateful<Div>>, vis: Option<Div>| {
+            let title = shape::spaced("GITHUB", 0.16).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(u(11.0)).line_height(u(14.0));
+            div().flex().flex_wrap().items_center().justify_between().gap_x(u(16.0)).gap_y(u(8.0)).min_h(u(28.0)).mb(u(12.0)).child(div().flex().items_baseline().gap(u(8.0)).min_w_0().child(title).children(who)).children(vis)
+        };
+        let head = if hand::own() { own_head(who, vis) } else { usual_head(who, vis) };
 
         let nothing = |key: &str| div().flex().items_center().justify_center().min_h(u(120.0)).text_center().text_color(c("txt3")).child(t(key)).into_any_element();
         let foot = || div().flex().flex_wrap().items_center().justify_between().gap_x(u(16.0)).gap_y(u(6.0)).mt(u(10.0)).text_color(c("txt3"));
         let body = match &self.state {
             State::Down => nothing("profile.gh.down"),
             State::Gone => nothing("profile.gh.gone"),
-            State::Wait => div().flex().flex_col().child(self.grid(None, window, cx)).child(foot().child(div().w(u(240.0)).max_w(relative(0.6)).h(u(14.0)).rounded(u(4.0)).bg(ca("accent", 0.1))).child(key_row())).into_any_element(),
+            State::Wait => div().flex().flex_col().child(self.grid(None, window, cx)).child(foot().child(div().w(u(240.0)).max_w(relative(0.6)).h(u(14.0)).rounded(u(4.0)).bg(hand::bone(0.1))).child(key_row())).into_any_element(),
             State::None => div().into_any_element(),
             State::Ok(cal) => {
                 let cal = cal.clone();
                 let updated = cal.fetched_at.as_deref().and_then(|a| chrono::DateTime::parse_from_rfc3339(a).ok()).map(|d| orbiterm_ui_community::common::since(d.timestamp_millis() as f64));
                 let at = updated.map_or_else(|| t("profile.gh.from"), |ago| tp("profile.gh.fromUpdated", &[("ago", &ago)]));
                 let total = if cal.total > 0 { common::rich(&tp("profile.gh.total", &[("count", &cal.total.to_string()), ("n", &i18n::grouped(cal.total))]), FontWeight::SEMIBOLD).into_any_element() } else { t("profile.gh.totalNone").into_any_element() };
-                let note = (self.is_self && !cal.login.is_empty()).then(|| div().flex().flex_wrap().gap(u(4.0)).mt(u(8.0)).text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(t("profile.gh.note")).child(link("gh-note", &cal.login, format!("{}.", t("profile.gh.onGithub"))).text_color(c("accent-soft"))));
+                let note = (self.is_self && !cal.login.is_empty()).then(|| div().flex().flex_wrap().gap(u(4.0)).mt(u(8.0)).text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(t("profile.gh.note")).child(link("gh-note", &cal.login, format!("{}.", t("profile.gh.onGithub"))).text_color(c(hand::either("accent-soft", "sky")))));
                 div().flex().flex_col().child(self.grid(Some(cal), window, cx)).child(foot().child(div().id("gh-total").font_features(common::tabular()).tooltip(tip(at)).child(total)).child(key_row())).children(note).into_any_element()
             }
         };
-        div()
+        let whole = if hand::own() { column.boxed() } else { crate::stats::boxed(self.rc).relative().pt(u(14.0)) };
+        whole
             .id("gh-box")
             .role(Role::Region)
             .aria_label(t("profile.gh.aria.title"))
-            .relative()
-            .flex()
-            .flex_col()
-            .min_w_0()
             .px(u(20.0))
-            .pt(u(14.0))
             .pb(u(16.0))
-            .rounded(u(4.0))
-            .border_1()
-            .border_color(self.rc.opacity(0.2))
-            .bg(black().opacity(0.28))
             .font_family(sans())
             .text_size(u(13.0))
             .line_height(u(18.0))
@@ -345,11 +351,12 @@ impl GhCal {
                 }))
             })
             .children(cal.as_deref().zip(self.over).map(|(cal, i)| sheet.said(cal, i)));
-        // Something of it is out of sight at the left: it grows faint there.
-        let cut = if self.scroll.offset().x < px(-2.0) { u(24.0).to_pixels(window.rem_size()) } else { px(0.0) };
+        // Something of it is out of sight at the left: it grows faint there, or a line of dashes says so.
+        let hidden = self.scroll.offset().x < px(-2.0);
+        let cut = if hidden && !hand::own() { u(24.0).to_pixels(window.rem_size()) } else { px(0.0) };
         let months = small().relative().h(u(14.0 + GAP)).children(cal.as_deref().map(|c| sheet.months(c)).unwrap_or_default());
         let inside = div().flex().flex_col().flex_none().w(u(sheet.long())).pt(u(2.0)).pb(u(2.0)).child(months).child(grid);
-        div().id("gh-cal").aria_label(Sheet::label(cal.as_deref())).flex().child(days).child(faded(div().id("gh-scroll").flex_1().min_w_0().overflow_x_scroll().contain_scroll().scroll_bar(orbiterm_ui::scroll::thin_in(ca("accent", 0.3))).track_scroll(&self.scroll).child(inside)).edge(Edge::Left, move |_| cut))
+        div().id("gh-cal").aria_label(Sheet::label(cal.as_deref())).flex().child(days).when(hidden && hand::own(), |d| d.child(div().flex_none().child(hand::upright()))).child(faded(div().id("gh-scroll").flex_1().min_w_0().overflow_x_scroll().contain_scroll().scroll_bar(orbiterm_ui::scroll::thin_in(ca("accent", 0.3))).track_scroll(&self.scroll).child(inside)).edge(Edge::Left, move |_| cut))
     }
 }
 
@@ -412,6 +419,14 @@ impl Sheet {
             if at.right() < seen.left() || at.left() > seen.right() {
                 continue;
             }
+            if hand::own() {
+                hand::paint_level(at, cal.map_or(0, |c| c.levels.get(i).copied().unwrap_or(0).clamp(0, 4)), c("accent"), window);
+                let ring = if over == Some(i) { Some(c("hi")) } else { (today == Some(i)).then(|| c("amber")) };
+                if let Some(ring) = ring {
+                    window.paint_quad(outline(at.dilate(one), ring, BorderStyle::Solid));
+                }
+                continue;
+            }
             let level = cal.map_or(0, |c| c.levels.get(i).copied().unwrap_or(0).clamp(0, 4));
             let color = if cal.is_some() {
                 level_color(level)
@@ -456,7 +471,7 @@ impl Sheet {
         // Centred over the square, whatever it says, but not past the calendar's ends.
         let middle = (2.0 + col as f32 * step + cell / 2.0).clamp(80.0, (weeks as f32 * step - 80.0).max(80.0));
         let said = common::rich(&format!("<b>{}</b> · {day}", contrib(cal.count(i))), FontWeight::SEMIBOLD);
-        let box_ = div().px(u(8.0)).py(u(5.0)).rounded(u(6.0)).border_1().border_color(orbiterm_ui::line()).bg(c("panel")).shadow_lg().text_color(c("txt2")).text_size(u(12.0)).line_height(u(16.0)).whitespace_nowrap().child(said);
+        let box_ = div().px(u(8.0)).py(u(5.0)).rounded(u(6.0)).border_1().border_color(orbiterm_ui::line()).bg(c("panel")).shadow_lg().as_float().text_color(c("txt2")).text_size(u(12.0)).line_height(u(16.0)).whitespace_nowrap().child(said);
         deferred(div().absolute().left(u(middle - 150.0)).top(u(row as f32 * step - 36.0)).w(u(300.0)).flex().justify_center().child(box_))
     }
 }

@@ -60,6 +60,9 @@ pub(super) fn gleam(k: f32, to: f32, strength: f32, seen: f32, round: f32) -> im
 
 /// "DISPLAYED", over the badge's name.
 fn displayed() -> Div {
+    if hand::own() {
+        return crate::stats::label(t("badges.displayed"));
+    }
     orbiterm_ui::shape::spaced(&t("badges.displayed"), 0.16).text_color(rgb(MUTED)).font_family(orbiterm_ui::mono()).font_weight(FontWeight::BOLD).text_size(p(10.0)).line_height(p(12.0))
 }
 
@@ -86,10 +89,10 @@ impl Render for Showcase {
                 .rounded(p(4.0))
                 .border_1()
                 .border_dashed()
-                .border_color(white().opacity(0.18))
-                .bg(black().opacity(0.3))
-                .text_color(rgb(MUTED))
-                .child(div().size(p(56.0)).flex_none().flex().items_center().justify_center().text_size(p(28.0)).text_color(white().opacity(0.14)).child("◆"))
+                .border_color(if hand::own() { orbiterm_ui::hair() } else { white().opacity(0.18) })
+                .bg(hand::well(0.3))
+                .text_color(quiet())
+                .child(div().size(p(56.0)).flex_none().flex().items_center().justify_center().text_size(p(28.0)).text_color(if hand::own() { hand::tree() } else { white().opacity(0.14) }).child("◆"))
                 .child(
                     div()
                         .flex()
@@ -134,9 +137,10 @@ impl Showcase {
             .min_w_0()
             .gap(p(2.7))
             .child(displayed())
-            .child(orbiterm_ui::one_line(b.name.clone()).text_color(white()).font_family(common::sans()).font_weight(FontWeight::SEMIBOLD).text_size(p(15.0)).line_height(p(20.0)))
+            .child(orbiterm_ui::one_line(b.name.clone()).text_color(if hand::own() { c("hi") } else { white() }).font_family(common::sans()).font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::BOLD)).text_size(p(hand::either(15.0, 14.0))).line_height(p(20.0)))
             .child(div().text_color(art::bright(q)).font_family(common::sans()).text_size(p(13.0)).line_height(p(18.0)).child(line.clone()));
         let row = |art: AnyElement| div().flex().items_center().gap(p(16.0)).px(p(16.0)).py(p(14.0)).child(art).child(words);
+        let (b2, aria) = (b.clone(), format!("{}: {}, {line}. {}", t("badges.displayed"), b.name, t(if is_self { "badges.slot.mine" } else { "badges.slot.theirs" })));
         // Its light, inside and round it: at rest, or white-hot (`flash` 1) as the badge hits it (`sc-slot-hit`).
         let lit = move |slot: Div, flash: f32| {
             let at = |rest: f32, hot: f32| rest + (hot - rest) * flash;
@@ -147,6 +151,7 @@ impl Showcase {
         let slot = div().relative().overflow_hidden().rounded(p(4.0)).border_1().child(ground);
         let picture = at.and_then(|at| Some((at, art::art(&b.id, b.tier, 112, false, cx).0?)));
         let slot = match picture {
+            _ if hand::own() => div().border_1().border_color(q.opacity(0.6)).child(row(art::shaded(&b.id, b.tier, 56.0 / 12.5, false, &[], cx).into_any_element())).into_any_element(),
             Some((at, picture)) if !cx.reduce_motion() => slot
                 .child(row(div().size(p(56.0)).flex_none().into_any_element()))
                 .with_animation(ElementId::Name(format!("land-{at:?}").into()), Animation::new(Duration::from_secs_f32(LANDED)), move |d, k| {
@@ -160,7 +165,6 @@ impl Showcase {
                 .into_any_element(),
             _ => lit(slot, 0.0).child(row(art::shaded(&b.id, b.tier, 56.0 / 12.5, false, &[art::Shade { down: 0.0, soft: 14.0, color: q.opacity(0.7) }], cx).into_any_element())).into_any_element(),
         };
-        let (b2, aria) = (b.clone(), format!("{}: {}, {line}. {}", t("badges.displayed"), b.name, t(if is_self { "badges.slot.mine" } else { "badges.slot.theirs" })));
         div()
             .id("show-slot")
             .aria_label(aria)

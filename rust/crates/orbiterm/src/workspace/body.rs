@@ -7,6 +7,7 @@ use super::tree::{Node, Side};
 use crate::{accounts, desk, look, native, worktrees};
 use crate::head::{self, Facts};
 use crate::ui::scope::cpx;
+use crate::ui::hand::{self, Looks};
 use crate::ui::{self, c, ca, menu};
 use crate::ui::backdrop::BackdropExt;
 use orbiterm_base::{t, tp};
@@ -324,9 +325,12 @@ pub(super) fn frosted() -> Div {
 /// What is selected, or was copied: on the Mac in the corner of the window's terminals, on Windows in that of its own.
 pub(super) fn badge_drawn(text: SharedString) -> Div {
     let badge = div().absolute().right(cpx(10.0)).bottom(cpx(6.0)).font_family(ui::sysmono()).text_size(cpx(10.5)).text_color(c("accent")).bg(black().opacity(0.55));
+    if hand::own() {
+        return badge.px(cpx(8.0)).py(cpx(2.0)).as_key().bg(c("bg")).font_weight(FontWeight::BOLD).child(text);
+    }
     if cfg!(windows) {
         let letters = ui::shape::spaced(&text, 0.06);
-        badge.px(cpx(7.0)).py(cpx(2.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(ca("accent", 0.45)).font_weight(FontWeight::BOLD).child(letters)
+        badge.px(cpx(7.0)).py(cpx(2.0)).rounded(cpx(3.0)).border(cpx(1.0)).border_color(orbiterm_ui::hand::rim(0.45)).font_weight(FontWeight::BOLD).child(letters)
     } else {
         badge.px(cpx(2.0)).font_weight(FontWeight::SEMIBOLD).child(text)
     }
@@ -334,7 +338,7 @@ pub(super) fn badge_drawn(text: SharedString) -> Div {
 
 /// The frame over the place what is dragged would take.
 pub(super) fn landing_frame() -> Div {
-    div().absolute().rounded(cpx(6.0)).border(cpx(2.0)).border_color(ca("accent", 0.9)).bg(ca("accent", 0.2))
+    div().absolute().rounded(cpx(6.0)).border(cpx(2.0)).border_color(hand::rim(0.9)).bg(hand::either(ca("accent", 0.2), hand::on().opacity(0.16)))
 }
 
 /// Where what is dragged over a terminal would land in it.

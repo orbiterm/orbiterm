@@ -96,14 +96,18 @@ impl ShipSheet {
             .flex_none()
             .items_center()
             .justify_center()
-            .size(u(15.2))
-            .mt(u(0.8))
-            .rounded(u(4.0))
-            .border(cpx(1.5))
-            .border_color(if on { c("accent") } else { c("txt3") })
-            .bg(if on { c("accent") } else { black().opacity(0.34) })
             .focus_visible(|s| s.shadow(focus_ring()))
-            .when(on, |x| x.child(art(TICK, 12.0, c("ink"))));
+            .map(|x| match hand::check(on) {
+                Some(check) => x.child(check),
+                None => x
+                    .size(u(15.2))
+                    .mt(u(0.8))
+                    .rounded(u(4.0))
+                    .border(cpx(1.5))
+                    .border_color(if on { c("accent") } else { c("txt3") })
+                    .bg(if on { c("accent") } else { black().opacity(0.34) })
+                    .when(on, |x| x.child(art(TICK, 12.0, c("ink")))),
+            });
         div()
             .id("also-branch")
             .flex()

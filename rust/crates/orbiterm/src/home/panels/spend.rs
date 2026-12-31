@@ -1,10 +1,14 @@
 //! The spend ledger panel: today, the older ranges, and their rows.
 use super::*;
+use orbiterm_ui::hand::Looks;
 
 /// The amount rolls to a new one and flashes white (`setNum`).
 pub(super) fn big(usd: f64) -> AnyElement {
     ui::motion::rolling("spend-big", usd, |usd, flash| {
         let light = ui::mix(ca("amber", 0.35), c("accent-soft"), flash);
+        if let Some(digits) = hand::digits(30.0) {
+            return digits(div().pt(cpx(4.0)).text_color(ui::mix(rgb(0xd9fff6).into(), white(), flash)).child(fmt::usd(usd))).into_any_element();
+        }
         div()
             .text_color(ui::mix(c("amber"), white(), flash))
             .text_size(em(2.3))
@@ -130,12 +134,12 @@ impl Home {
             div()
                 .id(("range", i))
                 .flex_none()
-                .px(cpx(5.0))
+                .px(cpx(if hand::own() { 7.0 } else { 5.0 }))
                 .h(cpx(15.0))
                 .text_size(em(0.9))
                 .line_height(cpx(15.0))
                 .cursor_pointer()
-                .map(|d| if on { d.bg(ca("accent", 0.25)).text_color(c("hi")) } else { d.text_color(shape::meta_color().unwrap_or_else(|| c("dim"))).opacity(0.6).hover(|s| s.opacity(1.0)) })
+                .map(|d| if on { d.bg(hand::pick(0.25)).text_color(c("hi")).as_chosen() } else { d.text_color(shape::meta_color().unwrap_or_else(|| c("dim"))).opacity(0.6).hover(|s| s.opacity(1.0)) })
                 .relative()
                 .children(crate::companion::mark(format!("spend:{r}")))
                 .child(shape::meta_button(t(&format!("app.spend.tab.{r}"))))

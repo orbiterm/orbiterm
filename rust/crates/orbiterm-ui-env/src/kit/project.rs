@@ -34,8 +34,37 @@ fn muted(color: Hsla) -> Hsla {
     orbiterm_ui::lit(paler(color, 0.35), 0.8)
 }
 
+/// The tile in the two themes: a square of one line in its own colour round the letter.
+fn square(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
+    let color = match (mode, variant.checked_sub(1)) {
+        (Tile::Off, _) => c("txt3"),
+        (Tile::Waiting, _) | (_, None) => c("accent"),
+        (_, Some(n)) => ansi([11, 6, 13, 10][n % 4]),
+    };
+    let waits = mode == Tile::Waiting;
+    div()
+        .relative()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(r(size))
+        .border_1()
+        .border_color(if waits { transparent_black() } else { color })
+        .when(waits, |d| d.child(dashes(1.0, None, color, [3.0, 3.0])))
+        .font_family(sans())
+        .text_size(r(size * 0.42))
+        .line_height(relative(1.0))
+        .font_weight(FontWeight::BOLD)
+        .text_color(color)
+        .child(shape::upper(letter))
+}
+
 /// A project's tile: a squircle with its letter.
 pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
+    if hand::own() {
+        return square(letter, variant, size, mode);
+    }
     let corner = r(size * 0.3);
     let filled = |d: Div, off: bool| {
         let stops: Vec<Stop> = tile_stops(variant).into_iter().map(|(at, color)| (at, if off { muted(color) } else { color })).collect();
@@ -67,6 +96,20 @@ pub fn tile(letter: &str, variant: usize, size: f32, mode: Tile) -> Div {
 
 /// Who shares, an arc, and the project that waits: an invite in one picture.
 pub fn handoff(from: &EnvPerson, letter: &str, variant: usize, size: f32, cx: &mut App) -> Div {
+    if hand::own() {
+        // A straight line of dashes, and the arrow's head at its end.
+        let color = c("accent");
+        let line = hand::drawn(move |b, one, put| {
+            let (step, dash, thick) = ((10.0 * one).round(), (6.0 * one).round(), (2.0 * one).round());
+            let mut x = 0.0;
+            while x < b.width {
+                put(x, ((b.height - thick) / 2.0).round(), dash.min(b.width - x), thick, color.into());
+                x += step;
+            }
+        });
+        let arrow = div().flex().flex_none().items_center().w(r(4.5)).h(r(1.0)).mx(r(0.25)).child(line.flex_1().h_full()).child(ic(icons::ARROW, 1.0, color));
+        return div().flex().flex_none().items_center().child(face(from, size, cx)).child(arrow).child(tile(letter, variant, size, Tile::Waiting));
+    }
     let art = |svg: &str| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(4.5)).h(r(2.5)).text_color(c("accent-soft"));
     // On Windows its dashes run to the project, seven units of the picture in 0.8 s.
     let arc = if cfg!(windows) {
@@ -154,6 +197,11 @@ fn rings(w: f32) -> [String; 3] {
     let k = if cfg!(windows) { 1.0 } else { w / 11.0 };
     let svg = |body: String| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {} {}" fill="none" stroke="#000">{body}</svg>"##, 176.0 * k, 112.0 * k);
     let oval = |rx: f32, ry: f32, more: &str| svg(format!(r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}"{more}/>"#, 88.0 * k, 56.0 * k, rx * k, ry * k));
+    if hand::own() {
+        // Dots all round: the two halves of the ring don't lie over each other.
+        let half = |x: f32, to: f32| svg(format!(r#"<path stroke-dasharray="2 4" d="M{} {}a{} {} 0 0 1 {} 0"/>"#, x * k, 56.0 * k, 78.0 * k, 42.0 * k, to * k));
+        return [half(10.0, 156.0), oval(86.0, 51.0, r#" stroke-dasharray="1 6""#), half(166.0, -156.0)];
+    }
     let near = format!(r#"<path d="M{} {}a{} {} 0 0 1-{} 0"/>"#, 166.0 * k, 56.0 * k, 78.0 * k, 42.0 * k, 156.0 * k);
     [oval(78.0, 42.0, ""), oval(86.0, 51.0, r#" stroke-dasharray="2 5""#), svg(near)]
 }
@@ -164,12 +212,17 @@ impl Orbit<'_> {
         let h = w * 112.0 / 176.0;
         let [far, dashed, near] = rings(w);
         let art = |svg: String, color: Hsla| gpui::svg().data(svg.as_bytes()).absolute().inset_0().w(r(w)).h(r(h)).text_color(color);
-        let ring = ca("accent-soft", if self.lit { 0.7 } else { 0.34 });
+        let own = hand::own();
+        let ring = hand::either(ca("accent-soft", if self.lit { 0.7 } else { 0.34 }), orbiterm_ui::line());
         let planet = w * if self.empty { 0.22 } else { 0.25 };
         let seat = w * if self.seats.len() > 6 { 0.15 } else { 0.17 };
         let n = self.seats.len().max(1) as f32;
-        let (letter, variant, empty, lit, landing) = (self.letter.to_owned(), self.variant, self.empty, self.lit, self.landing);
+        let (letter, variant, empty, lit, landing) = (self.letter.to_owned(), self.variant, self.empty, self.lit, self.landing && !own);
         let body = lands("orbit-planet", landing, 0.0, (w / 2.0, h / 2.0), planet, move |planet, _| {
+            if own {
+                let sign = empty.then(|| ic(icons::DOC, 1.0, c("accent")).absolute());
+                return tile(if empty { "" } else { &letter }, variant, planet, Tile::Normal).bg(win_top()).children(sign);
+            }
             // SF's sign is 0.84 by 1.045 of its font size, and that is 0.42 of the planet.
             let sign = if cfg!(windows) { ic(icons::DOC, planet * 0.46, c("ink")) } else { ic(icons::DOC_MAC, planet, c("ink")).w(r(planet * 0.353)).h(r(planet * 0.439)) };
             let body = if empty { tile("", variant, planet, Tile::Normal).opacity(0.9).child(sign.relative()) } else { tile(&letter, variant, planet, Tile::Normal) };
@@ -181,8 +234,8 @@ impl Orbit<'_> {
             .flex_none()
             .w(r(w))
             .h(r(h))
-            .child(div().absolute().left(r(w * 28.0 / 176.0)).top(r(h * 12.0 / 112.0)).w(r(w * 120.0 / 176.0)).h(r(h * 88.0 / 112.0)).child(bloom(0.32)))
-            .child(art(dashed, ca("accent", 0.22)))
+            .child(div().absolute().left(r(w * 28.0 / 176.0)).top(r(h * 12.0 / 112.0)).w(r(w * 120.0 / 176.0)).h(r(h * 88.0 / 112.0)).when(!own, |d| d.child(bloom(0.32))))
+            .child(art(dashed, hand::either(ca("accent", 0.22), hair())))
             .child(art(far, ring))
             .child(body)
             .child(art(near, ring))
@@ -191,11 +244,17 @@ impl Orbit<'_> {
                 let a = (-90.0 + 360.0 / n * i as f32).to_radians();
                 let at = (w * (0.5 + 0.443 * a.cos()), h * (0.5 + 0.375 * a.sin()));
                 let (p, waiting) = (p.clone(), *waiting);
-                lands(("orbit-seat", i), landing, 0.25 + 0.07 * i as f32, at, seat, move |size, cx| if waiting { face_waiting_of(&p, size, seat, cx) } else { face_of(&p, size, seat, cx) })
+                lands(("orbit-seat", i), landing, 0.25 + 0.07 * i as f32, at, seat, move |size, cx| {
+                    let face = if waiting { face_waiting_of(&p, size, seat, cx) } else { face_of(&p, size, seat, cx) };
+                    face.when(own, |d| d.bg(win_top()))
+                })
             }))
             .when(self.stamp, |d| {
                 let s = 1.375;
-                d.child(lands("orbit-stamp", landing, 0.55, (w * 0.64 - s / 2.0, h * 0.26 + s / 2.0), s, |s, _| {
+                d.child(lands("orbit-stamp", landing, 0.55, (w * 0.64 - s / 2.0, h * 0.26 + s / 2.0), s, move |s, _| {
+                    if own {
+                        return div().flex().items_center().justify_center().size(r(s)).border_1().border_color(c("accent")).bg(win_top()).child(ic(icons::CHECK_HEAVY, 0.75, c("accent")));
+                    }
                     div()
                         .flex()
                         .items_center()

@@ -1,11 +1,12 @@
 //! The Themes page: every theme as a small picture of the app, the one kept marked; a click keeps another.
 
 use crate::appearance::{MASCOT_CREDIT, mascot_on, mascot_ready, mascot_slot, mischief, mischief_names, set_mascot, set_mischief};
-use crate::kit::u;
+use crate::kit::{self, u};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes::{self, Theme};
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand;
 use orbiterm_ui::line::CssFont;
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::pages::{self, Page};
@@ -68,7 +69,16 @@ impl ThemesPage {
     fn card(&self, i: usize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (on, lit) = (theme.spec.id == themes::chosen().spec.id, self.lit == Some(i));
         let own = color_of(theme, "accent");
-        let border = if on { own } else if lit { c("accent") } else { white().opacity(0.1) };
+        let border = if hand::own() {
+            // Marcus7z: a frame only round the one that is on or under the pointer.
+            if on || lit { hand::on() } else if hand::blocks() { transparent_black() } else { hair() }
+        } else if on {
+            own
+        } else if lit {
+            c("accent")
+        } else {
+            white().opacity(0.1)
+        };
         div()
             .id(("theme", i))
             .flex()
@@ -93,12 +103,12 @@ impl ThemesPage {
                     .m(px(-1.0))
                     .border_1()
                     .rounded(u(7.0))
-                    .border_color(if on { own } else { transparent_black() })
+                    .border_color(if !on { transparent_black() } else if hand::own() { hand::on() } else { own })
                     .when(on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), own.opacity(0.45)).blur_radius(px(16.0))]))
                     .when(lit && !on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("accent").opacity(0.45)).blur_radius(px(14.0))]))
                     .transition(ms(150))
                     .child(preview(theme).border_color(border).transition(ms(150).only(&[Fading::Border])));
-                toward("lift", if lit { -1.0 } else { 0.0 }, Duration::from_millis(150), move |y| shot.top(px(y)).into_any_element())
+                toward("lift", if lit && !hand::own() { -1.0 } else { 0.0 }, Duration::from_millis(150), move |y| shot.top(px(y)).into_any_element())
             })
             .child(
                 div()
@@ -109,8 +119,9 @@ impl ThemesPage {
                     .css_font(mono(), 12.0)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c(if on || lit { "hi" } else { "txt" }))
+                    .when(hand::own(), |d| own_name(d, on, lit))
                     .child(theme.spec.name.clone())
-                    .when(on, |d| d.child(shape::spaced(&t("cloud.themes.active"), 0.1).mb(u(1.0)).css_font(mono(), 9.0).text_color(c("accent")))),
+                    .when(on, |d| d.child(shape::spaced(&t("cloud.themes.active"), 0.1).mb(u(1.0)).css_font(mono(), hand::either(9.0, 11.0)).text_color(if hand::blocks() { c("ink") } else { c("accent") }))),
             )
     }
 }
@@ -133,6 +144,24 @@ fn color_of(theme: &Theme, token: &str) -> Hsla {
     Rgba { r: x.r as f32, g: x.g as f32, b: x.b as f32, a: 1.0 }.into()
 }
 
+/// A theme's name in the two themes: `(*) LuNiZz`, or filled on its own width.
+fn own_name(name: Div, on: bool, lit: bool) -> Div {
+    let name = name.font_weight(if on { FontWeight::BOLD } else { FontWeight::NORMAL }).text_color(if on || lit { hand::on() } else { c("txt") });
+    if hand::blocks() {
+        return name.when(on, |d| d.self_start().px(u(6.0)).bg(hand::on()).text_color(c("ink")));
+    }
+    name.child(hand::one_of(on))
+}
+
+/// The fading end of the little picture's bar, or its stripes.
+fn end_of_bar(accent: Hsla) -> Div {
+    let end = div().flex_1().ml(u(4.0)).h(px(2.0));
+    if !hand::own() {
+        return end.bg(linear_gradient(90.0, linear_color_stop(accent.opacity(0.5), 0.0), linear_color_stop(accent.opacity(0.0), 1.0)));
+    }
+    end.child(canvas(|_, _, _| {}, move |b, _, window, _| hand::paint_dashes(b, accent.opacity(0.45), window)).size_full())
+}
+
 /// The little picture of the app in a theme's own colours.
 fn preview(theme: &Theme) -> Div {
     let tc = |token: &str| color_of(theme, token);
@@ -152,9 +181,9 @@ fn preview(theme: &Theme) -> Div {
         .text_color(accent)
         .font_weight(FontWeight::BOLD)
         .text_size(u(6.5))
-        .child(div().flex_none().size(u(6.0)).rounded(px(1.0)).bg(accent).shadow(vec![BoxShadow::new(px(0.0), px(0.0), accent).blur_radius(px(5.0))]))
+        .child(div().flex_none().size(u(6.0)).rounded(px(1.0)).bg(accent).when(!hand::own(), |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), accent).blur_radius(px(5.0))])))
         .child(shape::spaced("ORBITERM", 0.12))
-        .child(div().flex_1().ml(u(4.0)).h(px(2.0)).bg(linear_gradient(90.0, linear_color_stop(accent.opacity(0.5), 0.0), linear_color_stop(accent.opacity(0.0), 1.0))));
+        .child(end_of_bar(accent));
     let side = div()
         .flex()
         .flex_col()
@@ -206,7 +235,7 @@ fn named(name: impl Into<SharedString>, hint: String) -> Div {
         .flex_col()
         .gap(u(2.0))
         .min_w_0()
-        .child(div().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).child(name.into()))
+        .child(div().text_size(u(12.0)).font_weight(FontWeight::SEMIBOLD).when(hand::own(), |d| d.text_color(hand::heading(c("txt")))).child(name.into()))
         .child(div().text_color(c("dim")).text_size(u(11.0)).child(hint))
 }
 
@@ -214,6 +243,9 @@ fn named(name: impl Into<SharedString>, hint: String) -> Div {
 fn mascot(cx: &App) -> Div {
     let on = mascot_on() && mascot_ready(cx);
     let switch = || {
+        if hand::own() {
+            return kit::switch("th-mascot", on, true, t("settings.mascot.show"), |on, _, cx| set_mascot(on, cx)).into_any_element();
+        }
         div()
             .id("th-mascot")
             .relative()
@@ -223,7 +255,7 @@ fn mascot(cx: &App) -> Div {
             .rounded_full()
             .border_1()
             .border_color(if on { c("accent") } else { ca("accent", 0.5) })
-            .bg(ca("accent", if on { 0.28 } else { 0.1 }))
+            .bg(hand::pick(if on { 0.28 } else { 0.1 }))
             .transition(ms(180))
             .cursor(shape::pointer())
             .tab_index(0)
@@ -248,7 +280,7 @@ fn mascot(cx: &App) -> Div {
             .items_center()
             .h(u(26.0))
             .px(u(12.0))
-            .when(n > 0, |d| d.border_l_1().border_color(ca("accent", 0.25)))
+            .when(n > 0, |d| d.border_l_1().border_color(hand::rim(0.25)))
             .when(n == 0, |d| d.rounded_l(u(5.0)))
             .when(n == 3, |d| d.rounded_r(u(5.0)))
             .font_weight(FontWeight::BOLD)
@@ -258,7 +290,8 @@ fn mascot(cx: &App) -> Div {
             .role(Role::RadioButton)
             .aria_label(name.clone())
             .aria_toggled(if now { Toggled::True } else { Toggled::False })
-            .map(|d| if now { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")).hover(|s| s.bg(ca("accent", 0.12)).text_color(c("txt"))) })
+            .map(|d| if now { d.bg(c("accent")).text_color(c("ink")) } else { d.text_color(c("dim")).hover(|s| s.bg(hand::touch(0.12)).text_color(if hand::own() { hand::on() } else { c("txt") })) })
+            .when(hand::own(), |d| kit::own::segment(d, now, n == 0).text_size(u(12.0)))
             .focus_visible(|s| s.underline())
             .on_click(move |_, window, cx| set_mischief(&n, window, cx))
             .child(name)
@@ -270,8 +303,7 @@ fn mascot(cx: &App) -> Div {
         .gap(u(10.0))
         .px(u(18.0))
         .py(u(12.0))
-        .border_b_1()
-        .border_color(hair())
+        .map(|d| if hand::characters() { d.relative().children(hand::under_row()) } else { d.border_b_1().border_color(hair()) })
         .child(div().flex().items_center().justify_between().gap(u(16.0)).child(named("Viktoria", t("settings.mascot.hint"))).child(mascot_slot(cx).unwrap_or_else(switch)))
         .when(on, |d| {
             d.child(
@@ -281,7 +313,7 @@ fn mascot(cx: &App) -> Div {
                     .items_start()
                     .gap(u(8.0))
                     .child(named(t("settings.mascot.mischief"), t("settings.mascot.mischiefHint")))
-                    .child(div().flex().rounded(u(6.0)).border_1().border_color(ca("accent", 0.5)).children(levels))
+                    .child(div().flex().rounded(u(6.0)).border_1().border_color(hand::rim(0.5)).when(hand::own(), |d| d.border_0()).children(levels))
                     .child(div().text_color(c("dim")).text_size(u(10.0)).child(MASCOT_CREDIT)),
             )
         })

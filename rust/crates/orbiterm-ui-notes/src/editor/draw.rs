@@ -2,12 +2,14 @@
 
 use super::rules::Kind;
 use super::{geom, Drag, Geom, NoteEditor, Pos, FONT, STEP};
-use crate::{c, ca, glyph};
+use crate::{c, ca, glyph, ink};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::t;
 use orbiterm_notes::document::is_known;
 use orbiterm_notes::util::len16;
+use orbiterm_ui::hand;
+use orbiterm_ui::shape::Hand;
 
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
 
@@ -184,12 +186,19 @@ impl NoteEditor {
             if slot < unit.0 || slot > unit.1 {
                 let at = self.on_window(0.0, self.tops.get(slot).copied().unwrap_or(self.total()));
                 let line = Bounds::new(at - point(px(0.0), px(1.0)), size(px(self.width), px(2.0)));
-                window.paint_drop_shadows(line, Corners::all(px(1.0)), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.6)).blur_radius(px(6.0))]);
-                window.paint_quad(fill(line, c("accent")).corner_radii(px(1.0)));
+                if !hand::own() {
+                    window.paint_drop_shadows(line, Corners::all(px(1.0)), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.6)).blur_radius(px(6.0))]);
+                }
+                window.paint_quad(fill(line, hand::on()).corner_radii(px(1.0)));
             }
         }
         if let Some(r) = self.grip_at() {
             let held = matches!(self.drag, Some(Drag::Grip { .. })) || r.contains(&self.pointer);
+            if hand::own() {
+                let sign = shape_words("::", Font { weight: FontWeight::BOLD, ..font(orbiterm_ui::mono()) }, 13.0 * u, if held { hand::on() } else { c("dim") }, window);
+                let _ = sign.paint(point(r.center().x - sign.width() / 2.0, r.top()), r.size.height, TextAlign::Left, None, window, cx);
+                return;
+            }
             if held {
                 window.paint_quad(fill(r, ca("accent", 0.16)).corner_radii(px(5.0 * u)));
             }
@@ -240,17 +249,28 @@ impl NoteEditor {
         let mark_x = left + b.indent as f32 * STEP * u;
         match b.kind.as_str() {
             "divider" => {
-                window.paint_quad(fill(bx(mark_x, y + (h - 1.0) / 2.0, w - (mark_x - left), 1.0), dim(crate::line())));
+                let row = bx(mark_x, y + (h - 1.0) / 2.0, w - (mark_x - left), 1.0);
+                if hand::own() {
+                    hand::paint_dashes(row, dim(crate::line()), window);
+                } else {
+                    window.paint_quad(fill(row, dim(crate::line())));
+                }
                 return false;
             }
             "file" => return false,
-            "code" => window.paint_quad(quad(bx(left, y + g.top, w, h - g.top - g.bottom), 4.0 * u, dim(c("code-bg")), 1.0, dim(crate::hair()), BorderStyle::Solid)),
-            "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), dim(c("accent")))),
+            "code" => window.paint_quad(quad(bx(left, y + g.top, w, h - g.top - g.bottom), 4.0 * u, dim(ink::code().1), 1.0, dim(crate::hair()), BorderStyle::Solid)),
+            "quote" if hand::own() => hand::beside_at().iter().for_each(|x| window.paint_quad(fill(bx(left + x * u, y, u, h), dim(ink::quote().0)))),
+            "quote" => window.paint_quad(fill(bx(left, y, 3.0 * u, h), dim(ink::quote().0))),
             "todo" => {
                 let side = 12.0 * u;
                 let r = bx(mark_x + u, y + g.top + ((g.mark - side) / 2.0).round(), side, side);
                 let (px_, py) = self.local(self.pointer);
-                if self.hover == Some(i) && !self.locked() && self.on_box(i, px_, py) {
+                let over = self.hover == Some(i) && !self.locked() && self.on_box(i, px_, py);
+                if hand::own() {
+                    paint_task(r, b.checked, dim(if over { hand::on() } else { ink::task(b.checked) }), u, window, cx);
+                    return true;
+                }
+                if over {
                     window.paint_drop_shadows(r, Corners::default(), &[BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.5)).blur_radius(px(6.0))]);
                 }
                 window.paint_quad(quad(r, 0.0, if b.checked { dim(c("accent")) } else { transparent_black() }, 1.0, dim(c("accent")), BorderStyle::Solid));
@@ -267,13 +287,13 @@ impl NoteEditor {
                 // Right against the text, so the dots stand in a line.
                 let n = format!("{}.", self.numbers.get(i).copied().unwrap_or(1));
                 let even = Font { features: FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])), ..font(self.family.clone()) };
-                let line = shape_words(&n, even, g.font_px, dim(c("accent")), window);
+                let line = shape_words(&n, even, g.font_px, dim(ink::number()), window);
                 let x = (mark_x + 18.0 * u - f32::from(line.width())).max(mark_x - 4.0 * u);
                 let _ = line.paint(point(px(x), px(y + g.top)), px(g.mark), TextAlign::Left, None, window, cx);
             }
             kind if !is_known(kind) => {
-                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0, transparent_black(), 1.0, dim(crate::line()), BorderStyle::Dashed));
-                self.words(&t("notes.block.newer"), left + 8.0 * u + 1.0, y + 3.0 * u, FONT * 0.9 * u, dim(c("dim")), h - 6.0 * u, window, cx);
+                window.paint_quad(quad(bx(left, y + 3.0 * u, w, h - 6.0 * u), 4.0, transparent_black(), 1.0, dim(if hand::own() { crate::hair() } else { crate::line() }), BorderStyle::Dashed));
+                self.words(&t("notes.block.newer"), left + 8.0 * u + 1.0, y + 3.0 * u, FONT * 0.9 * u, dim(c(if hand::own() { "txt3" } else { "dim" })), h - 6.0 * u, window, cx);
                 return false;
             }
             _ => {}
@@ -293,7 +313,7 @@ impl NoteEditor {
         let moving = matches!(self.drag, Some(Drag::Grip { unit, slot: Some(_), .. }) if i >= unit.0 && i < unit.1);
         let dim = |color: Hsla| color.opacity(if moving { 0.4 } else { risen });
         if self.bsel.is_some_and(|(a, z)| i >= a && i <= z) {
-            window.paint_quad(fill(bx(left, y + g.top, w, h - g.top - g.bottom), ca("accent", 0.16)));
+            window.paint_quad(fill(bx(left, y + g.top, w, h - g.top - g.bottom), hand::pick(0.16)));
         }
         let (text_x, text_y) = (left + g.x, y + g.top + g.pad_t);
         if !self.paint_before(i, bx(left, y, w, h), &g, dim, window, cx) {
@@ -305,10 +325,10 @@ impl NoteEditor {
             for (rx, ry, rw) in s.span_rects(&b.text, a, z) {
                 // As tall as the letters, and up to those of the row above.
                 let top = if ry > 0.0 { drop + tall - g.line_h } else { drop };
-                window.paint_quad(fill(bx(text_x + rx, text_y + ry + top, rw, drop + tall - top), ca("accent", 0.35)));
+                window.paint_quad(fill(bx(text_x + rx, text_y + ry + top, rw, drop + tall - top), ink::selected()));
             }
             if b.text.is_empty() && self.selection().is_some_and(|(_, end)| i < end.b) {
-                window.paint_quad(fill(bx(text_x, text_y + drop, g.line_h * 0.3, tall), ca("accent", 0.35)));
+                window.paint_quad(fill(bx(text_x, text_y + drop, g.line_h * 0.3, tall), ink::selected()));
             }
         }
         // In streamer mode the lines are bars: their length, not their words. (The pages' blur leaves large headings readable.)
@@ -325,6 +345,11 @@ impl NoteEditor {
                 window.paint_quad(fill(bx(text_x + r.x + x, text_y + r.y, r.w.min(step / 2.0), r.h), r.color));
                 x += step;
             }
+        }
+        if let Some(sign) = ink::sign(&b.kind) {
+            // In the margin, where it takes no room.
+            let sign = shape_words(sign, font(orbiterm_ui::mono()), 10.0 * u, dim(c("dim2")), window);
+            let _ = sign.paint(point(px(left - 4.0 * u) - sign.width(), px(text_y)), px(g.line_h * 1.1), TextAlign::Left, None, window, cx);
         }
         for (li, line) in s.lines.iter().enumerate() {
             let origin = point(px(text_x), px(text_y + s.ys[li]));
@@ -350,7 +375,7 @@ impl NoteEditor {
         }
         if focused && self.caret.b == i && self.bsel.is_none() && !self.locked() && (self.selection().is_none() || self.marked.is_some()) {
             let (cx_, cy) = s.point_for(&b.text, self.caret.at);
-            window.paint_quad(fill(bx(text_x + cx_ - 0.5, text_y + cy + 1.0, 1.5 * u.max(1.0), g.line_h - 2.0), c("accent")));
+            window.paint_quad(fill(bx(text_x + cx_ - 0.5, text_y + cy + 1.0, 1.5 * u.max(1.0), g.line_h - 2.0), hand::on()));
         }
     }
 
@@ -488,6 +513,26 @@ fn listen(view: &Entity<NoteEditor>, page: Hitbox, window: &mut Window) {
 fn shape_words(text: &str, font: Font, font_px: f32, color: Hsla, window: &Window) -> ShapedLine {
     let run = TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.to_owned().into(), px(font_px), &[run], None)
+}
+
+/// `[ ]` and `[x]`, in the place of the box: its two sides with arms to the inside, or a thin box with a square in it.
+pub(crate) fn paint_task(r: Bounds<Pixels>, done: bool, color: Hsla, u: f32, window: &mut Window, cx: &mut App) {
+    let (x, y, side) = (f32::from(r.left()), f32::from(r.top()), f32::from(r.size.width));
+    if orbiterm_ui::shape::hand() == Hand::Blocks {
+        window.paint_quad(quad(r, 0.0, transparent_black(), 1.0, color, BorderStyle::Solid));
+        if done {
+            window.paint_quad(fill(bx(x + 3.0 * u, y + 3.0 * u, side - 6.0 * u, side - 6.0 * u), color));
+        }
+        return;
+    }
+    let arm = 3.0 * u;
+    for (x, y, w, h) in [(x, y, 1.0, side), (x + side - 1.0, y, 1.0, side), (x, y, arm, 1.0), (x, y + side - 1.0, arm, 1.0), (x + side - arm, y, arm, 1.0), (x + side - arm, y + side - 1.0, arm, 1.0)] {
+        window.paint_quad(fill(bx(x, y, w, h), color));
+    }
+    if done {
+        let tick = shape_words("x", Font { weight: FontWeight::BOLD, ..font(orbiterm_ui::mono()) }, 10.0 * u, color, window);
+        let _ = tick.paint(point(r.center().x - tick.width() / 2.0, r.top() - px(0.5 * u)), r.size.height, TextAlign::Left, None, window, cx);
+    }
 }
 
 /// The small name tags: the interface font (css `--font-sans`), a weight, ink on a colour.

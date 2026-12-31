@@ -10,7 +10,7 @@ use orbiterm_base::prefs;
 use orbiterm_cloud::client::STAGING;
 use orbiterm_ui::online;
 use orbiterm_ui::shape::{pointer, spaced};
-use orbiterm_ui::{c, ca, layer};
+use orbiterm_ui::{c, layer};
 use orbiterm_ui_messages::store::Messages;
 use orbiterm_ui_moments::Moments;
 use serde_json::{Value, json};
@@ -84,7 +84,7 @@ type Label = &'static str;
 
 /// One choice of a strip: `strip` is the file its pick is kept in (none: a plain button).
 fn seg(cx: &mut Context<Leaderboard>, key: Label, items: &[(Label, Label, bool)]) -> Div {
-    div().flex().flex_none().overflow_hidden().rounded(u(6.0)).border_1().border_color(ca("accent", 0.45)).children(items.iter().map(|&(val, label, on)| {
+    div().flex().flex_none().overflow_hidden().rounded(u(6.0)).border_1().border_color(orbiterm_ui::hand::rim(0.45)).children(items.iter().map(|&(val, label, on)| {
         div()
             .id(SharedString::from(format!("st-{key}-{val}")))
             .flex()
@@ -96,7 +96,7 @@ fn seg(cx: &mut Context<Leaderboard>, key: Label, items: &[(Label, Label, bool)]
             .font_weight(FontWeight::BOLD)
             .text_color(if on { c("ink") } else { c("dim") })
             .when(on, |d| d.bg(c("accent")))
-            .when(!on, |d| d.hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.16))))
+            .when(!on, |d| d.hover(|s| s.text_color(c("hi")).bg(orbiterm_ui::hand::touch(0.16))))
             .child(spaced(label, 0.12))
             .on_click(cx.listener(move |_, _, _, cx| {
                 act(key, val, cx);
@@ -116,7 +116,7 @@ fn row(title: Label, groups: Vec<(Label, Div)>) -> Div {
         .rounded(u(6.0))
         .border_1()
         .border_dashed()
-        .border_color(ca("accent", 0.45))
+        .border_color(orbiterm_ui::hand::rim(0.45))
         .text_color(c("dim"))
         .text_size(u(11.0))
         .line_height(relative(1.0))

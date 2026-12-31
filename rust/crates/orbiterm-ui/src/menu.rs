@@ -9,6 +9,7 @@ mod windows;
 #[cfg(windows)]
 use windows as native;
 
+use super::hand::{self, Looks, Pieces};
 use super::{backdrop::{self, BackdropExt}, c, ca, em, icons, line, mono, person, scope::cpx, system, TEXT};
 use gpui::prelude::*;
 use gpui::*;
@@ -430,13 +431,15 @@ impl Menu {
             .cursor_pointer()
             .when(!fr, |d| d.whitespace_nowrap())
             .text_color(color)
-            .when(picked == Some(i) && fr, |d| if danger { d.bg(if self.panel { ca("accent", 0.16) } else { ca("red", 0.14) }) } else { d.bg(ca("accent", 0.16)).text_color(c("hi")) })
-            .when(picked == Some(i) && !chat && !fr, |d| match self.over {
-                Some(Over::Place(_)) => d.bg(ca("accent", 0.2)),
-                Some(Over::Account) => d.bg(ca("accent", 0.14)).text_color(c("hi")),
-                None => d.bg(ca("accent", 0.22)).text_color(c("hi")),
+            // (Before the others' own: theirs stay as they are.)
+            .when(picked == Some(i) && hand::own(), |d| if danger { d.bg(ca("red", 0.12)).text_color(c("red-soft")) } else { d.as_picked() })
+            .when(picked == Some(i) && fr && !hand::own(), |d| if danger { d.bg(if self.panel { ca("accent", 0.16) } else { ca("red", 0.14) }) } else { d.bg(hand::pick(0.16)).text_color(c("hi")) })
+            .when(picked == Some(i) && !chat && !fr && !hand::own(), |d| match self.over {
+                Some(Over::Place(_)) => d.bg(hand::pick(0.2)),
+                Some(Over::Account) => d.bg(hand::pick(0.14)).text_color(c("hi")),
+                None => d.bg(hand::pick(0.22)).text_color(c("hi")),
             })
-            .when(picked == Some(i) && chat, |d| if danger { d.bg(ca("red", 0.18)).text_color(c("red-soft")) } else { d.bg(ca("accent", 0.2)).text_color(c("hi")) })
+            .when(picked == Some(i) && chat && !hand::own(), |d| if danger { d.bg(ca("red", 0.18)).text_color(c("red-soft")) } else { d.bg(hand::pick(0.2)).text_color(c("hi")) })
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 // The row the pointer came to may hear of it before the one it left.
                 if *over {
@@ -478,9 +481,10 @@ impl Menu {
     /// apart.
     fn pic(&self, sub: bool, svg: Option<&'static str>, color: Hsla) -> Option<Div> {
         let svg = svg.filter(|_| self.friends)?;
-        let size = if sub && self.panel { 12.0 } else { 13.0 };
+        let size = if hand::own() { 16.0 } else if sub && self.panel { 12.0 } else { 13.0 };
+        let color = if color == c("txt") { hand::either(color, c("sky")) } else { color };
         let one = super::icon(svg, 1.0, if sub && self.panel && color != c("red") { c("accent-soft") } else { color }).w(cpx(size)).h(cpx(size));
-        Some(if self.panel && !sub { div().w(cpx(18.0)).flex_none().child(one) } else { div().flex_none().mr(cpx(7.0)).child(one) })
+        Some(if self.panel && !sub { div().w(cpx(hand::either(18.0, 22.0))).flex_none().child(one) } else { div().flex_none().mr(cpx(7.0)).child(one) })
     }
 
     /// What one row of the menu (or of its unfolded list) looks like.
@@ -498,10 +502,11 @@ impl Menu {
                 .child(div().ml_auto().pl(cpx(14.0)).flex_none().child(super::icon(icons::CHEVRON_RIGHT, 1.0, c("dim")).w(cpx(12.0)).h(cpx(12.0))))
                 .child(self.places[i].mark())
                 .into_any_element(),
+            Item::Separator if hand::own() => div().w_full().my(cpx(4.0)).child(hand::dashes()).into_any_element(),
             Item::Separator if self.chat.is_some() => div().w_full().h(px(1.0)).my(em(4.0 / TEXT)).bg(ca("dim2", 0.9)).into_any_element(),
             // `.pn-ctx hr`: 4 px above and below, the soft line.
-            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(ca("accent", 0.13)).into_any_element(),
-            Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
+            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(hand::rim(0.13)).into_any_element(),
+            Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(hand::rim(0.18)).into_any_element(),
             Item::Action { .. } => self.action(i, item, sub, cx),
             Item::Choice { .. } => self.choice(i, item, sub, cx),
         }
@@ -519,7 +524,8 @@ impl Menu {
             // `.fc-mt`: whose menu it is, over a line.
             Item::Head(label) if self.chat.is_some() => {
                 let row = div().id(("still", i)).role(Role::Label).aria_label(label.clone()).flex_none().child(super::shape::spaced_line(label, 0.04));
-                row.mb(em(4.0 / TEXT)).pt(em(3.0 / TEXT)).px(em(10.0 / TEXT)).pb(em(6.0 / TEXT)).border_b_1().border_color(ca("dim2", 0.7)).text_size(em(11.0 / TEXT)).line_height(em(14.0 / TEXT)).text_color(c("dim")).into_any_element()
+                let row = row.mb(em(4.0 / TEXT)).pt(em(3.0 / TEXT)).px(em(10.0 / TEXT)).pb(em(6.0 / TEXT)).border_b_1().border_color(ca("dim2", 0.7)).text_size(em(11.0 / TEXT)).line_height(em(14.0 / TEXT)).text_color(c("dim"));
+                if hand::own() { row.relative().border_color(transparent_black()).font_weight(FontWeight::BOLD).text_color(hand::heading(c("amber"))).child(hand::dashes().absolute().bottom_0().left_0()).into_any_element() } else { row.into_any_element() }
             }
             // `.pk-ctx .t`: the folder it is of, over a line.
             _ if self.over.is_some() => still(label)
@@ -532,10 +538,11 @@ impl Menu {
                 .whitespace_nowrap()
                 .text_ellipsis()
                 .border_b_1()
-                .border_color(ca("accent", 0.2))
+                .border_color(hand::rim(0.2))
                 .text_size(px(9.5))
                 .line_height(crate::line::tall(&mono(), px(9.5)))
                 .text_color(c("dim"))
+                .when(hand::own(), |d| d.relative().border_color(transparent_black()).text_size(px(11.0)).line_height(px(15.0)).text_color(c("sky")).child(hand::dashes().absolute().bottom_0().left_0()))
                 .into_any_element(),
             // `.pn-sub small`: the hint under the list.
             Item::Head(label) if sub && self.panel => still(label).max_w(cpx(220.0)).px(cpx(9.0)).pt(cpx(2.0)).pb(cpx(5.0)).text_size(cpx(11.0)).line_height(cpx(15.4)).text_color(c("txt3")).into_any_element(),
@@ -583,7 +590,7 @@ impl Menu {
                 .children(match &more.picture {
                     Some(Picture::Disc { initial, color: (r, g, b) }) => {
                         let color = Rgba { r: *r as f32 / 255.0, g: *g as f32 / 255.0, b: *b as f32 / 255.0, a: 1.0 };
-                        Some(div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded_full().bg(color).text_size(px(9.5)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("ink")).child(initial.clone()))
+                        Some(div().flex().flex_none().items_center().justify_center().size(px(16.0)).rounded_full().bg(color).text_size(px(9.5)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("ink")).as_face(color.into()).child(initial.clone()))
                     }
                     _ => None,
                 })
@@ -596,7 +603,7 @@ impl Menu {
                 .when(!detail.is_empty(), |d| d.aria_description(detail.clone()))
                 .flex()
                 .gap(em(0.6))
-                .child(div().w(em(0.8)).flex_none().text_color(c("accent")).child(if *on { "✓" } else { "" }))
+                .child(div().w(em(0.8)).flex_none().text_color(hand::either(c("accent"), hand::on())).child(if *on { "✓" } else { "" }))
                 .child(
                     div()
                         .flex()
@@ -619,8 +626,11 @@ impl Menu {
         let rows: Vec<AnyElement> = items.iter().enumerate().map(|(j, it)| self.cell(j, it, true, cx)).collect();
         let frame = self.keyed(div().id("menu-sub"), true, cx).occlude().relative().flex().flex_col().child(self.sub_place.mark()).font_family(mono()).children(rows);
         let shadow = vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.2)).blur_radius(px(18.0)), BoxShadow::new(px(0.0), px(14.0), black().opacity(0.6)).blur_radius(px(36.0))];
-        let list = if let Some(font) = self.chat.clone() {
-            let chat = frame.min_w(em(170.0 / TEXT)).max_w(em(260.0 / TEXT)).p(em(4.0 / TEXT)).rounded(em(4.0 / TEXT)).border_1().border_color(ca("accent", 0.3)).bg(c("panel"));
+        let list = if hand::own() {
+            let boxed = frame.min_w(cpx(190.0)).p(cpx(4.0)).border_1().as_float().text_size(if self.chat.is_some() { em(1.0).into() } else { AbsoluteLength::from(cpx(12.0)) });
+            super::scope::fs(boxed).into_any_element()
+        } else if let Some(font) = self.chat.clone() {
+            let chat = frame.min_w(em(170.0 / TEXT)).max_w(em(260.0 / TEXT)).p(em(4.0 / TEXT)).rounded(em(4.0 / TEXT)).border_1().border_color(hand::rim(0.3)).bg(c("panel"));
             chat.font_family(font).text_size(em(13.0 / TEXT)).line_height(em(13.0 * 1.3 / TEXT)).shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(px(32.0))]).into_any_element()
         } else if self.friends {
             let boxed = frame.min_w(cpx(190.0)).p(cpx(5.0)).rounded(cpx(7.0)).border_1().border_color(line()).bg(ca("surface", 0.92)).text_size(if self.panel { cpx(12.0).into() } else { AbsoluteLength::from(em(1.0)) }).shadow(shadow);
@@ -668,12 +678,13 @@ impl Render for Menu {
                 .max_h(window.viewport_size().height - px(16.0))
                 .overflow_y_scroll()
                 .when(!fr, |d| d.min_w(em(14.0)).p(em(0.35)).rounded(em(0.5)).border_1().border_color(line()).bg(ca("surface", 0.92)))
-                .when(fr, |d| d.when(self.panel, |d| d.min_w(cpx(190.0)).border_color(line())).when(!self.panel, |d| d.w(cpx(180.0)).border_color(ca("accent", 0.45))).p(cpx(5.0)).rounded(cpx(7.0)).border_1().bg(ca("surface", 0.92)))
+                .when(fr, |d| d.when(self.panel, |d| d.min_w(cpx(190.0)).border_color(line())).when(!self.panel, |d| d.w(cpx(180.0)).border_color(hand::rim(0.45))).p(cpx(5.0)).rounded(cpx(7.0)).border_1().bg(ca("surface", 0.92)))
                 .flex()
                 .flex_col()
                 .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.2)).blur_radius(px(18.0)), BoxShadow::new(px(0.0), px(14.0), black().opacity(0.6)).blur_radius(px(36.0))])
                 .font_family(mono())
                 .text_size(if self.panel { cpx(12.0).into() } else { AbsoluteLength::from(em(1.0)) })
+                .as_float()
                 .children(rows);
             if fr {
                 let list = list.backdrop(backdrop::MENU.0, backdrop::MENU.1, cpx(7.0));
@@ -695,21 +706,23 @@ fn over_list(over: Over) -> Stateful<Div> {
         Over::Place(width) => list
             .min_w(px(width))
             .p(px(6.0))
-            .border_color(ca("accent", 0.5))
+            .border_color(hand::rim(0.5))
             .bg(ca("surface", 0.8))
             .font_family(mono())
             .text_size(px(11.0))
             .line_height(crate::line::tall(&mono(), px(11.0)))
-            .shadow(vec![shade(black().opacity(0.6), 12.0, 30.0), shade(ca("accent", 0.25), 0.0, 18.0)]),
+            .shadow(vec![shade(black().opacity(0.6), 12.0, 30.0), shade(ca("accent", 0.25), 0.0, 18.0)])
+            .as_float(),
         Over::Account => list
             .min_w(px(176.0))
             .p(px(4.0))
-            .border_color(ca("accent", 0.45))
+            .border_color(hand::rim(0.45))
             .bg(ca("surface", 0.97))
             .font_family(super::shape::sans())
             .text_size(px(12.0))
             .line_height(px(14.0))
-            .shadow(vec![shade(black().opacity(0.55), 10.0, 28.0)]),
+            .shadow(vec![shade(black().opacity(0.55), 10.0, 28.0)])
+            .as_float(),
     }
 }
 
@@ -727,7 +740,8 @@ fn chat_list(window: &Window) -> Stateful<Div> {
         .flex_col()
         .rounded(em(4.0 / TEXT))
         .border_1()
-        .border_color(ca("accent", 0.3))
+        .border_color(hand::rim(0.3))
         .bg(c("panel"))
         .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(em(32.0 / TEXT).to_pixels(window.rem_size()))])
+        .as_float()
 }

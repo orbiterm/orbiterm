@@ -3,11 +3,17 @@
 use gpui::*;
 use orbiterm_git::history::LaneColor;
 pub use orbiterm_ui::scope::{cpx, zoom};
+use orbiterm_ui::hand;
 use orbiterm_ui::{c, ca};
 
 /// A size of the page's CSS, in pixels at the app's usual text, that follows the text setting.
 pub fn u(px_size: f32) -> Rems {
     rems(px_size / orbiterm_ui::TEXT)
+}
+
+/// The page's font.
+pub fn font() -> SharedString {
+    orbiterm_ui::shape::system()
 }
 
 /// The code's font: the terminals' own.
@@ -23,12 +29,12 @@ pub fn code_size() -> f32 {
 /// The page's lines, as high as its font asks (`line-height: normal`).
 pub fn line_height() -> DefiniteLength {
     let size = cpx(13.0);
-    relative(orbiterm_ui::line::tall(&orbiterm_ui::shape::family_of("system"), size) / size)
+    relative(orbiterm_ui::line::tall(&font(), size) / size)
 }
 
 /// The same for a text of another size.
 pub fn line_of(css_px: f32) -> Pixels {
-    orbiterm_ui::line::normal(&orbiterm_ui::shape::family_of("system"), css_px)
+    orbiterm_ui::line::normal(&font(), css_px)
 }
 
 /// Where the code sits: the terminals' background and text.
@@ -41,26 +47,38 @@ pub fn code_fg() -> Hsla {
 
 /// `--side`: the side bar's panel colour.
 pub fn side() -> Hsla {
-    ca("panel", 0.8)
+    if hand::own() { transparent_black() } else { ca("panel", 0.8) }
+}
+/// The ground of a card of the two themes with a hand of their own.
+pub fn card() -> Hsla {
+    if hand::blocks() { c("panel") } else { transparent_black() }
 }
 pub fn hover() -> Hsla {
-    ca("accent", 0.08)
+    hand::touch(0.08)
 }
 pub fn selected() -> Hsla {
-    ca("accent", 0.18)
+    hand::pick(0.18)
 }
 pub fn tool_hover() -> Hsla {
-    ca("accent", 0.14)
+    hand::touch(0.14)
 }
 pub fn input_bg() -> Hsla {
-    ca("bg", 0.65)
+    if hand::own() { transparent_black() } else { ca("bg", 0.65) }
 }
 /// `--icon`.
 pub fn icon_color() -> Hsla {
-    c("dim")
+    c(hand::either("dim", "txt2"))
 }
 pub fn icon_hi() -> Hsla {
-    c("accent-soft")
+    if hand::own() { hand::on() } else { c("accent-soft") }
+}
+/// `--focus`: round what has the keyboard.
+pub fn focus() -> Hsla {
+    hand::on()
+}
+/// The page's text.
+pub fn text() -> f32 {
+    hand::either(13.0, 12.0)
 }
 
 /// A lane's or badge's colour by name.

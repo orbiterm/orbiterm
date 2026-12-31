@@ -9,10 +9,12 @@ use crate::{hex, rgb, sans};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{t, tp};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::pictures;
 use orbiterm_ui::shape::spaced;
 use orbiterm_ui::person::{Mark, admin_mark};
 use orbiterm_ui::tagged::{Tone, pieces, plain};
+use orbiterm_ui::{c, hair, line};
 
 const RETICLE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round"><path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5"/><circle cx="12" cy="12" r="1.6" fill="black" stroke="none"/></svg>"#;
 /// The strips begin to leave this long before their end.
@@ -30,6 +32,9 @@ pub fn strip(moments: &Entity<Moments>, shelf: &mut Shelf, window: &Window, cx: 
     let calm = cx.reduce_motion();
     let screen = window.viewport_size();
     let (w, h) = (screen.width.as_f32(), screen.height.as_f32());
+    if hand::own() {
+        return typed(banner, run, plate, (w, h), calm, cx);
+    }
     if let Some(d) = banner {
         return Some(danger(&d, w, h, calm, shelf, window));
     }
@@ -181,6 +186,61 @@ fn hit(p: &Plate, w: f32, h: f32, calm: bool, cx: &mut App) -> Div {
         .child(div().relative().text_size(z(16.0)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD).text_color(hex(AMBER)).child(spaced(&t("attack.hit"), 0.16)))
         .child(div().relative().min_w_0().truncate().text_size(z(15.0)).line_height(relative(1.2)).font_weight(FontWeight::SEMIBOLD).text_color(hex(CREAM)).child(name));
     put(strip, shown, x, h * 0.12 + 18.0 * (1.0 - k))
+}
+
+/// The same strips where the theme draws in its own hand: an alarm typed over the screen, coming in from the left in steps.
+fn typed(banner: Option<Danger>, run: Option<Run>, plate: Option<Plate>, (w, h): (f32, f32), calm: bool, cx: &mut App) -> Option<Div> {
+    let (warn, amber) = (c("warn"), c("amber"));
+    let steps = |ms: f32, whole: f32, n: f32| if calm { (ms / 200.0).min(1.0) } else { (ms / whole * n).floor().clamp(0.0, n) / n };
+    let show = |strip: Stateful<Div>, ms: f32, long: f32, come: f32| {
+        let out = bezier(0.42, 0.0, 1.0, 1.0, ((ms - (long - LEAVE_MS)) / 360.0).clamp(0.0, 1.0));
+        put(strip, come * (1.0 - out), if calm { 0.0 } else { -32.0 * (1.0 - come) }, h * 0.12 - 14.0 * out)
+    };
+    let strip = |id: &'static str, color: Hsla| div().id(id).relative().flex().items_center().font_family(orbiterm_ui::mono()).border_1().border_color(color).as_sheet(color);
+    let bold = |text: &str, size: f32, apart: f32, color: Hsla| spaced(text, apart).text_size(px(size)).line_height(relative(1.1)).font_weight(FontWeight::BOLD).text_color(color);
+    if let Some(d) = banner {
+        let ms = d.t0.elapsed().as_secs_f32() * 1000.0;
+        let taunt = "hahaha yowai mo";
+        // Three whoops: its frame turns amber halfway through each.
+        let whoop = !calm && (120.0..1740.0).contains(&ms) && (ms - 120.0) % 540.0 >= 270.0;
+        let who = pieces(&t("attack.danger.who"), &[("name", &d.name)]).into_iter().map(|(text, tone)| div().when(tone == Tone::Bold, |d| d.text_color(c("hi")).font_weight(FontWeight::BOLD)).child(text));
+        // The tape at its two ends, in half blocks.
+        let tape = || div().flex_none().self_stretch().w(px(32.0)).bg(checkerboard(amber, 8.0));
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .py(px(14.0))
+            .px(px(30.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(bold(&format!("\u{26A0}\u{fe0e} {}", t("attack.danger")), 38.0, 0.12, amber))
+            .child(div().mt(px(8.0)).flex().justify_center().w_full().overflow_hidden().whitespace_nowrap().text_size(px(15.0)).line_height(px(20.0)).text_color(c("txt")).children(d.admin.then(|| admin_mark(Mark::Danger))).children(who))
+            .child(div().mt(px(4.0)).text_size(px(14.0)).line_height(px(20.0)).text_color(warn).child(format!("\u{201c}{taunt}\u{201d}")));
+        let strip = strip("danger", if whoop { amber } else { warn }).min_w(px(540.0f32.min(w * 0.86))).max_w(px(w * 0.92)).aria_label(format!("{} {taunt}", tp("attack.danger.aria", &[("name", &d.name)])));
+        return Some(show(strip.child(tape()).child(words).child(tape()), ms, BANNER_MS as f32, steps(ms, 240.0, 4.0)));
+    }
+    if let Some(r) = run.filter(|r| !r.held && (r.stage == Stage::Lost || r.began.elapsed().as_millis() < STRIP_MS as u128)) {
+        let lost = r.stage == Stage::Lost;
+        let ms = if lost { r.t0 } else { r.began }.elapsed().as_secs_f32() * 1000.0;
+        let (text, aria) = if lost { ("attack.lost", "attack.lost.aria") } else { ("attack.lock", "attack.lock.aria") };
+        let (edge, ink) = if lost { (line(), c("txt2")) } else { (amber, amber) };
+        let strip = strip("lock", edge).min_w(px(430.0f32.min(w * 0.86))).gap(px(12.0)).px(px(28.0)).py(px(10.0)).aria_label(t(aria));
+        let strip = strip.child(orbiterm_ui::icon(RETICLE, 24.0 / 12.5, ink).size(px(24.0)).flex_none()).child(bold(&t(text), 22.0, 0.06, ink));
+        return Some(show(strip, ms, if lost { LOST_MS } else { STRIP_MS } as f32, steps(ms, 180.0, 3.0)));
+    }
+    plate.map(|p| {
+        let ms = p.t0.elapsed().as_secs_f32() * 1000.0;
+        let photo = p.avatar.as_deref().filter(|a| a.starts_with("http")).and_then(|a| pictures::picture(a, 72, cx));
+        let name: String = p.name.chars().take(40).collect();
+        let strip = strip("hit", warn).gap(px(10.0)).max_w(px(w * 0.86)).py(px(9.0)).px(px(16.0)).aria_label(plain(&t("attack.hitToast"), &[("name", &name)]));
+        let strip = strip
+            .children(photo.map(|p| img(p).size(px(24.0)).border_1().border_color(hair()).object_fit(ObjectFit::Cover)))
+            .child(svg().data(crate::strike::CROSS.as_bytes()).mx(px(1.0)).size(px(8.2)).flex_none().text_color(warn))
+            .child(bold(&t("attack.hit"), 15.0, 0.08, amber))
+            .child(div().min_w_0().truncate().text_size(px(14.0)).line_height(px(18.0)).text_color(c("txt")).child(name));
+        show(strip, ms, HIT_PLATE_MS as f32, steps(ms, 180.0, 3.0))
+    })
 }
 
 /// A warm colour on its way from one to the other: their green and blue, the red is full.

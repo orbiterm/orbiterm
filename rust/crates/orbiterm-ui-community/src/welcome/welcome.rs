@@ -19,6 +19,7 @@ use orbiterm_cloud::account::{self, AccountInfo};
 use orbiterm_cloud::cloud::{Outcome, State};
 use orbiterm_cloud::{ApiResult, Client};
 use orbiterm_ui::backdrop::{BackdropExt, DIALOG};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::crt::{self, crt};
 use orbiterm_ui::glow::glow;
@@ -185,7 +186,7 @@ impl Welcome {
                     _ => {}
                 }));
                 input.update(cx, |s, cx| {
-                    s.set_editor_style(field_style());
+                    s.set_editor_style(hand::typed(field_style()));
                     s.focus(window, cx);
                     s.select_all(window, cx);
                 });
@@ -200,7 +201,7 @@ impl Welcome {
                     }
                 }));
                 input.update(cx, |s, cx| {
-                    s.set_editor_style(field_style());
+                    s.set_editor_style(hand::typed(field_style()));
                     s.focus(window, cx)
                 });
                 self.email_in = Some(input);
@@ -222,7 +223,7 @@ impl Welcome {
                     _ => {}
                 }));
                 input.update(cx, |s, cx| {
-                    s.set_editor_style(field_style());
+                    s.set_editor_style(hand::typed(field_style()));
                     s.focus(window, cx)
                 });
                 self.code_in = Some(input);
@@ -330,7 +331,8 @@ impl Render for Welcome {
             .flex()
             .items_center()
             .justify_center()
-            .bg(c("deep").opacity(0.78))
+            .bg(hand::dimmed(c("deep").opacity(0.78)))
+            .children(hand::veil())
             .font_family(mono())
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {

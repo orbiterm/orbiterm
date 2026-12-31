@@ -3,7 +3,7 @@
 
 use crate::common::open_url;
 use gpui::*;
-use orbiterm_ui::{c, ca};
+use orbiterm_ui::{c, ca, hand};
 use std::ops::Range;
 
 #[derive(Clone)]
@@ -84,13 +84,17 @@ pub fn text(id: impl Into<ElementId>, text: &str) -> InteractiveText {
 
 /// The same with a topic before it ("Codex:"), in the accent's colour.
 pub fn led(id: impl Into<ElementId>, topic: &str, rest: &str) -> InteractiveText {
-    build(id, topic, rest, "").0
+    build(id, topic, rest, ("", HighlightStyle::default())).0
 }
 
 /// The same with a mark after it, small and on the accent (`.wn-voted`).
 pub fn tagged(id: impl Into<ElementId>, text: &str, tag: Option<String>) -> Div {
-    let Some(tag) = tag else { return div().child(build(id, "", text, "").0) };
-    let (words, laid) = build(id, "", text, &tag);
+    let unseen = HighlightStyle { fade_out: Some(1.0), ..Default::default() };
+    let Some(tag) = tag else { return div().child(build(id, "", text, ("", unseen)).0) };
+    if hand::own() {
+        return div().child(build(id, "", text, (&format!("* {tag}"), HighlightStyle { color: Some(c("amber")), font_weight: Some(FontWeight::BOLD), ..Default::default() })).0);
+    }
+    let (words, laid) = build(id, "", text, (&tag, unseen));
     // In em of the text: a letter with the room behind it.
     let step = 0.75 * 0.602 + 0.075;
     let wide = tag.chars().count() as f32 * step;
@@ -111,27 +115,31 @@ pub fn tagged(id: impl Into<ElementId>, text: &str, tag: Option<String>) -> Div 
     div().relative().child(words).child(mark.absolute().inset_0().size_full())
 }
 
-/// `unseen`: words after it on one line that only keep the room (about as wide as `.wn-voted` is).
-fn build(id: impl Into<ElementId>, topic: &str, rest: &str, unseen: &str) -> (InteractiveText, TextLayout) {
+/// `after`: words after it on one line and how they look; unseen ones keep the room for what is painted there (about as wide as
+/// `.wn-voted` is).
+fn build(id: impl Into<ElementId>, topic: &str, rest: &str, after: (&str, HighlightStyle)) -> (InteractiveText, TextLayout) {
     let mut text = if topic.is_empty() { rest.to_owned() } else { format!("{topic}: {rest}") };
-    let topic = (!topic.is_empty()).then(|| (0..topic.len() + 1, HighlightStyle { color: Some(c("accent-soft")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }));
+    let topic = (!topic.is_empty()).then(|| (0..topic.len() + 1, HighlightStyle { color: Some(c(hand::either("accent-soft", "sky"))), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }));
     let mut found = find(&text);
     found.retain(|(r, _)| topic.as_ref().is_none_or(|(t, _)| r.start >= t.end));
     let links = found
         .iter()
         .map(|(r, p)| {
             let style = match p {
-                Part::Link(_) => HighlightStyle { color: Some(c("cyan")), underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(ca("cyan", 0.45)), wavy: false }), ..Default::default() },
+                Part::Link(_) => {
+                    let (ink, line) = if hand::own() { (c("sky"), c("sky")) } else { (c("cyan"), ca("cyan", 0.45)) };
+                    HighlightStyle { color: Some(ink), underline: Some(UnderlineStyle { thickness: px(1.0), color: Some(line), wavy: false }), ..Default::default() }
+                }
                 Part::User(_) => HighlightStyle { color: Some(c("violet")), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() },
             };
             (r.clone(), style)
         });
     let mut marks: Vec<_> = topic.into_iter().chain(links).collect();
-    if !unseen.is_empty() {
+    if !after.0.is_empty() {
         text.push(' ');
         let from = text.len();
-        text.push_str(&unseen.replace(' ', "\u{a0}"));
-        marks.push((from..text.len(), HighlightStyle { fade_out: Some(1.0), ..Default::default() }));
+        text.push_str(&after.0.replace(' ', "\u{a0}"));
+        marks.push((from..text.len(), after.1));
     }
     let ranges: Vec<Range<usize>> = found.iter().map(|(r, _)| r.clone()).collect();
     let parts: Vec<Part> = found.into_iter().map(|(_, p)| p).collect();

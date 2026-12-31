@@ -78,6 +78,12 @@ pub fn glyph(name: &str) -> char {
 
 /// An icon of VS Code's, 16 px high like the page's, in the colour it is given.
 pub fn ci(name: &str, color: Hsla) -> Div {
+    at(glyph(name), color)
+}
+
+/// The icon at this place of the font, or the theme's own in its stead: as large as the box is made.
+pub fn at(place: char, color: Hsla) -> Div {
+    let own = crate::glyphs::at_place(place).map(|own| svg().data(own.as_bytes()).cells(crate::glyphs::cells()).size_full().text_color(color));
     div()
         .flex()
         .flex_none()
@@ -88,7 +94,10 @@ pub fn ci(name: &str, color: Hsla) -> Div {
         .text_size(crate::pt(16.0))
         .line_height(relative(1.0))
         .text_color(color)
-        .child(glyph(name).to_string())
+        .map(|d| match own {
+            Some(own) => d.child(own),
+            None => d.child(place.to_string()),
+        })
 }
 
 /// The same, with the size of its own.

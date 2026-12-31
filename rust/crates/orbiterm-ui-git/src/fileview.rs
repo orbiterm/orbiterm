@@ -31,7 +31,7 @@ use orbiterm_base::{t, tp};
 use orbiterm_git::editor::{Banner, Editor, Href, Mode, Next, Place};
 use orbiterm_git::files;
 use orbiterm_ui::code::{self, Command, LineOp, Palette, PaletteEvent, Tools};
-use orbiterm_ui::{c, ca, hair, shape};
+use orbiterm_ui::{c, ca, hair};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;

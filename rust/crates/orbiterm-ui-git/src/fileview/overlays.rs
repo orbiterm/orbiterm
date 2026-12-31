@@ -1,10 +1,16 @@
 //! What is drawn over the code: the banner, sticky lines, the code itself, and the minimap's colours.
 use super::*;
+use orbiterm_ui::hand::{self, Looks};
 
 /// Where a box goes that tells of something in the text: over it where the window has the room, else under it.
 pub(super) fn beside(what: Bounds<Pixels>, tall: f32) -> Pixels {
     let tall = look::cpx(tall);
     if what.top() - look::cpx(30.0) >= tall { what.top() - tall } else { what.bottom() }
+}
+
+/// A line of dashes at the foot of `d`.
+fn under(d: Div) -> Div {
+    d.relative().child(div().absolute().left_0().right_0().bottom_0().child(hand::dashes()))
 }
 
 impl FileView {
@@ -17,9 +23,10 @@ impl FileView {
                 .py(u(3.0))
                 .rounded(u(5.0))
                 .border_1()
-                .border_color(ca("accent", 0.32))
+                .border_color(hand::rim(0.32))
+                .when(hand::own(), |d| d.px(u(10.0)).text_color(c("accent")).font_weight(FontWeight::BOLD).as_key())
                 .cursor_pointer()
-                .hover(|s| s.border_color(c("accent")))
+                .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")) })
                 .child(label)
                 .act(cx, move |this: &mut Self, _, window, cx| this.with(window, cx, f))
         };
@@ -34,11 +41,10 @@ impl FileView {
             .gap(u(8.0))
             .px(u(12.0))
             .py(u(6.0))
-            .border_b_1()
-            .border_color(ca("amber", 0.35))
-            .bg(ca("amber", 0.09))
+            .map(|d| if hand::own() { under(d).text_color(c("warn")).bg(ca("warn", 0.12)) } else { d.border_b_1().border_color(ca("amber", 0.35)).bg(ca("amber", 0.09)) })
             .text_size(u(12.0))
             .line_height(look::line_of(12.0))
+            .when(hand::own(), |d| d.child(div().font_weight(FontWeight::BOLD).child("!")))
             .child(div().flex_1().min_w_0().child(text))
             .children(buttons)
     }
@@ -92,7 +98,7 @@ impl FileView {
                 })
         });
         let height = line_h * shown as f32 + push;
-        Some(div().absolute().top_0().left_0().right(look::cpx(14.0) + px(tools.mini_w())).h(height).overflow_hidden().children(lines))
+        Some(div().absolute().top_0().left_0().right(look::cpx(14.0) + px(tools.mini_w())).h(height).overflow_hidden().children(lines).map(|d| if hand::own() { under(d) } else { d }))
     }
 
     /// The corner of what the code is in: the text begins under the room of the find bar.
@@ -131,7 +137,7 @@ impl FileView {
             .text_size(px(size))
             .line_height(px(line_h))
             .text_color(look::code_fg())
-            .children(ruler.map(|x| div().absolute().top_0().bottom_0().left(x).w(px(1.0)).bg(look::code_fg().opacity(0.1))))
+            .children(ruler.map(|x| div().absolute().top_0().bottom_0().left(x).map(|d| if hand::own() { d.child(hand::upright()) } else { d.w(px(1.0)).bg(look::code_fg().opacity(0.1)) })))
             .child(self.tools.read(cx).under(cx))
             .children(self.told_of(cx))
             .child(EditorView::new(&self.state))

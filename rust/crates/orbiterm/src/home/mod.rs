@@ -297,32 +297,42 @@ impl Home {
         // Its number for a theme of numbered tracks: the map is 00, the chats 01, a note's strip has its writer's words.
         let layout = self.layout.read(cx);
         let track = [Area::Right, Area::Bottom].into_iter().flat_map(|a| layout.shown(a)).filter(|p| *p != "p-notes" && !self.moves(p)).position(|p| p == id).map(|at| at + 2);
+        let hand = orbiterm_ui::hand::own();
+        // The ranges have a row of their own there, as wide as all of them need.
+        let (meta, ranges) = if hand && id == "p-spend" { (div().into_any_element(), Some(meta.into_any_element())) } else { (meta.into_any_element(), None) };
+        let strip = div()
+            .id("strip")
+            .tooltip(ui::tip(t(if id == "p-spend" { "app.spend.head" } else { "layout.move.title" })))
+            .when(!self.column, |d| d.cursor_grab().on_drag(PanelDrag(id), self.ghost(id, name, cx)));
+        let hide = self.hide_button(id, cx);
+        let strip = if hand {
+            let header = orbiterm_ui::hand::Header::new(tag).tone(panels::tone(id, alert)).meta(meta).tools(vec![hide.into_any_element()]);
+            if area == Area::Bottom { header.close_letters() } else { header }.into_strip(strip)
+        } else {
+            strip
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(cpx(19.0))
+                .gap(cpx(8.0))
+                .overflow_hidden()
+                .border_b_1()
+                .border_color(shape::header_rule())
+                .children(shape::header_ground())
+                // In a narrow panel the note (the spend's range too) gives way to the name.
+                .child(panels::tag(tag, track).when_some(alert, |d, k| d.bg(c(if k == "red" { "red" } else { k }))))
+                .child(div().flex().flex_1().min_w(cpx(if id == "p-spend" { 4.0 } else { 0.0 })).overflow_hidden().child(div().flex().ml_auto().min_w_0().child(meta)))
+                .child(hide.ml(cpx(-4.0)).mr(cpx(1.0)))
+                .child(ui::motion::sweep())
+        };
         let panel = panels::box_lined(alert.map(|k| if k == "red" { ca("red", 0.7) } else { c(k) }))
             .id(id)
             .group(id)
             // #p-call.hot
-            .when(alert == Some("warn"), |d| d.child(panels::alarm()))
-            .child(
-                div()
-                    .id("strip")
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(cpx(19.0))
-                    .gap(cpx(8.0))
-                    .overflow_hidden()
-                    .border_b_1()
-                    .border_color(shape::header_rule())
-                    .children(shape::header_ground())
-                    .tooltip(ui::tip(t(if id == "p-spend" { "app.spend.head" } else { "layout.move.title" })))
-                    .when(!self.column, |d| d.cursor_grab().on_drag(PanelDrag(id), self.ghost(id, name, cx)))
-                    // In a narrow panel the note (the spend's range too) gives way to the name.
-                    .child(panels::tag(tag, track).when_some(alert, |d, k| d.bg(c(if k == "red" { "red" } else { k }))))
-                    .child(div().flex().flex_1().min_w(cpx(if id == "p-spend" { 4.0 } else { 0.0 })).overflow_hidden().child(div().flex().ml_auto().min_w_0().child(meta)))
-                    .child(self.hide_button(id, cx).ml(cpx(-4.0)).mr(cpx(1.0)))
-                    .child(ui::motion::sweep()),
-            )
+            .when(alert == Some("warn") && !hand, |d| d.child(panels::alarm()))
+            .child(strip)
+            .children(ranges.map(|ranges| div().flex_none().px(cpx(8.0)).pt(cpx(3.0)).child(ranges)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| this.panel_menu(id, ev.position, window, cx)))
             .child(div().flex_1().min_h_0().overflow_hidden().child(body));
         self.placed(id, area, panel, cx)
@@ -392,7 +402,11 @@ impl Home {
             .child(div().id("notes-handle").absolute().top_0().left_0().w_full().h(cpx(20.0)).tooltip(ui::tip(t("layout.move.title"))).when(!self.column, |d| d.cursor_grab().on_drag(PanelDrag(id), self.ghost(id, name, cx))))
             // The note's text is measured in CSS pixels and rem, not in the dashboard's em; its strip goes back to it.
             .child(ui::scope::base(view))
-            .child(self.hide_button(id, cx).absolute().top(cpx(1.0)).right(cpx(2.0)));
+            .child(self.hide_button(id, cx).absolute().map(|b| match ui::shape::hand() {
+                ui::shape::Hand::Usual => b.top(cpx(1.0)).right(cpx(2.0)),
+                ui::shape::Hand::Characters => b.top(cpx(1.0)).right(cpx(12.0)),
+                ui::shape::Hand::Blocks => b.top(cpx(7.0)).right(cpx(8.0)),
+            }));
         self.placed(id, area, panel, cx)
     }
 }

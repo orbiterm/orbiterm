@@ -12,6 +12,7 @@ use orbiterm_model::accounts::{ClaudeAccounts, HUES};
 use orbiterm_notes::mcp::{self, connect};
 use crate::acct_menu::{AcctMenu, Row as AcctRow};
 use std::{cell::RefCell, rc::Rc};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::motion::ms;
 use orbiterm_ui::{ask, c, ca, icon, one_line, shape};
 use crate::icons as mine;
@@ -414,6 +415,9 @@ impl SettingsPage {
 
     /// The amber line while Claude's own sign-in runs: a ring with a quarter that turns, and the words.
     fn waiting(&self, cx: &App) -> Div {
+        if hand::own() {
+            return div().text_color(c("amber")).font_family(sans()).text_size(u(12.48)).line_height(u(15.0)).child(format!("~ {}", t("accounts.signingIn")));
+        }
         let quarter = icon(mine::QUARTER, 10.0 / orbiterm_ui::TEXT, c("amber"));
         let quarter = if cx.reduce_motion() {
             quarter.into_any_element()
@@ -457,6 +461,7 @@ impl SettingsPage {
                     p.acct.hue = hue;
                     cx.notify();
                 }))
+                .when(hand::own(), |d| d.size(u(24.0)).mx(u(-2.0)).p(u(6.0)).border_0().bg(transparent_black()).when(on, |d| d.text_color(c("hi")).as_key()))
                 .child(div().size_full().rounded_full().bg(accounts_pop::hue_color(hue)))
         }));
         div()
@@ -465,12 +470,10 @@ impl SettingsPage {
             .pt(u(14.0))
             .pb(u(16.0))
             .rounded_b(u(10.0))
-            .border_t_1()
-            .border_color(ca("accent", 0.2))
-            .bg(ca("accent", 0.06))
+            .map(|d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hand::rim(0.2)).bg(hand::wash(0.06)) })
             .flex()
             .flex_col()
-            .child(div().mb(u(4.0)).text_color(c("hi")).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).line_height(u(17.0)).child(t("accounts.new.title")))
+            .child(div().mb(u(4.0)).text_color(hand::heading(c("hi"))).font_family(sans()).font_weight(FontWeight::SEMIBOLD).text_size(u(14.0)).line_height(u(17.0)).child(t("accounts.new.title")))
             .child(div().mb(u(12.0)).max_w(u(544.0)).text_color(c("txt3")).font_family(sans()).text_size(u(12.48)).line_height(relative(1.45)).child(t("accounts.new.text")))
             .child(
                 div()
@@ -512,9 +515,9 @@ impl SettingsPage {
                     .gap(u(3.0))
                     .py(u(10.0))
                     .cursor(shape::pointer())
-                    .text_color(c("accent-soft"))
+                    .text_color(c(hand::either("accent-soft", "accent")))
                     .transition(ms(120))
-                    .hover(|s| s.text_color(c("hi")))
+                    .hover(|s| s.text_color(if hand::own() { hand::on() } else { c("hi") }))
                     .tab_index(0)
                     .focus_visible(|s| s.text_color(c("hi")))
                     .role(Role::Button)
@@ -660,10 +663,11 @@ fn text_box(input: &Entity<InputState>, label: String) -> Stateful<Div> {
         .px(u(8.0))
         .rounded(u(6.0))
         .border_1()
-        .border_color(ca("accent", 0.55))
-        .bg(black().opacity(0.35))
+        .border_color(hand::rim(0.55))
+        .bg(hand::well(0.35))
         // `outline: 2px solid accent .35`, always on in main.
         .shadow(vec![BoxShadow { color: ca("accent", 0.35), offset: point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(2.0), inset: false }])
+        .when(hand::own(), |d| d.shadow(Vec::new()).as_field())
         .text_color(c("hi"))
         .font_family(sans())
         .text_size(u(13.0))

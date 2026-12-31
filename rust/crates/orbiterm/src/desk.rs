@@ -668,6 +668,9 @@ fn ground(window: &Window) -> Div {
     // As a CAGradientLayer runs between two points of its box, told as a css angle: its lines of one colour are slanted with the box.
     let angle = |x: f32, y: f32| 90.0 + (y * w).atan2(x * h).to_degrees();
     let bg = |a| ca("code-bg", a);
+    if ui::hand::own() {
+        return div().absolute().inset_0().bg(bg(0.9)).children(ui::hand::window_light().map(|light| div().absolute().inset_0().child(light)));
+    }
     let warm = ui::mix(c("code-bg"), c("accent"), 0.12).opacity(0.3);
     let sheet = |from: (Hsla, f32), to: (Hsla, f32), angle: f32| {
         div().absolute().inset_0().bg(linear_gradient(angle, linear_color_stop(from.0, from.1), linear_color_stop(to.0, to.1)))

@@ -10,6 +10,7 @@ use orbiterm_env::kit::{self as ek, Role as Part};
 use orbiterm_env::share_sheet::{FileRow, SheetState, ShareSheetModel, Stage};
 use orbiterm_env::streamer;
 use orbiterm_env::types::EnvPerson;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{c, ca, hair, layer, line, mix, one_line, shape, sysmono as mono, tip};
 use std::sync::Arc;
 
@@ -30,7 +31,7 @@ pub fn open(folder: &str, window: &mut Window, cx: &mut App) {
 
 /// What a sheet of this crate stands on: the window behind it, dimmed.
 pub(crate) fn backdrop() -> Div {
-    div().absolute().inset_0().flex().items_center().justify_center().occlude().bg(black().opacity(0.55))
+    div().absolute().inset_0().flex().items_center().justify_center().occlude().bg(hand::scrim(black().opacity(0.55)))
 }
 
 /// Its frame, `w` by `h` rem where the window has the room.
@@ -50,23 +51,18 @@ pub(crate) fn window(w: f32, h: f32, share: bool) -> Div {
         .border_color(line())
         .bg(kit::win_bottom())
         .shadow_lg()
+        .as_float()
         .font_family(sans())
         .text_size(r(0.8125))
         .line_height(kit::lines(0.0, 1.45))
         .text_color(c("txt"))
-        .child(kit::sheet_ground(w, 0.8125, share))
+        .when(!hand::own(), |d| d.child(kit::sheet_ground(w, 0.8125, share)))
 }
 
 impl Focusable for Sheet {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
-}
-
-/// A capital line above a part, what is chosen of it, and a note at its right.
-fn part(title: String, note: String, right: Option<AnyElement>) -> Div {
-    let left = div().flex().flex_1().items_center().child(kit::section(title, None, false, false)).child(kit::tally(&shape::upper(&note), os(0.1, 0.02)));
-    div().flex().items_center().gap(r(1.0)).pb(r(0.625)).child(left).children(right)
 }
 
 /// Nothing to choose from, and why.
@@ -79,7 +75,7 @@ fn empty(text: String, svg: Option<&'static str>) -> AnyElement {
 }
 
 fn foot() -> Div {
-    div().flex().flex_none().items_center().gap(r(1.0)).pt(r(0.875)).pb(r(1.0)).px(r(1.5)).rounded_b(r(0.8125)).border_t_1().border_color(hair()).bg(ca("deep", 0.22))
+    div().flex().flex_none().items_center().gap(r(1.0)).pt(r(0.875)).pb(r(1.0)).px(r(1.5)).rounded_b(r(0.8125)).border_t_1().border_color(hand::either(hair(), line())).when(!hand::own(), |d| d.bg(ca("deep", 0.22)))
 }
 
 impl Sheet {
@@ -153,7 +149,7 @@ impl Sheet {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(crate::track::tight(t(if sharing { "env.share.sheet.sharing" } else { "env.share.sheet.title" }), -0.02).text_size(r(1.375)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).text_color(c("hi")))
+                    .child(kit::title(t(if sharing { "env.share.sheet.sharing" } else { "env.share.sheet.title" }), 1.375, 1.125).line_height(relative(1.25)))
                     .child(
                         div()
                             .flex()
@@ -161,7 +157,7 @@ impl Sheet {
                             .gap(r(0.5))
                             .pt(r(0.375))
                             .child(kit::tile(&letter, st.variant, 1.25, Tile::Normal))
-                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(st.title.clone()))
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(kit::name_ink()).child(st.title.clone()))
                             .child(kit::folder(st.folder.clone()).font_weight(FontWeight::MEDIUM).text_color(c("txt3"))),
                     ),
             );
@@ -177,7 +173,7 @@ impl Sheet {
             .pb(r(1.25))
             .child(self.friends(st, self.search.focus_handle(cx).is_focused(window), cx))
             .child(self.files(st));
-        let body = kit::turning_on("share-dim", sharing, Move::Out(0.2), |k, _| body.when(k > 0.0, |d| d.opacity(1.0 - 0.5 * k)).into_any_element());
+        let body = kit::turning_on("share-dim", sharing, Move::Out(0.2), |k, _| body.when(k > 0.0, |d| d.opacity(1.0 - hand::either(0.5, 0.4) * k)).into_any_element());
         let mut out = vec![head.into_any_element(), body.into_any_element()];
         if st.stage == Stage::Failed
             && let Some(e) = &st.error
@@ -199,20 +195,19 @@ impl Sheet {
                     .pr(r(0.75))
                     .rounded(r(0.75))
                     .border_1()
-                    .border_color(ca("red", 0.34))
-                    .bg(ca("red", 0.1))
-                    .child(kit::bubble(if offline { icons::OFFLINE } else { icons::WARN }, "red", c("red-soft")))
+                    .map(|d| if hand::own() { d.relative().border_color(transparent_black()).child(kit::dashes(1.0, None, c("red"), [3.0, 3.0])) } else { d.border_color(ca("red", 0.34)).bg(ca("red", 0.1)) })
+                    .child(kit::bubble(if offline { icons::OFFLINE } else { icons::WARN }, "red", c(hand::either("red-soft", "red"))))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c("hi")).child(title))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(hand::either(c("hi"), c("red"))).child(title))
                             .child(div().text_size(r(0.75)).text_color(c("txt2")).child(t(text))),
                     );
             out.push(if cfg!(windows) { kit::risen("share-trouble-in", Move::Glide(0.2), 0.0, band).into_any_element() } else { band.into_any_element() });
         }
         out.push(self.answers(st, sharing).into_any_element());
-        if sharing {
+        if sharing && !hand::own() {
             out.push(beam());
         }
         out
@@ -247,7 +242,7 @@ impl Sheet {
                 .collect();
             div().grid().grid_cols(if cfg!(windows) { 3 } else { 4 }).gap(r(0.5)).children(tiles).into_any_element()
         };
-        div().child(part(t("env.share.sheet.friends"), tp("env.share.sheet.chosen", &[("count", &st.chosen.len().to_string())]), find).pt(r(1.125))).child(list)
+        div().child(kit::part(t("env.share.sheet.friends"), &tp("env.share.sheet.chosen", &[("count", &st.chosen.len().to_string())]), find).pt(r(1.125))).child(list)
     }
 
     fn files(&self, st: &SheetState) -> Div {
@@ -264,7 +259,7 @@ impl Sheet {
         } else {
             kit::card(st.files.iter().enumerate().map(|(i, f)| self.file(i, i + 1 == st.files.len(), f, st.locked)).collect()).into_any_element()
         };
-        div().child(part(t("env.share.sheet.files"), format!("{ticked} / {}", st.files.len()), right).pt(r(1.5))).child(list)
+        div().child(kit::part(t("env.share.sheet.files"), &format!("{ticked} / {}", st.files.len()), right).pt(r(1.5))).child(list)
     }
 
     fn file(&self, i: usize, last: bool, f: &FileRow, locked: bool) -> AnyElement {
@@ -288,8 +283,8 @@ impl Sheet {
             .when(!locked, |d| {
                 d.cursor(shape::pointer())
                     .tab_index(0)
-                    .focus_visible(|s| s.bg(ca("accent", 0.2)))
-                    .hover(|s| s.bg(ca("txt", 0.035)))
+                    .focus_visible(|s| s.bg(hand::touch(0.2)))
+                    .hover(|s| s.bg(hand::either(ca("txt", 0.035), hand::touch(0.0))))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, _, _| row.toggle_file(&path))
             })
@@ -298,7 +293,7 @@ impl Sheet {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(kit::path(&shown, c("txt3"), if f.ticked { c("hi") } else { c("txt2") }))
+                    .child(kit::path(&shown, hand::either(c("txt3"), c("sky")), if f.ticked { kit::name_ink() } else { hand::either(c("txt2"), c("txt3")) }))
                     .when(f.prod, |d| d.child(quiet(icons::WARN, c("amber"), t("env.share.sheet.file.prodHint")).pt(r(0.25)))),
             )
             .when(f.mine() > 0, |d| d.child(quiet(icons::LOCK, c("txt3"), kit::count("env.share.sheet.file.onlyMe", f.mine()))))
@@ -317,13 +312,13 @@ impl Sheet {
                     .pr(r(0.5))
                     .rounded_full()
                     .text_size(r(0.75))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(c("accent-soft"))
+                    .font_weight(hand::either(FontWeight::SEMIBOLD, FontWeight::NORMAL))
+                    .text_color(hand::either(c("accent-soft"), c("txt2")))
                     .when(!locked, |d| {
                         d.cursor(shape::pointer())
                             .tab_index(0)
-                            .focus_visible(|s| s.bg(ca("accent", 0.25)))
-                            .hover(|s| s.bg(ca("accent", 0.12)).text_color(c("hi")))
+                            .focus_visible(|s| s.bg(hand::touch(0.25)))
+                            .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.bg(hand::touch(0.12)).text_color(c("hi")) })
                             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                             .on_click(move |_, _, cx| {
                                 // Not a tick of the row under it.
@@ -333,7 +328,8 @@ impl Sheet {
                     })
                     .child(names)
                     .child(kit::turning_on("share-chevron", f.open, Move::Glide(0.24), |k, _| {
-                        ic(icons::CHEVRON_DOWN, if cfg!(windows) { 0.6875 } else { 0.875 }, c("accent-soft")).with_transformation(Transformation::rotate(percentage(k / 2.0))).into_any_element()
+                        let sign = if hand::own() { orbiterm_ui::picture(icons::CHEVRON_DOWN).size(r(0.5)) } else { ic(icons::CHEVRON_DOWN, if cfg!(windows) { 0.6875 } else { 0.875 }, c("accent-soft")) };
+                        sign.with_transformation(Transformation::rotate(percentage(k / 2.0))).into_any_element()
                     })),
             );
         let names = if f.open || cfg!(target_os = "macos") { f.vars.iter().enumerate().map(|(j, v)| self.name(i, j, f, v, locked)).collect() } else { Vec::new() };
@@ -347,7 +343,7 @@ impl Sheet {
                 .pr(r(1.0))
                 .pb(r(0.875))
                 .child(div().text_size(r(0.75)).text_color(c("txt3")).child(t("env.share.sheet.namesHint")))
-                .child(div().flex().flex_wrap().gap(r(0.375)).children(names))
+                .child(div().flex().flex_wrap().gap(r(0.375)).when(hand::own(), |d| d.gap_x(r(1.0)).gap_y(r(0.125))).children(names))
                 .into_any_element()
         });
         div().child(line).child(open).into_any_element()
@@ -360,6 +356,35 @@ impl Sheet {
         let state = if goes { t("env.kit.name.shared") } else { t(&ek::os_key("env.kit.name.onlyMe")) };
         let (m, path, name) = (self.model.clone(), f.path.clone(), v.name.clone());
         let ok = v.ok;
+        let refused = move || tip(tp("env.share.err.badVar", &[("key", &streamer::alias_name(&v.name))]));
+        if hand::own() {
+            let word = div()
+                .id(ElementId::Name(format!("share-name-{i}-{j}").into()))
+                .role(Role::CheckBox)
+                .aria_label(format!("{shown}, {state}"))
+                .aria_toggled(kit::toggled(goes))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(r(0.375))
+                .h(r(1.5))
+                .text_size(r(0.75))
+                .text_color(c(if goes { "violet" } else { "txt3" }))
+                .children(hand::check(goes))
+                .child(shown);
+            return match () {
+                () if !ok => word.opacity(0.6).tooltip(refused()),
+                () if locked => word,
+                () => word
+                    .cursor(shape::pointer())
+                    .tab_index(0)
+                    .focus_visible(|s| s.text_color(hand::on()))
+                    .hover(|s| s.text_color(hand::on()))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(move |_, _, _| m.toggle_var(&path, &name)),
+            }
+            .into_any_element();
+        }
         kit::turning_on(ElementId::Name(format!("share-name-lit-{i}-{j}").into()), goes, Move::InOut(0.12), move |lit, _| {
         let color = mix(c("txt3"), c("accent-pale"), lit);
         div()
@@ -446,13 +471,8 @@ impl Sheet {
                 .flex()
                 .items_center()
                 .gap(r(0.3125))
-                .h(r(1.75))
-                .px(r(0.75))
-                .rounded_full()
-                .border_1()
-                .border_color(kit::hair2())
                 .text_size(r(0.75))
-                .font_weight(FontWeight::SEMIBOLD)
+                .when(!hand::own(), |d| d.h(r(1.75)).px(r(0.75)).rounded_full().border_1().border_color(kit::hair2()).font_weight(FontWeight::SEMIBOLD))
                 .text_color(c("txt2"))
                 .child(ic(svg, os(0.6875, 0.8125), c("txt2")))
                 .child(text)
@@ -476,7 +496,7 @@ impl Sheet {
                             .min_w_0()
                             .items_baseline()
                             .gap(r(0.375))
-                            .child(one_line(p.name.clone()).text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(c("hi")))
+                            .child(one_line(p.name.clone()).text_size(r(0.875)).font_weight(FontWeight::SEMIBOLD).text_color(kit::name_ink()))
                             .children(ek::tag(p.tag).map(|tag| div().font_family(mono()).text_size(r(0.6875)).text_color(c("txt3")).child(tag))),
                     )
                     .child(kit::role_chip(Part::Invited))
@@ -495,7 +515,10 @@ impl Sheet {
             .pt(r(1.5))
             .pb(r(1.5))
             .child(Orbit { letter: &ek::tile_letter(&st.title), variant: st.variant, seats: &seats, width: 19.0, lit: true, stamp: true, landing: true, ..Default::default() }.draw().mb(r(0.75)))
-            .child(late("share-in-1", 0.1, div().flex().justify_center().text_size(r(1.875)).line_height(relative(1.2)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")).child(crate::track::tight(t("env.share.sheet.shared"), -0.025))))
+            .child(late("share-in-1", 0.1, div().flex().justify_center().line_height(relative(1.2)).child(match hand::own() {
+                true => kit::title(t("env.share.sheet.shared"), 1.875, 1.25),
+                false => crate::track::tight(t("env.share.sheet.shared"), -0.025).text_size(r(1.875)).font_weight(FontWeight::EXTRA_BOLD).text_color(c("hi")),
+            })))
             .child(late("share-in-2", 0.18, kit::spread(div(), 0.875, 17.0, 0.5, 1.5).max_w(r(30.0)).pt(r(0.625)).text_center().text_color(c("txt2")).child(text)))
             .child(late(
                 "share-in-3",
@@ -505,6 +528,7 @@ impl Sheet {
                     .flex_wrap()
                     .justify_center()
                     .gap(r(0.5))
+                    .when(hand::own(), |d| d.gap_x(r(1.5)))
                     .pt(r(1.25))
                     .child(slip(icons::DOC, kit::count("env.share.files", st.receipt.files)))
                     .child(slip(icons::KEY, kit::count("env.variables", st.receipt.vars)))

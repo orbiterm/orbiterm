@@ -130,13 +130,13 @@ impl MapView {
         let now_wall = orbiterm_base::now_ms();
         let w = &self.world;
         let tip = match h {
-            Hover::Session(sid) => w.si(&sid).map(|i| tips::session(&w.sessions[i].s.raw, now_wall)),
-            Hover::Drone(sid, aid) => w.si(&sid).and_then(|i| w.sessions[i].drones.iter().find(|d| d.ag.id == aid).map(|d| tips::agent(&d.ag.raw, &w.sessions[i].s.name, now_wall))),
+            Hover::Session(sid) => w.si(&sid).map(|i| tips::session(&w.sessions[i].s.raw, &w.pal.colors, now_wall)),
+            Hover::Drone(sid, aid) => w.si(&sid).and_then(|i| w.sessions[i].drones.iter().find(|d| d.ag.id == aid).map(|d| tips::agent(&d.ag.raw, &w.sessions[i].s.name, &w.pal.colors, now_wall))),
             Hover::Station(i) => {
                 let st = w.state.as_ref();
-                let last = st.and_then(|s| s.last_by_cat.get(CATS[i].0));
+                let last = st.and_then(|s| s.last_by_cat.get(CATS[i]));
                 let who = last.and_then(|l| w.si(&l.s)).map_or("", |i| w.sessions[i].s.name.as_str());
-                Some(tips::station(i, w.stations[i].count, w.stations[i].live, last.map(|l| (l.l.as_str(), who, l.t)), now_wall))
+                Some(tips::station(i, &w.pal.colors, w.stations[i].count, w.stations[i].live, last.map(|l| (l.l.as_str(), who, l.t)), now_wall))
             }
             Hover::Ship(id) => w.ships.iter().find(|s| s.id == id).map(|s| tips::terminal(&s.t.cmd, &s.t.cwd, s.t.running, s.t.cpu, s.t.left)),
             Hover::Box(k) => w.boxes.iter().find(|b| b.k == k).map(|b| tips::runaway(&b.r.name, b.r.cpu, &b.r.cmd)),

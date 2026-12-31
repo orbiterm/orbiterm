@@ -5,15 +5,26 @@ fn curb_sub() -> Div {
     div().mt(rem(0.125)).text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0)).line_clamp(2).text_ellipsis()
 }
 
+/// The row with how much of the time is left along its foot.
+fn time_left(row: Div, kind: Kind, share: f32) -> Div {
+    match hand::bar(share, kind.lit(1.0), hand::RAIL) {
+        Some(own) => row.child(div().absolute().left_0().right_0().bottom(cpx(4.0)).h(cpx(6.0)).child(own)),
+        None => row.child(filling(8.0, Some(2.0), 1.0, kind.tint(0.14))).child(filling(8.0, Some(2.0), share, kind.lit(0.7))),
+    }
+}
+
 impl Console {
     /// Their own admin shield: it can't be lifted from here.
     pub(super) fn their_shield(&self, sub: String) -> Div {
         let said = div().min_w_0().child(self.curb_title().child(text("admin.shield.theirs"))).child(curb_sub().child(sub));
-        self.curb_frame(Kind::Shield).child(said).child(filling(8.0, Some(2.0), 1.0, Kind::Shield.tint(0.14))).child(filling(8.0, Some(2.0), 0.5, Kind::Shield.lit(0.7)))
+        time_left(self.curb_frame(Kind::Shield).child(said), Kind::Shield, 0.5)
     }
 
     fn curb_frame(&self, kind: Kind) -> Div {
         let row = div().relative().flex().items_start().gap(rem(0.75)).px(rem(0.625)).pt(rem(0.5625)).pb(rem(0.6875)).rounded(rem(0.5));
+        if hand::own() {
+            return row.px_0().pb(rem(1.0)).child(kind_box(kind, kind.lit(1.0)));
+        }
         row.bg(raise()).shadow(vec![ring(hair())]).child(kind_box(kind, kind.lit(1.0)))
     }
 
@@ -68,9 +79,8 @@ impl Console {
                     .child(curb_sub().child(StyledText::new(sub.join(" · ")).with_highlights(quoted)))
                     .when(tiny, |d| d.child(div().flex().mt(rem(0.375)).child(lift(cx)))),
             )
-            .when(!tiny, |d| d.child(div().flex_none().self_center().child(lift(cx))))
-            .child(filling(8.0, Some(2.0), 1.0, k.tint(0.14)))
-            .child(filling(8.0, Some(2.0), pct, k.lit(0.7)));
+            .when(!tiny, |d| d.child(div().flex_none().self_center().child(lift(cx))));
+        let row = time_left(row, k, pct);
         if !fresh {
             return row.into_any_element();
         }
@@ -90,8 +100,8 @@ impl Console {
             .flex()
             .gap(rem(0.75))
             .py(rem(0.4375))
-            .when(i > 0, |d| d.border_t_1().border_color(hair()))
-            .child(div().id("at").flex_none().w(rem(4.75)).text_color(txt3()).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(fs(12.0)).whitespace_nowrap().when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
+            .when(i > 0, |d| if hand::own() { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()) })
+            .child(div().id("at").flex_none().min_w(rem(4.75)).text_color(txt3()).font_family(sysmono()).font_weight(FontWeight::MEDIUM).text_size(fs(12.0)).whitespace_nowrap().when_some(at, |d, at| d.tooltip(tip(words::full(at))).child(words::log_time(at))))
             .child(if fresh {
                 let new = Animation::new(Duration::from_millis(1600)).with_easing(ease::ease_out);
                 said.with_animation(("log-new", i), new, |d, k| d.text_color(mix(orange(), txt2(), k))).into_any_element()

@@ -11,6 +11,7 @@
 
 mod behind;
 mod cleanup_hero;
+mod cleanup_own;
 mod cleanup_page;
 mod cleanup_parts;
 mod cleanup_rows;
@@ -24,6 +25,7 @@ mod memory_line;
 mod motion;
 pub mod picker;
 mod ring;
+mod ring_look;
 mod triggers;
 pub mod watch;
 

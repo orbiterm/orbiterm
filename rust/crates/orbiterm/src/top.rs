@@ -9,6 +9,8 @@ use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{now_ms, t, tp};
 use orbiterm_ui::fade::{Edge, Faded, faded};
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::Hand;
 use orbiterm_ui::online::Online;
 use orbiterm_ui::sound;
 use orbiterm_ui_community::feedback::restrictions::{self, Tone};
@@ -205,28 +207,30 @@ impl TopBar {
             Tone::On => ("amber", 0.7, 0.12),
             Tone::Ok => ("green", 0.6, 0.1),
         };
-        let color = c(name);
+        let (color, own) = (c(name), hand::own());
         let lit = move |alpha: f32| ui::lit(color, 1.2).opacity(alpha);
         let chip = div()
             .id("restricted")
             .flex_none()
             .flex()
             .items_center()
-            .h(cpx(22.0))
+            .h(cpx(hand::either(22.0, 24.0)))
             .px(cpx(10.0))
             .rounded_full()
             .border_1()
             .border_color(color.opacity(line))
             .bg(color.opacity(ground))
             .text_color(color)
+            .as_key()
             .font_family(ui::shape::sans())
             .text_size(cpx(12.0))
             .line_height(relative(1.0))
             .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .hover(move |s| s.border_color(lit(line)).bg(lit(ground)).text_color(lit(1.0)))
+            .hover(move |s| if own { s.bg(hand::touch(0.1)) } else { s.border_color(lit(line)).bg(lit(ground)).text_color(lit(1.0)) })
             .aria_label(chip.word.clone())
             .tooltip(ui::tip(chip.title))
+            .when(own, |d| d.font_weight(FontWeight::BOLD).child(if chip.tone == Tone::Ok { "ok\u{a0}" } else { "!\u{a0}" }))
             .child(ui::shape::spaced(&chip.word, 0.02))
             .on_click(|_, window, cx| restrictions::open(window, cx));
         // `id-in`
@@ -251,10 +255,15 @@ impl TopBar {
 
     fn panels_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.layout.read(cx);
+        let apart = match ui::shape::hand() {
+            Hand::Usual => 0.12,
+            Hand::Characters => 0.04,
+            Hand::Blocks => 0.14,
+        };
         let name = |id: &str| t(&format!("app.panel.{}", id.trim_start_matches("p-")));
         let part = |head: &str, area: Area| {
             let rows: Vec<_> = l.all(area).iter().map(|id| (*id, !l.hidden(id))).collect();
-            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(c("dim")).text_size(em(0.82)).child(ui::shape::spaced(&t(head), 0.12))).children(rows.into_iter().map(|(id, on)| {
+            div().child(div().px(cpx(12.0)).pt(cpx(6.0)).pb(cpx(3.0)).text_color(hand::heading(c("dim"))).text_size(em(hand::either(0.82, 0.92))).when(hand::own(), |d| d.font_weight(FontWeight::BOLD)).child(ui::shape::spaced(&t(head), apart))).children(rows.into_iter().map(|(id, on)| {
                 let layout = self.layout.clone();
                 div()
                     .id(id)
@@ -265,14 +274,14 @@ impl TopBar {
                     .py(cpx(4.0))
                     .cursor_pointer()
                     .text_color(c(if on { "txt" } else { "txt3" }))
-                    .hover(|s| s.bg(ca("accent", 0.08)).text_color(c("hi")))
+                    .hover(|s| s.bg(hand::pick(0.08)).text_color(hand::either(c("hi"), hand::on())))
                     .aria_label(name(id))
-                    .child(small_switch(id, on))
+                    .child(hand::switch(on).map_or_else(|| small_switch(id, on).into_any_element(), IntoElement::into_any_element))
                     .child(name(id))
                     .on_click(move |_, _, cx| layout.update(cx, |l, cx| l.hide(id, on, cx)))
             }))
         };
-        let layout = self.layout.clone();
+        let (layout, own) = (self.layout.clone(), hand::own());
         deferred(
             div()
                 .id("panels-menu")
@@ -287,6 +296,7 @@ impl TopBar {
                 .pb(cpx(10.0))
                 .occlude()
                 .bg(c("panel").opacity(1.0))
+                .as_float()
                 .shadow(vec![BoxShadow::new(px(0.0), cpx(10.0), black().opacity(0.55)).blur_radius(cpx(40.0))])
                 .on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     // Its button closes it by itself.
@@ -298,24 +308,25 @@ impl TopBar {
                 .child(part("layout.menu.right", Area::Right))
                 .child(part("layout.menu.bottom", Area::Bottom))
                 .child(
-                    div().mx(cpx(12.0)).mt(cpx(8.0)).pt(cpx(8.0)).border_t_1().border_color(ui::hair()).child(
+                    div().relative().mx(cpx(12.0)).mt(cpx(8.0)).pt(cpx(8.0)).when(!own, |d| d.border_t_1().border_color(ui::hair())).children(hand::parting()).child(
                         div()
                             .id("reset")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .h(cpx(22.0))
+                            .h(cpx(hand::either(22.0, 24.0)))
                             .border_1()
-                            .border_color(ca("accent", 0.45))
+                            .border_color(hand::rim(0.45))
                             .rounded(cpx(4.0))
-                            .text_color(c("accent-soft"))
+                            .text_color(c(hand::either("accent-soft", "txt2")))
                             .cursor_pointer()
-                            .hover(|s| s.border_color(c("accent")).text_color(c("hi")))
+                            .as_key()
+                            .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(c("accent")).text_color(c("hi")) })
                             .child(t("layout.menu.reset"))
                             .on_click(move |_, _, cx| layout.update(cx, |l, cx| l.reset(cx))),
                     ),
                 )
-                .child(div().px(cpx(12.0)).pt(cpx(6.0)).text_color(c("dim2")).text_size(em(0.82)).child(t("layout.menu.tip")))
+                .child(div().px(cpx(12.0)).pt(cpx(6.0)).text_color(c(hand::either("dim2", "txt3"))).text_size(em(hand::either(0.82, 0.92))).child(t("layout.menu.tip")))
                 .children(ui::shape::corner_marks())
                 .with_animation("panels-in", Animation::new(Duration::from_millis(120)).with_easing(ui::ease::ease_out), |d, k| d.opacity(k).mt(cpx(2.0 + 4.0 * k))),
         )
@@ -343,6 +354,9 @@ fn small_switch(id: &'static str, on: bool) -> impl IntoElement {
 /// `.kpi b`: a counter's number, lit for a moment when it changes (`bump`); amber with a glow for the cost, plain in the track theme.
 fn number(text: String, hot: bool, flash: f32) -> Div {
     let tracks = ui::shape::current().ruler;
+    if let Some(digits) = hand::digits(15.0) {
+        return digits(div().text_color(ui::mix(c("hi"), hand::on(), flash)).line_height(cpx(18.0)).child(text));
+    }
     let own = c(if hot && tracks { "accent" } else if hot { "amber" } else { "hi" });
     let line = div().text_size(em(1.28)).font_weight(if tracks { FontWeight::SEMIBOLD } else { FontWeight::BOLD });
     if tracks {
@@ -366,6 +380,9 @@ fn button(side: f32, id: &'static str, svg: &'static str, tip: String, look: Loo
         Look::Open => (c("hi"), c("hi")),
     };
     let label = SharedString::from(tip);
+    if hand::own() {
+        return own_button(id, svg, label, look);
+    }
     let soft = ui::shape::current().soft_lines;
     div()
         .id(id)
@@ -384,11 +401,36 @@ fn button(side: f32, id: &'static str, svg: &'static str, tip: String, look: Loo
         .hover(move |s| {
             let s = s.border_color(c("accent"));
             // The track theme lights the ground instead of the air around.
-            let s = if soft { s.bg(ca("accent", 0.08)) } else { s.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0))]) };
+            let s = if soft { s.bg(hand::touch(0.08)) } else { s.shadow(vec![BoxShadow::new(cpx(0.0), cpx(0.0), ca("accent", 0.35)).blur_radius(cpx(10.0))]) };
             if look == Look::Primary { s.bg(c("accent-soft")) } else { s }
         })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(ui::icon(svg, side, tint).group_hover(id, move |s| s.text_color(hover)))
+}
+
+/// The same as the two themes with a hand of their own have it: an icon of 16 px in brackets or in a thin box.
+fn own_button(id: &'static str, svg: &'static str, label: SharedString, look: Look) -> Stateful<Div> {
+    let characters = ui::shape::hand() == Hand::Characters;
+    let tint = match look {
+        Look::Lit | Look::Primary => c("accent"),
+        Look::Plain => c("txt2"),
+        Look::Dim => c("txt2").opacity(0.55),
+        Look::Open => hand::on(),
+    };
+    let key = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(cpx(9.0))
+        .py(cpx(if characters { 5.0 } else { 3.0 }))
+        .text_color(tint)
+        .cursor_pointer()
+        .aria_label(label.clone())
+        .tooltip(ui::tip(label))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(ui::picture(svg).flex_none().size(cpx(16.0)));
+    if look == Look::Primary { key.as_main_key().hover(|s| s.as_main_key_over()) } else { key.as_key().hover(|s| s.as_key_over()) }
 }
 
 impl TopBar {
@@ -410,7 +452,9 @@ impl TopBar {
                 .child(self.me.clone())
                 .when(named, |d| d.child(self.orb.clone()).children(self.restricted(cx)))
                 // `.brand.id::after`: a hairline that closes the corner off from the clock.
-                .child(
+                .child(if hand::own() {
+                    div().flex_none().ml(cpx(4.0)).w(px(1.0)).h(cpx(28.0)).bg(ui::hair())
+                } else {
                     div()
                         .flex()
                         .flex_col()
@@ -419,8 +463,8 @@ impl TopBar {
                         .w(cpx(1.0))
                         .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line.opacity(0.0), 0.0), linear_color_stop(line, 1.0))))
                         .child(hair(15.68).bg(line))
-                        .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line, 0.0), linear_color_stop(line.opacity(0.0), 1.0)))),
-                )
+                        .child(hair(6.16).bg(linear_gradient(180.0, linear_color_stop(line, 0.0), linear_color_stop(line.opacity(0.0), 1.0))))
+                })
                 .child(canvas(|_, _, _| {}, move |b, _, _, _| seen.set(b)).absolute().size_full())
                 .children(self.menu.as_ref().map(|(m, _)| m.clone())),
         )
@@ -509,7 +553,10 @@ impl Render for TopBar {
                 if ev.click_count == 2 { window.titlebar_double_click() } else { window.start_window_move() }
             })
             .child(self.corner(named, cx))
-            .child(ui::shape::spaced(&fmt::time(now_ms()), 0.08).flex_none().text_color(c(if ui::shape::current().ruler { "txt2" } else { "accent-soft" })).text_size(em(1.15)))
+            .child(match hand::digits(15.0) {
+                Some(digits) => digits(div().flex_none().text_color(c("accent"))).child(fmt::time(now_ms())),
+                None => ui::shape::spaced(&fmt::time(now_ms()), 0.08).flex_none().text_color(c(if ui::shape::current().ruler { "txt2" } else { "accent-soft" })).text_size(em(1.15)),
+            })
             .child(self.counters(narrow, cx))
             .children(self.limits(window.viewport_size().width, cx))
             // A few letters of what goes by say nothing.

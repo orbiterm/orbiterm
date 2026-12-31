@@ -15,7 +15,8 @@ use orbiterm_ui::online::{self, Online, OnlineEvent};
 use orbiterm_ui::backdrop::{BackdropExt, MENU};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::ease::{bezier, ease_out, frames};
-use orbiterm_ui::shape::{pointer, spaced};
+use orbiterm_ui::hand::{self, Looks};
+use orbiterm_ui::shape::{self, pointer, spaced};
 use orbiterm_ui::{c, ca, hair, pictures, tip};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -178,11 +179,11 @@ fn units(v: Option<i64>) -> i64 {
 }
 
 fn row(k: String, v: String, sub: Option<String>) -> Div {
+    let own = hand::own();
     div()
         .py(u(7.0))
-        .border_t_1()
-        .border_color(hair())
-        .child(div().flex().justify_between().gap(u(12.0)).child(div().min_w_0().text_color(c("txt2")).child(k)).child(div().flex_none().text_color(c("hi")).font_weight(FontWeight::BOLD).font_features(common::tabular()).child(v)))
+        .map(|d| if own { d.relative().children(hand::parting()) } else { d.border_t_1().border_color(hair()) })
+        .child(div().flex().justify_between().gap(u(12.0)).child(div().min_w_0().text_color(c("txt2")).child(k)).child(div().flex_none().text_color(c(hand::either("hi", "accent"))).font_weight(FontWeight::BOLD).font_features(common::tabular()).child(v)))
         .children(sub.map(|s| div().text_color(c("txt3")).text_size(u(12.0)).line_height(u(16.0)).child(s)))
 }
 
@@ -191,6 +192,12 @@ fn details(o: &Orb) -> Div {
     let tx = |u: i64| orbs::orb_text(u, false);
     let cap = units(o.daily_cap_min) * 60;
     let done = cap > 0 && units(o.earned_today_seconds) >= cap;
+    let balance = tx(units(o.balance));
+    let balance = if let Some(digits) = hand::digits(30.0) {
+        digits(div().text_color(c("amber")).line_height(relative(1.0)).child(balance))
+    } else {
+        spaced(&balance, hand::either(0.01, 0.0)).text_color(c(hand::either("hi", "amber"))).font_weight(FontWeight::EXTRA_BOLD).font_features(common::tabular()).text_size(u(26.0)).line_height(relative(1.0))
+    };
     div()
         .child(
             div()
@@ -198,7 +205,7 @@ fn details(o: &Orb) -> Div {
                 .gap(u(6.0))
                 .mb(u(10.0))
                 .child(coin(24.0).mt(u(1.5)))
-                .child(spaced(&tx(units(o.balance)), 0.01).text_color(c("hi")).font_weight(FontWeight::EXTRA_BOLD).font_features(common::tabular()).text_size(u(26.0)).line_height(relative(1.0)))
+                .child(balance)
                 // Its line begins lower, so that both words stand on one line.
                 .child(spaced("ORB", 0.08).mt(u(8.7)).text_color(c("txt3")).font_weight(FontWeight::BOLD)),
         )
@@ -285,7 +292,9 @@ impl OrbChip {
             let text = spaced(&text, 0.01).text_color(c(if change.delta > 0 { "amber" } else { "red-soft" })).font_weight(FontWeight(750.0));
             div().absolute().inset_0().flex().justify_center().child(text).with_animation((if shown { "tick" } else { "tick-out" }, turn), fade(), move |d, k| d.opacity(if shown { k } else { 1.0 - k }))
         });
-        div().relative().text_size(u(14.0)).text_color(c("hi")).font_features(common::tabular()).child(number).children(tick)
+        let row = div().relative().text_size(u(14.0)).text_color(c("hi")).font_features(common::tabular());
+        let row = if let Some(digits) = hand::digits(15.0) { digits(row) } else { row };
+        row.child(number).children(tick)
     }
 
     /// What a press on the capsule opens under it.
@@ -316,6 +325,7 @@ impl OrbChip {
             .rounded(u(12.0))
             // No line and no shadow: main's name a colour that isn't set there.
             .bg(ca("surface", 0.94))
+            .when(hand::own(), |d| d.border_1().as_float())
             .text_color(c("txt"))
             .font_family(sans())
             .text_size(u(13.0))
@@ -340,7 +350,12 @@ impl Render for OrbChip {
         }
         let gain = self.change.as_ref().is_some_and(|c| c.delta > 0);
         let turn = self.turn;
-        let icon = if gain { popping(turn).into_any_element() } else { coin_lit(18.0).into_any_element() };
+        let own = hand::own();
+        let icon = if own {
+            // The word stands where the coin is.
+            let tint = c(if shape::hand() == shape::Hand::Blocks { "magenta" } else { "red" });
+            div().flex_none().mr(u(2.0)).text_color(tint).font_weight(FontWeight::BOLD).text_size(u(12.0)).child("ORB").into_any_element()
+        } else if gain { popping(turn).into_any_element() } else { coin_lit(18.0).into_any_element() };
         // A press opens it over everything else; a gain warms it.
         let under = BoxShadow { offset: point(px(0.0), px(1.0)), ..light(black().opacity(0.45), 2.0) };
         let rest = match (gain, self.open) {
@@ -370,7 +385,7 @@ impl Render for OrbChip {
             .font_family(sans())
             .line_height(relative(1.0))
             .whitespace_nowrap()
-            .when(!self.open && !gain, |d| d.hover(|s| s.shadow(rim(ca("accent", 0.55), under))))
+            .when(!self.open && !gain && !own, |d| d.hover(|s| s.shadow(rim(ca("accent", 0.55), under))))
             .focus_visible(|s| s.shadow(focused))
             .role(Role::Button)
             .tab_index(0)
@@ -378,6 +393,7 @@ impl Render for OrbChip {
             .aria_expanded(self.open)
             .tooltip(tip(t("cloud.orb.title")))
             .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
+            .when(own, |d| d.shadow(Vec::new()).text_color(hand::on()).as_key().hover(|s| s.bg(hand::touch(0.0))))
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(icon)
             .child(self.figures())

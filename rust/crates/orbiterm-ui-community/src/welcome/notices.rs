@@ -10,7 +10,7 @@ use orbiterm_cloud::cloud::State;
 use orbiterm_cloud::feed;
 use orbiterm_ui::notice::{self, Coming, IN_MS, Look, OUT_MS, Stand, Tag, head, tag_words};
 use orbiterm_ui::online::{self, Online, OnlineEvent};
-use orbiterm_ui::{self as ui, c, layer, pt};
+use orbiterm_ui::{self as ui, c, hand, layer, pt};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq)]
@@ -223,31 +223,9 @@ fn strip(tag: Tag, who: String, rest: impl IntoIterator<Item = AnyElement>) -> D
 
 /// A line of what's new: `›` before it.
 fn news(line: String, tint: Hsla) -> Div {
-    div().relative().pl(pt(14.0)).text_color(c("hi")).line_height(relative(1.55)).child(div().absolute().left(pt(1.0)).text_color(tint).font_weight(FontWeight::BOLD).child("›")).child(ui::one_line(line))
+    div().relative().pl(pt(14.0)).text_color(c("hi")).line_height(relative(1.55)).child(div().absolute().left(pt(1.0)).text_color(hand::either(tint, c("green"))).font_weight(FontWeight::BOLD).child(hand::either("›", "+"))).child(ui::one_line(line))
 }
 
-/// `.mb-actions button`, in the card's glow.
-fn action(id: &'static str, label: String, main: bool, glow: Hsla) -> Stateful<Div> {
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.clone())
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(pt(26.0))
-        .px(pt(12.0))
-        .rounded(pt(4.0))
-        .border_1()
-        .whitespace_nowrap()
-        .cursor(ui::shape::pointer())
-        .map(|d| if main { d.border_color(c("accent")).bg(c("accent")).text_color(c("ink")).font_weight(FontWeight::BOLD) } else { d.border_color(glow.opacity(0.5)).text_color(c("txt")) })
-        .hover(move |s| {
-            let s = s.border_color(c("accent")).shadow(vec![notice::light(glow.opacity(0.4), 10.0)]);
-            if main { s.bg(c("accent-soft")) } else { s.text_color(c("hi")) }
-        })
-        .child(label)
-}
 
 impl Notices {
     /// What is in a note, its glow, and whether a press on it opens something.
@@ -262,13 +240,13 @@ impl Notices {
         };
         match kind {
             Kind::Update(version) => {
-                let tint = c("cyan");
+                let tint = c(hand::either("cyan", "sky"));
                 let tag = Tag::strip(tag_words(&t("messages.update.tag")), tint).light(light);
                 let see = div().flex_none().text_size(pt(10.0)).text_color(c("dim")).font_weight(FontWeight::NORMAL).child(t("messages.update.see"));
-                (Look::new(tint), Some(NoticeEvent::OpenUpdate), head(tag, [says(tp("messages.update.out", &[("version", &version)])).child(see).into_any_element()]))
+                (Look::new(tint).strip(), Some(NoticeEvent::OpenUpdate), head(tag, [says(tp("messages.update.out", &[("version", &version)])).child(see).into_any_element()]))
             }
             Kind::Updated { version, lines } => {
-                let tint = c("cyan");
+                let tint = c(hand::either("cyan", "sky"));
                 let tag = Tag::new(tag_words(&t("messages.updated.tag")), tint).light(light);
                 let lines = lines.unwrap_or_default();
                 let foot = div()
@@ -290,17 +268,17 @@ impl Notices {
                 let tint = c("warn");
                 let tag = Tag::new(tag_words(&t("messages.restart.tag")), tint).light(light);
                 let words = div().px(pt(12.0)).pt(pt(9.0)).pb(pt(4.0)).text_color(c("hi")).text_size(pt(13.0)).line_height(relative(1.45)).child(tp("messages.restart.text", &[("version", &version)]));
-                let now = action("restart-now", t("messages.restart.now"), true, tint).on_click(cx.listener(|this, _, _, cx| {
+                let now = notice::action("restart-now", t("messages.restart.now"), true, tint).on_click(cx.listener(|this, _, _, cx| {
                     this.queue.retain(|k| !matches!(k, Kind::Restart { .. }));
                     this.close(cx);
                     install(cx);
                 }));
-                let later = action("restart-ok", t("messages.ok"), false, tint).on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+                let later = notice::action("restart-ok", t("messages.ok"), false, tint).on_click(cx.listener(|this, _, _, cx| this.close(cx)));
                 let body = div()
                     .child(strip(tag, tp("messages.restart.at", &[("time", &notice::stamp(at_ms))]), [close(tint, cx)]))
                     .child(words)
                     .child(div().flex().gap(pt(8.0)).px(pt(12.0)).pt(pt(6.0)).pb(pt(12.0)).child(now).child(later));
-                (Look::new(tint).edge([tint, c("amber"), c("accent"), tint], 6.0), None, body)
+                (Look::new(tint).edge([tint, c("amber"), c("accent"), tint], 6.0).loud(), None, body)
             }
         }
     }

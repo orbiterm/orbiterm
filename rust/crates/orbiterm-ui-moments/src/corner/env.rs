@@ -3,6 +3,7 @@
 
 use super::*;
 use orbiterm_ui::fmt::passed;
+use orbiterm_ui::hand::Pieces;
 use orbiterm_ui::shape::upper;
 use orbiterm_ui::{mix, pictures};
 
@@ -10,6 +11,9 @@ const SHARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 2
 
 /// The card itself: no plate, no scan lines, a still edge.
 pub(super) fn card(inside: impl IntoElement) -> Div {
+    if hand::own() {
+        return notice::card(Look::new(c("accent")), inside);
+    }
     div()
         .relative()
         .rounded(u(16.0))
@@ -69,6 +73,16 @@ fn faces(from: &Person, id: &str, title: &str, photo: Option<std::sync::Arc<Rend
     };
     let letter = title.trim().chars().next().map_or("?".into(), |ch| upper(&ch.to_string()));
     let bright = |a: f32| BoxShadow { offset: point(px(0.0), px(1.0)), ..ring(white().opacity(a), 0.0, true) };
+    if hand::own() {
+        let kind = c(["accent", "amber", "cyan", "violet", "green"][hash(id) as usize % 5]);
+        let square = |side: f32| div().flex().flex_none().items_center().justify_center().size(u(side)).font_weight(FontWeight::BOLD).line_height(relative(1.0));
+        let face = match photo {
+            Some(photo) => square(44.0).border_1().border_color(orbiterm_ui::line()).child(img(photo).size_full().object_fit(ObjectFit::Cover)),
+            None => square(44.0).text_size(u(16.0)).as_face(one).child(upper(&initials)),
+        };
+        let tile = square(22.0).absolute().right(u(-9.0)).bottom(u(-7.0)).text_size(u(12.0)).as_face(kind).bg(hand::over_page(ink)).child(letter);
+        return div().relative().flex_none().child(face).child(tile);
+    }
     let face = div().relative().size_full().flex().items_center().justify_center().rounded_full().overflow_hidden().text_color(ink).text_size(u(16.7)).line_height(relative(1.0)).font_weight(FontWeight::EXTRA_BOLD);
     let face = match photo {
         Some(photo) => face.child(img(photo).size_full().rounded_full().object_fit(ObjectFit::Cover)),
@@ -107,6 +121,7 @@ impl Corner {
         let photo = avatar.and_then(|a| pictures::picture(&a, 96, cx));
         let pictures = faces(&from, &id, &title, photo);
         let (open, no) = (id.clone(), id);
+        let (take, refuse) = (open.clone(), no.clone());
         let soft = c("accent-soft");
         let top = div()
             .flex()
@@ -122,7 +137,7 @@ impl Corner {
         let said = div()
             .flex_1()
             .min_w_0()
-            .child(div().text_size(u(14.0)).child(styled(&t("messages.envInvite.text"), &[("name", &from.handle()), ("title", &title)])))
+            .child(div().text_size(u(hand::either(14.0, 12.0))).child(styled(&t("messages.envInvite.text"), &[("name", &from.handle()), ("title", &title)])))
             .child(div().mt(u(4.0)).text_color(c("txt3")).child(counts));
         let edge = |bright: Hsla| BoxShadow { offset: point(px(0.0), px(1.0)), ..ring(bright, 0.0, true) };
         let decline = pill("env-no", "messages.envInvite.decline")
@@ -140,6 +155,14 @@ impl Corner {
             .transition(orbiterm_ui::motion::ms(120).gradients())
             .hover(|s| s.bg(ground(1.08)))
             .on_click(self.act(move |m, cx| m.answer_env(open.clone(), true, cx)));
+        if hand::own() {
+            let tag = Tag::new(div().flex().items_center().gap(u(6.0)).child(icon(SHARE, 16.0 / orbiterm_ui::TEXT, if hand::characters() { c("accent") } else { c("ink") })).child(tag_words(&upper(&t("messages.envInvite.tag")))), c("accent"));
+            let strip = head(tag, end(Some(at), vec![self.close(c("accent"))]));
+            let no = notice::action("env-no", t("messages.envInvite.decline"), false, c("accent")).on_click(self.act(move |m, cx| m.answer_env(refuse.clone(), false, cx)));
+            let yes = notice::action("env-open", t("messages.envInvite.open"), true, c("accent")).on_click(self.act(move |m, cx| m.answer_env(take.clone(), true, cx)));
+            let body = div().flex().items_center().gap(u(20.0)).pt(u(10.0)).px(u(14.0)).child(pictures).child(said);
+            return div().child(strip).child(body).child(div().flex().justify_end().gap(u(4.0)).pt(u(12.0)).px(u(14.0)).pb(u(13.0)).child(no).child(yes));
+        }
         div()
             .pt(u(14.0))
             .pr(u(14.0))

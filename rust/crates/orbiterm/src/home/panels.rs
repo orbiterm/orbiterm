@@ -14,7 +14,8 @@ use orbiterm_base::{now_ms, t, tp};
 use orbiterm_engine::view::{Event, ModelView, StateView};
 use orbiterm_model::streamer;
 use orbiterm_ui::modes::made_up_event;
-use orbiterm_ui::{party, shape};
+use orbiterm_ui::shape::Hand;
+use orbiterm_ui::{hand, party, shape};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,9 +57,29 @@ pub fn cat_label(cat: &str) -> String {
     if CATS.contains(&cat) { t(&format!("app.cat.{cat}")) } else { cat.to_owned() }
 }
 
+/// A panel's own colour, in the two themes that light its title in it.
+pub fn tone(id: &str, alert: Option<&str>) -> Hsla {
+    let blocks = shape::hand() == Hand::Blocks;
+    c(match id {
+        _ if alert.is_some() => alert.unwrap_or_default(),
+        "p-research" | "p-spend" => if blocks { "cyan" } else { "sky" },
+        "p-notes" => if blocks { "green" } else { "lime" },
+        "p-files" => "amber",
+        "p-log" => if blocks { "violet" } else { "warn" },
+        "p-call" => if blocks { "magenta" } else { "violet" },
+        "p-map" => if blocks { "magenta" } else { "violet" },
+        "p-workers" => "accent",
+        _ => if blocks { "violet" } else { "accent" },
+    })
+}
+
 /// A panel's empty frame, with the theme's marks at its corners. `line`: another colour for it, drawn as a part of its own, as
 /// GPUI puts an element's border over the marks in it.
 pub fn box_lined(line: Option<Hsla>) -> Div {
+    if hand::own() {
+        let frame = hand::panel_frame(line.unwrap_or_else(ui::line));
+        return div().relative().flex().flex_col().min_w_0().min_h_0().border_1().border_color(transparent_black()).bg(ui::glass()).child(frame);
+    }
     div()
         .relative()
         .flex()
@@ -86,6 +107,9 @@ pub fn tag(text: impl Into<SharedString>, n: Option<usize>) -> Div {
 }
 
 fn meta(text: String) -> AnyElement {
+    if hand::own() {
+        return one_line(text).into_any_element();
+    }
     shape::meta_before(text, cpx(7.0)).into_any_element()
 }
 
@@ -112,8 +136,20 @@ fn dot(color: Hsla) -> Div {
     div().flex_none().size(cpx(6.0)).bg(color)
 }
 
+/// The line under a row; Marcus7z's rows have none.
 fn underline(d: Div) -> Div {
+    if shape::hand() == Hand::Blocks {
+        return d;
+    }
     d.border_b_1().border_dashed().border_color(ui::hair())
+}
+
+/// A row as a box of its own in `color`, where the theme has its rows so.
+fn boxed(row: Div, color: Hsla) -> Div {
+    if shape::hand() != Hand::Blocks {
+        return underline(row);
+    }
+    row.mb(cpx(5.0)).px(cpx(8.0)).border_1().border_color(color.opacity(0.45)).bg(color.opacity(0.08))
 }
 
 /// What an AI waits for, with the engine's own words in the app's language.
@@ -199,20 +235,13 @@ impl Home {
                 .py(cpx(4.0))
                 .cursor_pointer()
                 .text_selectable(true)
-                .hover(|s| s.bg(ca("accent", 0.07)))
+                .hover(|s| s.bg(hand::touch(0.07)))
                 .on_click(self.open_row(r.s.clone()))
-                .child(
-                    div()
-                        .flex_none()
-                        .self_start()
-                        .mt(cpx(1.0))
-                        .px(cpx(4.0))
-                        .text_size(em(0.8))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c("ink"))
-                        .bg(c(if search { "sky" } else { "blue" }))
-                        .child(t(if search { "app.research.search" } else { "app.research.fetch" })),
-                )
+                .child({
+                    let (color, kind) = (c(if search { "sky" } else { "blue" }), t(if search { "app.research.search" } else { "app.research.fetch" }));
+                    let kind = div().flex_none().self_start().mt(cpx(1.0)).text_size(em(0.8)).font_weight(FontWeight::BOLD).child(hand::bracketed(&kind));
+                    if hand::own() { kind.text_color(color) } else { kind.px(cpx(4.0)).text_color(c("ink")).bg(color) }
+                })
                 .child(
                     div()
                         .flex_1()
@@ -292,9 +321,13 @@ impl Home {
                     div()
                         .flex()
                         .flex_none()
+                        .relative()
                         .w(relative(0.34))
-                        .h(cpx(6.0))
-                        .bg(white().opacity(0.05))
+                        .h(cpx(if hand::own() { 7.0 } else { 6.0 }))
+                        .map(|d| match hand::rest_of_bar() {
+                            Some(rest) => d.child(rest),
+                            None => d.bg(white().opacity(0.05)),
+                        })
                         .children([("r", r, "green"), ("w", w, "amber")].map(|(which, n, color)| {
                             let id = SharedString::from(format!("{which}-{}", f.p));
                             ui::motion::toward(id, n as f32 / max, Duration::from_millis(800), move |far| div().h_full().w(relative(far)).bg(c(color)).into_any_element())
@@ -336,7 +369,7 @@ impl Home {
             .px(cpx(8.0))
             .py(cpx(5.0))
             .child(
-                div().flex().h(cpx(9.0)).overflow_hidden().bg(white().opacity(0.05)).children(CATS.map(|cat| {
+                div().flex().h(cpx(if hand::own() { 10.0 } else { 9.0 })).overflow_hidden().bg(if hand::own() { hand::bone(0.0) } else { white().opacity(0.05) }).children(CATS.map(|cat| {
                     div().h_full().w(relative(if total > 0 { count(cat) as f32 / total as f32 } else { 0.0 })).bg(cat_color(cat))
                 })),
             )
@@ -392,19 +425,22 @@ impl Home {
             };
             let name = session_shown(&s.name);
             // In a narrow panel its words go under one another.
-            let label = || div().min_w_0().px(cpx(5.0)).text_size(em(0.82)).font_weight(FontWeight::BOLD).child(t(if waits { "app.status.waiting" } else { "app.status.idle" }));
+            let label = || div().min_w_0().when(hand::own(), |d| d.flex_none().whitespace_nowrap()).px(cpx(5.0)).text_size(em(0.82)).font_weight(FontWeight::BOLD).child(t(if waits { "app.status.waiting" } else { "app.status.idle" }));
             let clock = || div().flex_none().text_color(c("accent-soft")).text_size(em(1.05)).child(fmt::clock(crate::hub::Hub::since(s)));
             let badge = label();
+            let color = c(if waits { "warn" } else { "cyan" });
             // `.yc.waiting .b`: it blinks.
-            let filled = move |k| ui::faded(badge, c(if waits { "warn" } else { "cyan" }), shape::badge_ink(), c("panel"), k).into_any_element();
+            let filled = move |k: f32| match shape::hand() {
+                Hand::Characters => badge.px_0().text_color(color).opacity(k).into_any_element(),
+                _ => ui::faded(badge, color, shape::badge_ink(), c("panel"), k).into_any_element(),
+            };
             let badge = if waits { ui::motion::blinking(Duration::from_millis(900), 1.0, filled).into_any_element() } else { filled(1.0) };
-            let row = underline(div())
+            let row = boxed(div().px(cpx(4.0)), color)
                 .id(("call", i))
-                .px(cpx(4.0))
                 .py(cpx(5.0))
                 .cursor_pointer()
                 .text_selectable(true)
-                .hover(|s| s.bg(ca("accent", 0.07)))
+                .hover(|s| s.bg(hand::touch(0.07)))
                 .on_click(self.open_row(s.id.clone()))
                 .child(div().flex().items_center().gap(cpx(8.0)).child(badge).child(one_line(name).flex_1().text_color(c("hi")).font_weight(FontWeight::BOLD)).child(clock()))
                 // The reason begins under the name and ends under the clock: both stand here again, unseen and without a height.
@@ -413,7 +449,7 @@ impl Home {
                         .flex()
                         .gap(cpx(8.0))
                         .text_size(em(1.0))
-                        .child(label().h_0().overflow_hidden().invisible())
+                        .child(label().when(shape::hand() == Hand::Characters, |d| d.px_0()).h_0().overflow_hidden().invisible())
                         .child(
                             div()
                                 .relative()

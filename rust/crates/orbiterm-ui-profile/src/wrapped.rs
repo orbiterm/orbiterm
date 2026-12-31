@@ -4,7 +4,7 @@
 
 use crate::card;
 use crate::common::{self, r, u};
-use crate::orbited_sky::{Heat, ORBIT, SUN, heat, mix, on_orbit, planet, sky};
+use crate::orbited_sky::{Heat, ORBIT, SUN, heat, mix, on_orbit, planet, sky, typed_sky};
 use crate::story::{self, Film, Given, Story};
 use crate::slides;
 use gpui::prelude::*;
@@ -13,8 +13,9 @@ use orbiterm_base::{prefs, t, tp};
 use orbiterm_cloud::client::Client;
 use orbiterm_cloud::orbs::{self, Wrapped, WrappedVideo};
 use orbiterm_cloud::{orbited as files, updates};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::{self, Online};
-use orbiterm_ui::{c, ca, ease, gradient, layer, mono, shape, tip};
+use orbiterm_ui::{c, ca, ease, gradient, layer, line, mono, shape, tip};
 use serde_json::Value;
 use std::cell::Cell;
 use std::path::Path;
@@ -385,6 +386,11 @@ impl EntryCard {
 
     fn action(small: bool) -> Div {
         let accent = c("accent");
+        if hand::own() {
+            let key = div().flex().flex_none().items_center().gap(u(6.0)).h(r(if small { 1.625 } else { 1.75 })).px(r(0.6875)).border_1().border_color(transparent_black()).whitespace_nowrap();
+            let key = key.text_color(accent).text_size(r(0.78125)).font_weight(FontWeight::BOLD).as_key().group_hover("orbited", |s| s.text_color(hand::on()));
+            return key.child(orbiterm_ui::icon(PLAY, 8.0 / 12.5, accent)).child(t("orbited.card.watch"));
+        }
         div()
             .flex()
             .flex_none()
@@ -406,7 +412,7 @@ impl EntryCard {
 
     /// You on the orbit, one lap in 18 seconds: a bright head and what trails behind it.
     fn you(scale: f32) -> impl Iterator<Item = Div> {
-        let Heat { hot, warm, .. } = heat();
+        let Heat { hot, warm, .. } = if hand::own() { Heat { hot: c("sky"), warm: c("sky"), deep: c("sky") } } else { heat() };
         let gone = 0.09 + common::clock() / 18.0;
         let dot = move |back: f32, r: f32, color: Hsla| {
             let share = (gone - back).rem_euclid(1.0);
@@ -416,7 +422,8 @@ impl EntryCard {
                 .then(|| div().absolute().right(u((328.0 - x - r) * scale)).top(u((y - r) * scale)).size(u(2.0 * r * scale)).rounded_full().bg(color))
         };
         let tail = (1..12).map(move |i| dot(i as f32 * 0.0045, 1.7 * (1.0 - i as f32 / 12.0), hot.opacity(0.5 * (1.0 - i as f32 / 12.0))));
-        tail.chain([dot(0.0, 4.6, warm.opacity(0.46)), dot(0.0, 2.1, hot)]).flatten()
+        let head = if hand::own() { [None, dot(0.0, 5.0, c("hi"))] } else { [dot(0.0, 4.6, warm.opacity(0.46)), dot(0.0, 2.1, hot)] };
+        tail.chain(head).flatten()
     }
 }
 
@@ -449,7 +456,7 @@ impl Arriving {
     fn light(&self) -> Option<Div> {
         let half = |from: f32, a: f32, b: f32| div().absolute().top_0().h_full().left(relative(from)).w(relative(0.12)).bg(linear_gradient(90.0, linear_color_stop(white().opacity(a), 0.0), linear_color_stop(white().opacity(b), 1.0)));
         let at = self.shine * 2.2 - 1.1;
-        (self.shine > 0.0 && self.shine < 1.0).then(|| div().absolute().inset_0().child(half(at + 0.38, 0.0, 0.14)).child(half(at + 0.5, 0.14, 0.0)))
+        (self.shine > 0.0 && self.shine < 1.0 && !hand::own()).then(|| div().absolute().inset_0().child(half(at + 0.38, 0.0, 0.14)).child(half(at + 0.5, 0.14, 0.0)))
     }
 }
 
@@ -476,6 +483,9 @@ fn balanced(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Vec<String> {
 
 /// The title of the card in its own face, `size` rem big.
 fn title(text: &str, size: f32, room: Option<f32>, window: &Window, cx: &App) -> Div {
+    if hand::own() {
+        return div().when_some(room, |d, room| d.max_w(r(room))).text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(r(0.875)).line_height(r(1.1875)).child(text.to_owned());
+    }
     const APART: f32 = -0.018;
     let family = card::title_font(cx);
     let rem = window.rem_size();
@@ -506,7 +516,7 @@ impl Render for EntryCard {
         let wide = !line && width >= 480.0;
         let high = if line { 3.25 } else if wide { 6.5 } else { 7.5 };
         let accent = c("accent");
-        let edge = accent.opacity(0.42);
+        let edge = hand::either(accent.opacity(0.42), orbiterm_ui::line());
         let card = div()
             .id("orbited-card")
             .role(Role::Button)
@@ -523,10 +533,11 @@ impl Render for EntryCard {
             .text_color(c("txt"))
             .cursor_pointer()
             .transition(orbiterm_ui::motion::ms(140).only(&[Fading::Border, Fading::Shadow]).calm())
-            .hover(move |s| s.border_color(accent).shadow(vec![BoxShadow { color: accent.opacity(0.16), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }]))
+            .group("orbited")
+            .hover(move |s| if hand::own() { s.border_color(hand::on()).bg(hand::touch(1.0)) } else { s.border_color(accent).shadow(vec![BoxShadow { color: accent.opacity(0.16), offset: point(px(0.0), px(6.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false }]) })
             .focus_visible(|s| s.border_color(c("hi")))
             .on_click(|_, window, cx| open(window, cx))
-            .child(ground());
+            .when(!hand::own(), |d| d.child(ground()));
         let card = if line { Self::in_a_line(card, &words, cx) } else { Self::whole(card, &season, title(&words, if wide { 1.375 } else { 1.0625 }, (!wide).then_some(11.25), window, cx), sub, (high, wide), moving.as_ref().map_or(1.0, |m| m.sun), cx) };
         // Where the light flies from when the icon takes over.
         let spot = canvas(move |b, _, _| light.set(point(b.right() - b.size.height * 0.5, b.top() + b.size.height * 0.6)), |_, _, _, _| ()).absolute().inset_0();
@@ -555,15 +566,16 @@ impl EntryCard {
             .pl(r(0.5))
             .pr(r(0.5625))
             .children(art.map(|p| img(p).relative().flex_none().size(r(1.75))))
-            .child(div().relative().flex_1().min_w_0().font_family(card::title_font(cx)).font_weight(FontWeight::BOLD).text_size(r(0.8125)).line_height(r(0.975)).line_clamp(2).child(words.to_owned()))
+            .child(div().relative().flex_1().min_w_0().font_family(if hand::own() { mono() } else { card::title_font(cx).into() }).font_weight(FontWeight::BOLD).text_size(r(0.8125)).line_height(r(0.975)).line_clamp(2).when(hand::own(), |d| d.text_color(c("hi"))).child(words.to_owned()))
             .child(Self::action(true).relative())
     }
 
     /// The window on the season; `sun`: how far it has risen.
     fn whole(card: Stateful<Div>, season: &str, title: Div, sub: String, (high, wide): (f32, bool), sun: f32, cx: &mut App) -> Stateful<Div> {
         let scale = high * 16.0 / 114.0;
-        let art = common::svg_picture(&sky(), 984, cx);
-        let head = shape::spaced(&format!("ORBITED · {season}"), 0.14).text_color(c("accent")).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(0.625)).line_height(r(0.625));
+        let art = if hand::own() { common::svg_picture(&typed_sky(6.0 / scale), (656.0 * scale).round() as u32, cx) } else { common::svg_picture(&sky(), 984, cx) };
+        let (apart, big) = hand::either((0.14, 0.625), if hand::blocks() { (0.14, 0.6875) } else { (0.04, 0.6875) });
+        let head = shape::spaced(&format!("ORBITED · {season}"), apart).text_color(hand::heading(c("accent"))).font_family(mono()).font_weight(FontWeight::BOLD).text_size(r(big)).line_height(r(big));
         card.flex()
             .flex_col()
             .justify_center()
@@ -600,6 +612,10 @@ impl EntryIcon {
 
     /// The moon after `share` of a lap from where it rests; behind the planet it is out of sight.
     fn moon(share: f32, color: Hsla) -> Div {
+        if hand::own() {
+            // Always lit, in its place.
+            return div().absolute().left(px(21.0)).top(px(-2.0)).size(px(6.0)).bg(color);
+        }
         const PX: f32 = 26.0 / 24.0;
         let (x, y) = on_orbit(0.5 + share, (12.0, 12.2), (10.4, 4.0), -30.0);
         let hidden = (0.11..0.39).contains(&share.rem_euclid(1.0));
@@ -613,10 +629,10 @@ impl EntryIcon {
             if still {
                 return None;
             }
-            let Heat { hot, warm, .. } = heat();
+            let Heat { hot, warm, .. } = if hand::own() { Heat { hot: c("amber"), warm: c("amber"), deep: c("amber") } } else { heat() };
             let lights = (0..5).map(move |i| {
                 let middle = middle.clone();
-                let size = 10.0 * (1.0 - i as f32 * 0.17);
+                let size = hand::either(10.0, 8.0) * (1.0 - i as f32 * 0.17);
                 div()
                     .absolute()
                     .rounded_full()
@@ -652,10 +668,20 @@ impl EntryIcon {
                 .text_color(c("txt2"))
                 .text_size(r(0.75))
                 .whitespace_nowrap()
-                .child(common::rich(&t("orbited.coach"), FontWeight::SEMIBOLD));
+                .when(hand::own(), |d| d.text_size(r(0.78125)).shadow(Vec::new()).as_sheet(line()))
+                .child(common::rich(&t("orbited.coach"), if hand::own() { FontWeight::BOLD } else { FontWeight::SEMIBOLD }));
             deferred(word).with_priority(3).into_any_element()
         })
     }
+}
+
+/// The planet on the bar.
+fn planet_icon(lit: bool) -> Svg {
+    if hand::own() {
+        let icon = orbiterm_ui::icon(ICON, 24.0 / 12.5, if lit { hand::on() } else { c("txt3") });
+        return icon.absolute().left(px(1.0)).top(px(1.0)).size(px(24.0)).group_hover("orbited-open", |s| s.text_color(hand::on()));
+    }
+    svg().data(ICON.as_bytes()).size_full().text_color(if lit { heat().warm } else { c("txt3") })
 }
 
 impl Render for EntryIcon {
@@ -669,7 +695,9 @@ impl Render for EntryIcon {
         let lit = fresh.is_some();
         // Out of sight until its light has landed.
         let landed = still || fresh.is_none_or(|f| f >= FLIGHT);
-        let moon = if lit && landed && !still {
+        let moon = if hand::own() {
+            Self::moon(0.0, c(if lit { "amber" } else { "accent" })).into_any_element()
+        } else if lit && landed && !still {
             Self::moon(common::clock() / 3.2, heat().hot).into_any_element()
         } else if self.lap > 0 && !still {
             let lap = Animation::new(Duration::from_secs(1));
@@ -694,9 +722,10 @@ impl Render for EntryIcon {
             .border_1()
             .border_color(transparent_black())
             .cursor_pointer()
-            .when(lit, |d| d.rounded_full().bg(ca("accent", 0.14)).shadow(vec![BoxShadow { color: ca("accent", 0.4), offset: Point::default(), blur_radius: px(12.0), spread_radius: px(1.0), inset: false }]))
-            .hover(|s| s.bg(ca("accent", 0.1)))
-            .focus_visible(|s| s.border_color(c("accent")))
+            .when(lit && !hand::own(), |d| d.rounded_full().bg(ca("accent", 0.14)).shadow(vec![BoxShadow { color: ca("accent", 0.4), offset: Point::default(), blur_radius: px(12.0), spread_radius: px(1.0), inset: false }]))
+            .group("orbited-open")
+            .hover(|s| if hand::own() { s } else { s.bg(ca("accent", 0.1)) })
+            .focus_visible(|s| s.border_color(if hand::own() { hand::on() } else { c("accent") }))
             .on_hover(cx.listener(|me, over: &bool, _, cx| {
                 // The next look begins at rest.
                 me.lap = if *over { me.lap + 1 } else { 0 };
@@ -707,7 +736,7 @@ impl Render for EntryIcon {
                 orbited(cx).update(cx, |o, cx| o.calm(cx));
                 open(window, cx);
             })
-            .child(div().relative().size(px(26.0)).child(svg().data(ICON.as_bytes()).size_full().text_color(if lit { heat().warm } else { c("txt3") })).child(moon))
+            .child(div().relative().size(px(26.0)).child(planet_icon(lit)).child(moon))
             .child(canvas(move |b, _, _| middle.set(b.center()), |_, _, _, _| ()).absolute().inset_0())
             .when(!landed, |d| d.opacity(0.0));
         div()

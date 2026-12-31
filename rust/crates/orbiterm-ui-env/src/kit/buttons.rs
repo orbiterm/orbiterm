@@ -110,6 +110,9 @@ impl Btn {
 
 impl RenderOnce for Btn {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if hand::own() {
+            return self.in_letters(window, cx).into_any_element();
+        }
         let of = |part: &'static str| ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), part.into());
         let hand = Hand {
             over: window.use_keyed_state(of("over"), cx, |_, _| false),
@@ -128,6 +131,19 @@ impl RenderOnce for Btn {
             })
             .into_any_element()
         })
+        .into_any_element()
+    }
+}
+
+impl Size {
+    /// How high a button is, the room at its sides, its text and its icon, in rem.
+    fn rem(self) -> (f32, f32, f32, f32) {
+        match self {
+            Size::Xs => (1.5, 0.625, 0.75, 0.75),
+            Size::Sm => (1.75, 0.75, 0.75, 0.8125),
+            Size::Md => (2.0, 0.9375, 0.8125, 0.875),
+            Size::Lg => (2.25, 1.1875, 0.875, 0.9375),
+        }
     }
 }
 
@@ -148,14 +164,70 @@ fn set(state: &Entity<bool>, on: bool, cx: &mut App) {
 }
 
 impl Btn {
+    /// The button of the two themes with a hand of their own: `[ ]` round its words, or a thin box; one with only an icon has no
+    /// frame. Nothing about it moves.
+    fn in_letters(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let over = window.use_keyed_state(ElementId::NamedChild(std::sync::Arc::new(self.id.clone()), "over".into()), cx, |_, _| false);
+        let (h, pad, text, art) = self.size.rem();
+        let faint = self.off || self.step == Step::Busy;
+        let click = self.click.filter(|_| !faint && self.step != Step::Done);
+        let lit = click.is_some() && *over.read(cx);
+        let main = self.kind == Kind::Primary && !faint;
+        let ink = match self.kind {
+            _ if faint => c("dim2"),
+            Kind::Primary => if lit { hand::main_ink_over() } else { hand::main_ink() },
+            _ if lit => hand::on(),
+            Kind::Second | Kind::Ghost => c("txt2"),
+            Kind::Danger | Kind::Confirm | Kind::GhostDanger => c("red"),
+        };
+        let svg = match self.step {
+            Step::Idle => self.icon,
+            Step::Busy => None,
+            Step::Done => Some(icons::CHECK),
+            Step::Failed => Some(icons::AGAIN),
+        };
+        div()
+            .id(self.id)
+            .role(accesskit::Role::Button)
+            .aria_label(self.label.clone())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .gap(r(0.4375))
+            .h(r(h))
+            .font_family(sans())
+            .font_weight(FontWeight::BOLD)
+            .text_size(r(text))
+            .text_color(ink)
+            .whitespace_nowrap()
+            .map(|d| match (self.round, main) {
+                (true, _) => d.w(r(h)),
+                (_, true) => d.px(r(pad)).as_main_key().when(lit, |d| d.as_main_key_over()),
+                (_, false) => d.px(r(if matches!(self.kind, Kind::Ghost | Kind::GhostDanger) { 0.625 } else { self.pad.unwrap_or(pad) })).as_key().when(lit, |d| d.as_key_over()),
+            })
+            .on_hover(move |on, _, cx| set(&over, *on, cx))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(self.step == Step::Busy, |d| d.child(spinner(0.875, ink)))
+            .children(self.lead)
+            .children(svg.map(|s| ic(s, art, ink)))
+            .when(!self.round, |d| d.child(orbiterm_ui::one_line(self.label).max_w(r(18.0))))
+            .children(self.key.filter(|_| self.step == Step::Idle).map(|key| {
+                div().text_size(r(0.6875)).font_weight(FontWeight::NORMAL).text_color(if main && hand::blocks() { ink } else { c("txt3") }).child(key)
+            }))
+            .when_some(self.help, |d, h| d.tooltip(tip(h)))
+            .map(|d| match click {
+                Some(f) => d.cursor(shape::pointer()).tab_index(0).focus_visible(|s| s.border_1().border_color(hand::on())).on_click(move |ev, window, cx| {
+                    cx.stop_propagation();
+                    f(ev, window, cx);
+                }),
+                None => d.cursor_default(),
+            })
+    }
+
     /// `lit`: how far the pointer has lit it, `held`: how far it is pressed in, `come`: how far its words have come, 0 to 1 each.
     fn draw(self, hand: Hand, lit: f32, held: f32, come: f32, cx: &mut App) -> AnyElement {
-        let (h, pad, text, art) = match self.size {
-            Size::Xs => (1.5, 0.625, 0.75, 0.75),
-            Size::Sm => (1.75, 0.75, 0.75, 0.8125),
-            Size::Md => (2.0, 0.9375, 0.8125, 0.875),
-            Size::Lg => (2.25, 1.1875, 0.875, 0.9375),
-        };
+        let (h, pad, text, art) = self.size.rem();
         let kind = self.kind;
         let ghost = matches!(kind, Kind::Ghost | Kind::GhostDanger);
         let pad = if ghost { 0.5 } else { self.pad.unwrap_or(pad) };
@@ -256,9 +328,25 @@ impl Btn {
     }
 }
 
-/// Three quarters of a ring that turns while something works, with reduced motion too. The window turns it by itself.
-pub fn spinner(size: f32, color: Hsla) -> Svg {
-    ic(icons::ARC, size, color).with_timed_transformation(turn(800).always())
+/// Three quarters of a ring that turns while something works, with reduced motion too. The window turns it by itself. Or `|`, `/`,
+/// `-` and `\` in turn.
+#[derive(IntoElement)]
+pub struct Spinner {
+    size: f32,
+    color: Hsla,
+}
+
+pub fn spinner(size: f32, color: Hsla) -> Spinner {
+    Spinner { size, color }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        if hand::own() {
+            return hand::turning("spinner", self.color, cx).into_any_element();
+        }
+        ic(icons::ARC, self.size, self.color).with_timed_transformation(turn(800).always()).into_any_element()
+    }
 }
 
 /// Once round in `ms`.
@@ -269,14 +357,13 @@ pub(super) fn turn(ms: u64) -> TimedTransformation {
 /// How far a share is, 0 to 1.
 pub fn bar(id: impl Into<ElementId>, value: f64, label: String) -> impl IntoElement {
     let value = value.clamp(0.0, 1.0);
-    div()
-        .id(id)
-        .role(accesskit::Role::ProgressIndicator)
-        .aria_label(label)
-        .aria_numeric_value(value * 100.0)
-        .aria_min_numeric_value(0.0)
-        .aria_max_numeric_value(100.0)
-        .relative()
+    let bar = div().id(id).role(accesskit::Role::ProgressIndicator).aria_label(label).aria_numeric_value(value * 100.0).aria_min_numeric_value(0.0).aria_max_numeric_value(100.0);
+    if hand::own() {
+        return bar.h(r(0.5)).w_full().child(moving("bar-fill", value as f32, Move::Glide(0.3), |value, _| {
+            div().size_full().children(hand::bar(value, c("accent"), hand::Rail(10.0, 7.0))).into_any_element()
+        }));
+    }
+    bar.relative()
         .h(r(0.375))
         .w_full()
         .rounded_full()

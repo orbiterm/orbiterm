@@ -99,12 +99,19 @@ pub(super) fn frame(width: f32, glass: bool) -> Div {
         .p(u(6.0))
         .rounded(u(8.0))
         .border_1()
-        .border_color(ca("accent", border))
+        .border_color(orbiterm_ui::hand::rim(border))
         .bg(ca("surface", alpha))
         .shadow(vec![
             BoxShadow { color: black().opacity(shadow), offset: point(px(0.0), px(down)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false },
             BoxShadow { color: ca("accent", glow), offset: point(px(0.0), px(0.0)), blur_radius: px(20.0), spread_radius: px(0.0), inset: false },
         ])
+        .when(hand::own(), |d| d.shadow(Vec::new()).p(u(4.0)).as_float())
+}
+
+/// The line between two parts of it, `across` its foot where it belongs to what stands over it.
+fn rule() -> Div {
+    let line = div().h(px(1.0)).mx(u(2.0)).my(u(4.0));
+    if hand::own() { line.child(hand::dashes()) } else { line.bg(ca("accent", 0.2)) }
 }
 
 impl Focusable for AccountMenu {
@@ -130,14 +137,14 @@ impl AccountMenu {
             div().child(t("account.menu.guest"))
         };
         let picture = a.avatar.as_deref().filter(|_| a.signed_in).and_then(|url| ui::pictures::picture(url, 108, cx));
-        let face = div().flex_none().size(u(36.0)).rounded(u(2.0)).border_1().border_color(ca("accent", 0.6)).overflow_hidden();
+        let face = div().flex_none().size(u(36.0)).rounded(u(2.0)).border_1().border_color(if hand::own() { line() } else { ca("accent", 0.6) }).overflow_hidden();
         let face = match picture {
             Some(p) => face.child(img(p).size_full().object_fit(ObjectFit::Cover)),
             None => face
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(ca("accent", 0.16))
+                .when(!hand::own(), |d| d.bg(ca("accent", 0.16)))
                 .text_color(c("accent"))
                 .text_size(u(16.0))
                 .font_weight(FontWeight::BOLD)
@@ -149,18 +156,17 @@ impl AccountMenu {
             .flex_1()
             .min_w_0()
             .gap(u(3.0))
-            .child(div().flex().min_w_0().child(one_line(name).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c("accent-soft")).child(xp::tag_text(a.tag))))
-            .child(about.text_color(c("dim")).text_size(font / 1.2).line_height(relative(1.35)));
+            .child(div().flex().min_w_0().child(one_line(name).text_color(c("hi")).font_weight(FontWeight::BOLD)).child(div().flex_none().text_color(c(hand::either("accent-soft", "txt3"))).child(xp::tag_text(a.tag))))
+            .child(about.text_color(c(hand::either("dim", "txt3"))).text_size(font / 1.2).line_height(relative(1.35)));
         div()
             .flex()
             .items_center()
             .gap(u(4.0))
             .mb(u(4.0))
             .pb(u(4.0))
-            .border_b_1()
-            .border_color(ca("accent", 0.2))
+            .map(|d| if hand::own() { d.relative().child(hand::dashes().absolute().left_0().bottom_0()) } else { d.border_b_1().border_color(ca("accent", 0.2)) })
             .child(self.spot(Pick::Me, format!("{}. {}", handle(&a), t("account.menu.yourProfile")), cx).flex_1().min_w_0().p(u(8.0)).tooltip(tip(t("account.menu.yourProfile"))).child(face).child(words))
-            .child(self.spot(Pick::Copy, t("account.menu.copyLabel"), cx).flex_none().justify_center().size(u(30.0)).border_1().border_color(ca("accent", 0.35)).tooltip(tip(t("account.menu.copyTitle"))).child(icon(COPY, 1.12, c("txt"))))
+            .child(self.spot(Pick::Copy, t("account.menu.copyLabel"), cx).flex_none().justify_center().size(u(30.0)).when(!hand::own(), |d| d.border_1().border_color(ca("accent", 0.35))).tooltip(tip(t("account.menu.copyTitle"))).child(icon(COPY, 1.12, if self.lit(Pick::Copy) { hand::on() } else { c(hand::either("txt", "sky")) })))
     }
 
     /// Your status, and the list of them beside it.
@@ -173,7 +179,7 @@ impl AccountMenu {
                 .py(u(8.0))
                 .aria_expanded(self.sub.is_some())
                 .tooltip(tip(t("account.menu.statusTitle")))
-                .child(div().px(u(3.5)).child(person::dot(&now, 9.0, c("panel"))))
+                .child(div().px(u(3.5)).child(person::dot(&now, 9.0, hand::over_page(c("panel")))))
                 .child(div().flex_1().child(label))
                 .child(div().text_color(c("dim")).child("▸"));
             // Beside the row, or over the menu's right part where the window ends.
@@ -189,7 +195,6 @@ impl Render for AccountMenu {
         let a = self.a.clone();
         // `font-size: 1.05em` of the page's text, which the menu hangs off.
         let font = ui::scope::em_size(window.viewport_size().width) * 1.05;
-        let rule = || div().h(px(1.0)).mx(u(2.0)).my(u(4.0)).bg(ca("accent", 0.2));
         let mut list = frame(300.0, false).child(self.head(font, cx));
         if let Some(status) = self.status(font, window, cx) {
             list = list.child(status).child(rule());
@@ -316,6 +321,11 @@ impl AccountMenu {
     /// A place to click: the pointer over another one closes the statuses.
     pub(super) fn spot(&self, pick: Pick, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = self.picked == Some(pick) || pick == Pick::Status && self.sub.is_some();
+        let lit = move |d: Stateful<Div>| match (hand::own(), pick) {
+            (false, _) => d.bg(ca("accent", 0.14)).text_color(c("hi")),
+            (_, Pick::Copy) => d,
+            _ => d.as_picked().text_color(hand::on()),
+        };
         div()
             .id(pick as usize)
             .flex()
@@ -325,7 +335,7 @@ impl AccountMenu {
             .cursor(pointer())
             .role(Role::MenuItem)
             .aria_label(label)
-            .when(on, |d| d.bg(ca("accent", 0.14)).text_color(c("hi")))
+            .when(on, lit)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                 if *over {
                     this.picked = Some(pick);
@@ -338,12 +348,18 @@ impl AccountMenu {
             .on_click(cx.listener(move |this, _, window, cx| this.run(pick, window, cx)))
     }
 
+    /// Whether it shows as picked in the two themes, whose icons take the colour of the words then.
+    fn lit(&self, pick: Pick) -> bool {
+        hand::own() && self.picked == Some(pick)
+    }
+
     pub(super) fn item(&self, pick: Pick, mark: &'static str, label: String, end: Option<String>, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.spot(pick, label.clone(), cx).px(u(10.0)).py(u(8.0)).child(icon(mark, 1.28, c("accent-soft"))).child(div().flex_1().min_w_0().child(label)).children(end.map(|e| div().flex_none().text_color(c("dim")).child(e)))
+        self.spot(pick, label.clone(), cx).px(u(10.0)).py(u(8.0)).child(icon(mark, 1.28, if self.lit(pick) { hand::on() } else { c(hand::either("accent-soft", "sky")) })).child(div().flex_1().min_w_0().child(label)).children(end.map(|e| div().flex_none().text_color(c("dim")).child(e)))
     }
 
     pub(super) fn statuses(&self, now: &str, font: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let at = self.sub.flatten();
+        let name = |label: String, on: bool| div().when(on || !hand::own(), |d| d.font_weight(FontWeight::BOLD)).when(!hand::own(), |d| d.text_color(c("hi"))).child(label);
         let rows = orbiterm_cloud::leaderboard::STATUSES.iter().enumerate().map(|(i, st)| {
             let label = t(&format!("social.presence.{st}"));
             let on = *st == now;
@@ -359,9 +375,9 @@ impl AccountMenu {
                 .role(Role::MenuItemRadio)
                 .aria_label(label.clone())
                 .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .when(on || at == Some(i), |d| d.bg(ca("accent", if at == Some(i) { 0.24 } else { 0.16 })))
-                .child(person::dot(st, 9.0, c("panel")))
-                .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(label)).child(div().text_color(c("dim")).text_size(font * 0.88).child(t(&format!("social.presence.{st}.hint")))))
+                .when(on || at == Some(i), |d| if hand::own() { d.as_picked().text_color(hand::on()) } else { d.bg(ca("accent", if at == Some(i) { 0.24 } else { 0.16 })) })
+                .child(person::dot(st, 9.0, hand::over_page(c("panel"))))
+                .child(div().flex_1().min_w_0().child(name(label, on)).child(div().text_color(c(hand::either("dim", "txt3"))).text_size(font * 0.88).child(t(&format!("social.presence.{st}.hint")))))
                 .on_hover(cx.listener(move |this, over: &bool, _, cx| {
                     if *over {
                         this.sub = Some(Some(i));

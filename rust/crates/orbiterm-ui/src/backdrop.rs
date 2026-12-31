@@ -48,8 +48,11 @@ impl<E: Element> Element for Backdrop<E> {
     }
 
     fn paint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, request_layout: &mut Self::RequestLayoutState, prepaint: &mut Self::PrepaintState, window: &mut Window, cx: &mut App) {
-        let radius = self.radius.to_pixels(window.rem_size());
-        window.paint_backdrop(bounds, Corners::all(radius), px(self.blur), self.saturate);
+        // Nothing shines through in the themes with a hand of their own.
+        if !crate::hand::own() {
+            let radius = self.radius.to_pixels(window.rem_size());
+            window.paint_backdrop(bounds, Corners::all(radius), px(self.blur), self.saturate);
+        }
         self.inner.paint(id, inspector_id, bounds, request_layout, prepaint, window, cx)
     }
 

@@ -31,7 +31,7 @@ pub(super) fn rules_of(s: &Shaped, along: &[(usize, usize, Kind)], font: &Font, 
     let mut out = Vec::new();
     for &(from, to, kind) in along {
         let (under, color) = match kind {
-            Kind::Link => (2.0 * look.unit, crate::ca("accent", 0.5 * look.color.a)),
+            Kind::Link => (2.0 * look.unit, crate::ink::link().opacity(0.5 * look.color.a)),
             Kind::Hidden => (3.0 * look.unit, crate::ca("accent", 0.55 * look.color.a)),
             Kind::Done => (-f32::from(text.ascent(id, size)).round() / 3.0, look.color),
         };

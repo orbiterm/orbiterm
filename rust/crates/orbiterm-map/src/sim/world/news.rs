@@ -31,10 +31,10 @@ impl World {
         self.poke(now, 2000.0);
         if status == "waiting" {
             for j in 0..3 {
-                self.ripple(Ref::Session(sid.to_string()), color(0xff2e63), 90.0, 1400.0, now + j as f64 * 260.0, true);
+                self.ripple(Ref::Session(sid.to_string()), self.pal.colors.state_color(status), 90.0, 1400.0, now + j as f64 * 260.0, true);
             }
         } else if status == "idle" {
-            self.ripple(Ref::Session(sid.to_string()), color(0x00e5ff), 80.0, 1500.0, now, true);
+            self.ripple(Ref::Session(sid.to_string()), self.pal.colors.state_color(status), 80.0, 1500.0, now, true);
         }
     }
     pub fn seed(&mut self, events: &[EventIn], now: f64, wall: f64) {

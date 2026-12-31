@@ -3,6 +3,9 @@ use super::*;
 
 /// The glass of what floats over the page: the bar's controls and the dock.
 pub(crate) fn glass(d: Div) -> Div {
+    if hand::own() {
+        return d.p_0().gap_0();
+    }
     d.rounded_full().bg(ca("glass-top", 0.55)).shadow(glass_lights(0.16, 0.13, 0.35, (6.0, 20.0)))
 }
 
@@ -13,6 +16,9 @@ fn glass_lights(ring: f32, top: f32, dark: f32, (down, soft): (f32, f32)) -> Vec
 
 /// The picked one of a control.
 pub(super) fn lit<T: Styled>(d: T) -> T {
+    if hand::own() {
+        return d.text_color(hand::on()).as_chosen_word();
+    }
     d.shadow(vec![cm::inner(1.0, 0.0, ca("accent", 0.5)), cm::inner(0.0, 1.0, Hsla::from(rgb(0xffe2be)).opacity(0.32))]).bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.46), 0.0), linear_color_stop(ca("accent", 0.28), 1.0))).text_color(c("hi"))
 }
 
@@ -26,14 +32,14 @@ pub(crate) fn part(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .h(r(1.875))
         .rounded_full()
         .whitespace_nowrap()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(either(FontWeight::SEMIBOLD, FontWeight::NORMAL))
         .text_color(c("txt2"))
         .cursor(pointer())
         .role(Role::Button)
         .tab_index(0)
-        .hover(|s| s.text_color(c("hi")))
+        .hover(move |s| if !hand::own() { s.text_color(c("hi")) } else if on { s } else { s.text_color(hand::on()).bg(hand::touch(0.0)) })
         .focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))]))
-        .when(on, lit)
+        .when(on, |d| lit(d).when(hand::own(), |d| d.font_weight(FontWeight::BOLD)))
 }
 
 impl Leaderboard {
@@ -45,7 +51,7 @@ impl Leaderboard {
         let at = if second { k } else { 1.0 - k };
         let thumb = div().absolute().inset(r(0.1875)).child(lit(div().absolute().top_0().bottom_0().w(relative(0.5)).left(relative(0.5 * at)).rounded_full()));
         glass(div().relative().flex_none().grid().grid_cols(2).p(r(0.1875)))
-            .child(thumb)
+            .when(!hand::own(), |d| d.child(thumb))
             .id(id)
             .role(Role::RadioGroup)
             .aria_label(label)
@@ -57,10 +63,11 @@ impl Leaderboard {
             }))
             .children(options.into_iter().enumerate().map(|(i, (text, hint))| {
                 let on = (i == 1) == second;
-                part((id, i), false)
+                part((id, i), on && hand::own())
                     .transition(orbiterm_ui::motion::ms(150).only(&[Fading::Text]).calm())
                     .relative()
-                    .when(on, |d| d.text_color(c("hi")))
+                    .when(on && !hand::own(), |d| d.text_color(c("hi")))
+                    .when(i > 0 && hand::own(), |d| d.border_l_1().border_color(orbiterm_ui::hair()))
                     .min_w(r(4.75))
                     .px(r(0.875))
                     .role(Role::RadioButton)
@@ -85,11 +92,11 @@ impl Leaderboard {
         let step = |id: &'static str, by: i64, glyph: &'static str, off: bool, hint: &str, cx: &mut Context<Self>| {
             let hint = t(hint);
             let b = div().id(id).group(id).flex().items_center().justify_center().size(r(1.875)).rounded_full().role(Role::Button).aria_label(hint.clone()).tooltip(tip(hint));
-            let icon = icon(glyph, 14.0 / 12.5, c("txt2"));
+            let icon = icon(glyph, either(14.0, 8.0) / 12.5, if is_week && hand::blocks() { c("ink") } else { c("txt2") });
             if off {
                 b.opacity(0.35).child(icon)
             } else {
-                b.cursor(pointer()).tab_index(0).focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))])).on_click(cx.listener(move |this, _, _, cx| this.step(by, cx))).child(icon.group_hover(id, |s| s.text_color(c("hi"))))
+                b.cursor(pointer()).tab_index(0).focus_visible(|s| s.shadow(vec![cm::around(c("accent-soft"))])).on_click(cx.listener(move |this, _, _, cx| this.step(by, cx))).child(icon.group_hover(id, |s| s.text_color(either(c("hi"), if is_week && hand::blocks() { white() } else { hand::on() }))))
             }
         };
         let ends = is_week && at_last;
@@ -106,7 +113,9 @@ impl Leaderboard {
                     .gap(r(0.375))
                     .aria_label(format!("{name} {sub}"))
                     .aria_toggled(if is_week { Toggled::True } else { Toggled::False })
-                    .when(is_week, |d| d.text_color(c("hi")))
+                    .when(is_week && !hand::own(), |d| d.text_color(c("hi")))
+                    // It lies on the picked part's ground.
+                    .when(is_week && hand::own(), |d| d.bg(transparent_black()).text_color(if hand::blocks() { c("ink") } else { hand::on() }).font_weight(FontWeight::BOLD))
                     .on_click(cx.listener(|this, _, _, cx| this.set_all_time(false, cx)))
                     .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| match ev.keystroke.key.as_str() {
                         "left" if !at_first => this.step(-1, cx),
@@ -114,11 +123,12 @@ impl Leaderboard {
                         _ => {}
                     }))
                     .child(name)
-                    .when(!sub.is_empty(), |d| d.child(div().text_size(u(12.0)).font_weight(FontWeight::MEDIUM).text_color(c(if is_week { "accent-pale" } else { "txt2" })).child(sub))),
+                    .when(!sub.is_empty(), |d| d.child(div().text_size(u(12.0)).font_weight(FontWeight::MEDIUM).text_color(if is_week && hand::blocks() { c("ink") } else { c(if is_week { either("accent-pale", "txt2") } else { "txt2" }) }).when(hand::own(), |d| d.font_weight(FontWeight::NORMAL)).child(sub))),
             )
             .child(step("lb-next", 1, NEXT, ends, if ends { "leaderboard.newestWeek" } else { "leaderboard.nextWeek" }, cx));
         let when = glass(div().flex().flex_none().items_center().gap(r(0.125)).p(r(0.1875))).id("lb-when").role(Role::Group).aria_label(t("leaderboard.when")).child(week).child(
             part("lb-all", self.by_all)
+                .when(hand::own(), |d| d.border_l_1().border_color(orbiterm_ui::hair()))
                 .px(r(0.875))
                 .aria_toggled(if self.by_all { Toggled::True } else { Toggled::False })
                 .aria_label(t("leaderboard.allTime"))
@@ -141,12 +151,12 @@ impl Leaderboard {
             .pb(r(1.5))
             // The table passing under it is blurred, and comes out of it towards its foot: a blur can't grow faint by itself, so
             // there it is a few stripes, each fainter than the one above.
-            .child(div().absolute().top_0().left_0().right_0().h(relative(0.62)).backdrop(6.0, 1.0, px(0.0)))
+            .when(!hand::own(), |d| d.child(div().absolute().top_0().left_0().right_0().h(relative(0.62)).backdrop(6.0, 1.0, px(0.0)))
             .children((0..4).map(|i| {
                 let stripe = div().size_full().backdrop(6.0, 1.0, px(0.0));
                 div().absolute().left_0().right_0().top(relative(0.62 + 0.095 * i as f32)).h(relative(0.095)).opacity(0.875 - 0.25 * i as f32).child(stripe)
             }))
-            .child(faded(div().absolute().inset_0().bg(linear_gradient(180.0, linear_color_stop(ca("panel", 0.9), 0.56), linear_color_stop(ca("panel", 0.0), 1.0)))).edge(Edge::Bottom, |long| long * 0.38));
+            .child(faded(div().absolute().inset_0().bg(linear_gradient(180.0, linear_color_stop(ca("panel", 0.9), 0.56), linear_color_stop(ca("panel", 0.0), 1.0)))).edge(Edge::Bottom, |long| long * 0.38)));
         if one {
             bar.flex_col().child(div().flex().items_center().justify_between().child(what.backdrop(20.0, 1.6, px(999.0))).child(who.backdrop(20.0, 1.6, px(999.0)))).child(div().flex().child(mid))
         } else {
@@ -161,8 +171,7 @@ impl Leaderboard {
         let face = self.avatar(&me, 32.0, 16.0, cx);
         let pill = glass(div().flex().items_center().gap(r(0.625)).max_w_full().h(r(2.75)).pl(r(0.375)).pr(r(0.875)))
             .id("lb-dock")
-            .bg(c("panel").blend(ca("accent", 0.23)))
-            .shadow(glass_lights(0.5, 0.2, 0.5, (8.0, 24.0)))
+            .map(|d| if hand::own() { d.gap(r(0.625)).pl(r(0.375)).pr(r(0.875)).as_sheet(orbiterm_ui::line()).hover(|s| s.border_color(hand::on())) } else { d.bg(c("panel").blend(ca("accent", 0.23))).shadow(glass_lights(0.5, 0.2, 0.5, (8.0, 24.0))) })
             .cursor(pointer())
             .text_color(c("hi"))
             .font_weight(FontWeight::SEMIBOLD)
@@ -173,10 +182,10 @@ impl Leaderboard {
             .focus_visible(|s| s.shadow(vec![cm::around(c("hi"))]))
             .on_click(cx.listener(|this, _, window, cx| this.go_to_me(window, cx)))
             .child(face)
-            .child(div().font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::EXTRA_BOLD).text_size(u(15.0)).child(format!("#{}", me.pos)))
+            .child(div().font_family(orbiterm_ui::sysmono()).font_weight(either(FontWeight::EXTRA_BOLD, FontWeight::BOLD)).text_size(u(15.0)).text_color(c(either("hi", "amber"))).child(format!("#{}", me.pos)))
             .child(t("leaderboard.youDock"))
-            .child(orbiterm_ui::one_line(format!("{} {}{gap}", self.score_text(&me), self.unit())).text_color(c("accent-pale")).font_weight(FontWeight::MEDIUM))
-            .child(icon(icons::CHEVRON_UP, 0.9, c("hi")));
+            .child(orbiterm_ui::one_line(format!("{} {}{gap}", self.score_text(&me), self.unit())).text_color(c(either("accent-pale", "txt2"))).font_weight(either(FontWeight::MEDIUM, FontWeight::NORMAL)))
+            .child(icon(icons::CHEVRON_UP, either(0.9, 8.0 / orbiterm_ui::TEXT), c(either("hi", "amber"))));
         let rise = Animation::new(Duration::from_millis(300)).with_easing(cm::ease);
         Some(div().absolute().left_0().right_0().bottom(r(0.875)).px(r(1.0)).flex().justify_center().child(pill.backdrop(20.0, 1.6, px(999.0))).with_animation("lb-dock-in", rise, |d, k| d.opacity(k).bottom(r(0.125 + 0.75 * k))))
     }
@@ -210,7 +219,7 @@ impl Leaderboard {
         // The list by what it holds: who, and for when.
         let when = if self.by_all { t("leaderboard.allTimeLower") } else { self.week_name(&self.active_week()).0 };
         let ranking = div().id("lb-list").role(Role::List).aria_label(format!("{}, {when}", t(if self.friends() { "leaderboard.youAndFriends" } else { "leaderboard.everyoneLabel" }))).size_full().child(ranking);
-        let rank = div().relative().flex_1().min_w_0().min_h_0().child(ranking).child(look).children(self.dock(cx));
+        let rank = div().relative().flex_1().min_w_0().min_h_0().when(hand::own() && !one, |d| d.pt(r(3.25))).child(ranking).child(look).children(self.dock(cx));
         let week = self.week_pane(one, if one { self.width } else { week_w }, window, cx);
         let pane = div().id("lb-week-pane").flex_none().overflow_y_scroll().scroll_bar(orbiterm_ui::scroll::thin()).track_scroll(&self.week_scroll).child(week);
         if one {
@@ -218,7 +227,7 @@ impl Leaderboard {
         } else {
             // `radial-gradient(120% 46% at 50% 0%, …)`, which stays where it is while the cards pass over it.
             let ground = orbiterm_ui::gradient::spot(ca("accent", 0.1), (0.5, 0.0), orbiterm_ui::gradient::Far::Parts(1.2, 0.46), 0.7);
-            let side = div().relative().flex_none().w(week_w).h_full().border_l_1().border_color(orbiterm_ui::hair()).child(ground).child(pane.relative().size_full());
+            let side = div().relative().flex_none().w(week_w).h_full().border_l_1().border_color(orbiterm_ui::hair()).map(|d| if hand::own() { d.pt(r(3.25)).when(hand::blocks(), |d| d.bg(ca("rule", 0.03))) } else { d.child(ground) }).child(pane.relative().size_full());
             div().size_full().flex().child(rank).child(side).into_any_element()
         }
     }

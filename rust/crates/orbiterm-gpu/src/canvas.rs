@@ -53,6 +53,12 @@ pub struct Written {
     pub rgba: Vec<u8>,
 }
 
+impl PartialEq for Font {
+    fn eq(&self, other: &Font) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
+    }
+}
+
 impl Font {
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Font> {
         Font::from_collection(bytes, 0)
@@ -633,14 +639,32 @@ impl Canvas {
             self.draw_image(&w.rgba, w.size.0, w.size.1, x + dx + w.at.0, y + dy + w.at.1, w.size.0 as f32, w.size.1 as f32);
             return;
         }
+        let mut pb = sk::PathBuilder::new();
+        self.outline(text, x, y, &mut pb);
+        self.fill_outline(pb);
+    }
+
+    /// Letters each centred at a place of its own, all in one go: as `fill_text` for each with the middle of the line there.
+    pub fn fill_letters(&mut self, letters: &[(char, f32, f32)]) {
+        (self.st.align, self.st.baseline) = (Align::Center, Baseline::Middle);
+        let mut pb = sk::PathBuilder::new();
+        for (letter, x, y) in letters {
+            self.outline(letter.encode_utf8(&mut [0; 4]), *x, *y, &mut pb);
+        }
+        self.fill_outline(pb);
+    }
+
+    fn outline(&self, text: &str, x: f32, y: f32, pb: &mut sk::PathBuilder) {
         let Some((paths, xs, width)) = self.glyph_run(text) else { return };
         let (dx, dy) = self.text_origin(width);
-        let mut pb = sk::PathBuilder::new();
         for (p, gx) in paths.iter().zip(xs) {
             if let Some(q) = p.clone().transform(sk::Transform::from_translate(x + dx + gx, y + dy)) {
                 pb.push_path(&q);
             }
         }
+    }
+
+    fn fill_outline(&mut self, pb: sk::PathBuilder) {
         let Some(all) = pb.finish() else { return };
         // glyph coverage is bent the way Chrome's text rasteriser does for light and dark text
         let paint = self.st.fill.clone();

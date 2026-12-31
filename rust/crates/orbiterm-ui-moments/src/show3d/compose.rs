@@ -137,7 +137,7 @@ impl Show3d {
         self.glass.draw(enc, &mut self.renderer, t);
         let vis = self.cockpit.draw(enc, &mut self.renderer, t, &fr);
         self.layers.material.set_uniforms(&LayersU { opacity: [1.0, 1.0, 1.0, vis as f32], size: [self.size.0 as f32, self.size.1 as f32, 0.0, 0.0], over: self.over });
-        let s = Settings { tone_mapping: ToneMapping::None, exposure: 1.0, srgb_output: false, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1 };
+        let s = Settings { tone_mapping: ToneMapping::None, exposure: 1.0, srgb_output: false, clear: Some(([0.0; 3], 0.0)), pixel_ratio: 1.0, msaa: 1, layer: None };
         self.layers.to_view(&mut self.renderer, enc, view, self.size, wgpu::TextureFormat::Bgra8Unorm, &s);
     }
 }

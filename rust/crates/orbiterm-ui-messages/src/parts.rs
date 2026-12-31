@@ -9,6 +9,7 @@ use gpui::*;
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::xp;
 use orbiterm_ui::controls::Look;
+use orbiterm_ui::hand::{self, Looks, Pieces, either};
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::person::{face, presence_color, rank_color};
 use orbiterm_ui::{self as ui, c, ca, layer};
@@ -44,6 +45,10 @@ tool_icon!(COPY_NAME, "1.3", r#"<rect x="5.25" y="5.25" width="8" height="8" rx=
 
 /// One of these drawings in the colour of the text around it, as `currentColor` is: light under the pointer when its button is.
 pub fn drawing(svg: &'static str, side: f32) -> Div {
+    if ui::glyphs::own(svg).is_some() {
+        // The theme's own signs come in two sizes.
+        return div().size(u(if side < 12.0 { 8.0 } else { 16.0 })).flex_none().child(ui::picture(svg).size_full());
+    }
     let name = SharedString::from(format!("drawing-{:p}", svg.as_ptr()));
     let drawn = canvas(|_, _, _| {}, move |b, _, window, cx| {
         let color = window.text_style().color;
@@ -84,7 +89,7 @@ pub fn cross(id: &'static str, label: String) -> Stateful<Div> {
         .line_height(relative(1.0))
         .text_color(c("dim"))
         .cursor(ui::shape::pointer())
-        .hover(|s| s.text_color(c("hi")).bg(ca("accent", 0.2)))
+        .hover(|s| if hand::own() { s.text_color(hand::on()) } else { s.text_color(c("hi")).bg(ca("accent", 0.2)) })
         .aria_label(label.clone())
         .tooltip(ui::tip(label))
         .child("\u{d7}")
@@ -96,6 +101,7 @@ pub fn pic(who: &Who, side: f32, cx: &mut App) -> Div {
     let (letter, top, tall) = match side {
         s if s > 60.0 => (40.0, 0.0, 0.0),
         s if s > 25.0 => (13.0, 0.0, s),
+        s if hand::own() => (11.0, 0.0, s),
         _ => (11.0, 0.5, 22.0),
     };
     let bar = div().absolute();
@@ -137,7 +143,7 @@ pub fn marked(name: &str, gap: &str, tag: &str, query: &str) -> [StyledText; 2] 
         let shown = StyledText::new(part.to_owned());
         let at = hit.as_ref().map(|h| h.start.clamp(from, from + part.len()) - from..h.end.clamp(from, from + part.len()) - from);
         match at.filter(|at| at.start < at.end) {
-            Some(at) => shown.with_highlights([(at, HighlightStyle { background_color: Some(ca("accent", 0.28)), color: Some(c("accent-pale")), ..Default::default() })]),
+            Some(at) => shown.with_highlights([(at, HighlightStyle { background_color: Some(hand::pick(0.28)), color: Some(either(c("accent-pale"), hand::on())), ..Default::default() })]),
             None => shown,
         }
     })
@@ -146,6 +152,9 @@ pub fn marked(name: &str, gap: &str, tag: &str, query: &str) -> [StyledText; 2] 
 /// The buttons of the friends page and the request banner: filled for what to do, framed for the other, bare for "later".
 pub fn act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, look: Look, height: f32) -> Stateful<Div> {
     plain_act(id, icon, label, height).cursor(ui::shape::pointer()).map(|d| match look {
+        Look::Main if hand::own() => d.text_color(c("accent")).font_weight(FontWeight::BOLD).as_main_key().hover(|s| s.as_main_key_over()),
+        Look::Quiet if hand::own() => d.border_0().text_color(c("txt3")).font_weight(FontWeight::NORMAL).hover(|s| s.text_color(hand::on())),
+        _ if hand::own() => d.text_color(c("txt2")).font_weight(FontWeight::NORMAL).as_key().hover(|s| s.as_key_over()),
         Look::Main => d
             .border_color(c("accent"))
             .bg(c("accent"))
@@ -153,17 +162,20 @@ pub fn act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, 
             .shadow(vec![shade(ca("accent", 0.28), 4.0, 14.0, 0.0), BoxShadow { inset: true, ..shade(white().opacity(0.18), 2.0, 0.0, 0.0) }])
             .hover(|s| s.border_color(c("accent-soft")).bg(c("accent-soft"))),
         Look::Quiet => d.border_color(transparent_black()).text_color(c("txt3")).hover(|s| s.text_color(c("hi"))),
-        _ => d.border_color(ca("accent", 0.34)).bg(black().opacity(0.22)).text_color(c("txt")).hover(|s| s.border_color(ca("accent", 0.7)).bg(ca("accent", 0.1)).text_color(c("hi"))),
+        _ => d.border_color(orbiterm_ui::hand::rim(0.34)).bg(orbiterm_ui::hand::well(0.22)).text_color(c("txt")).hover(|s| s.border_color(orbiterm_ui::hand::rim(0.7)).bg(orbiterm_ui::hand::touch(0.1)).text_color(c("hi"))),
     })
 }
 
 /// The same while it can't be pressed (`.fr-btn:disabled`). `under`: the colour it lies on.
 pub fn act_off(id: impl Into<ElementId>, icon: Option<&'static str>, label: String, look: Look, height: f32, under: Hsla) -> Stateful<Div> {
     let d = plain_act(id, icon, label, height).cursor_default();
+    if hand::own() {
+        return d.text_color(c("txt2").opacity(0.45)).font_weight(FontWeight::NORMAL).as_key();
+    }
     if look == Look::Main {
         ui::faded(d, c("accent"), c("ink"), under, 0.45).border_color(transparent_black())
     } else {
-        d.border_color(ca("accent", 0.34 * 0.45)).bg(black().opacity(0.22 * 0.45)).text_color(c("txt").opacity(0.45))
+        d.border_color(orbiterm_ui::hand::rim(0.34 * 0.45)).bg(black().opacity(0.22 * 0.45)).text_color(c("txt").opacity(0.45))
     }
 }
 
@@ -193,7 +205,8 @@ fn plain_act(id: impl Into<ElementId>, icon: Option<&'static str>, label: String
 /// A person's picture on the friends page: a ring in the colour of their state, dashed round a request that waits.
 pub fn portrait(url: Option<&str>, name: &str, level: i64, side: f32, ring: Ring, cx: &mut App) -> Div {
     let color = match ring {
-        Ring::On => ca("green", 0.85),
+        Ring::On => either(ca("green", 0.85), c("green")),
+        Ring::Off if hand::own() => orbiterm_ui::hair(),
         Ring::Off => rgba(0xb39a8247).into(),
         Ring::Waiting => ca("amber", 0.75),
     };
@@ -202,14 +215,16 @@ pub fn portrait(url: Option<&str>, name: &str, level: i64, side: f32, ring: Ring
         .flex_none()
         .size(u(side))
         .child(initial(url, name, level, side, side * 0.16, cx))
-        .child(div().absolute().inset(px(-1.5)).rounded(u(side * 0.16 + 1.5)).border(px(1.5)).border_color(color))
-        .when(ring == Ring::Waiting, |d| d.child(div().absolute().inset(u(-4.0)).rounded(u(side * 0.16 + 4.0)).border(px(1.5)).border_dashed().border_color(ca("amber", 0.65))))
+        .child(div().absolute().inset(px(either(-1.5, -1.0))).rounded(u(side * 0.16 + 1.5)).border(px(either(1.5, 1.0))).border_color(color))
+        .when(ring == Ring::Waiting, |d| d.child(div().absolute().inset(u(-4.0)).rounded(u(side * 0.16 + 4.0)).border(px(either(1.5, 1.0))).border_dashed().border_color(ca("amber", 0.65))))
 }
 
 /// The picture alone, or their initial in their rank's colour (`.fr-av`). Somebody without a level is on the first.
 pub fn initial(url: Option<&str>, name: &str, level: i64, side: f32, corner: f32, cx: &mut App) -> Div {
     let level = level.max(1);
-    face(url, name, level, side, corner, cx).font_family(sans()).text_size(u(side * 0.44)).bg(rank_color(level).opacity(0.16))
+    let face = face(url, name, level, side, corner, cx).font_family(sans()).text_size(u(side * 0.44));
+    // Its frame is the ring's there.
+    if hand::own() { face.border_0() } else { face.bg(rank_color(level).opacity(0.16)) }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -240,6 +255,8 @@ pub fn level_and_rank(level: i64, size: f32) -> Vec<AnyElement> {
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(u(11.0))
         .line_height(relative(1.0))
+        .as_word(col)
+        .text_color(col)
         .tooltip(ui::tip(tp("xp.level.title", &[("level", &level.to_string()), ("rank", &rank)])))
         .child(xp::level_short(level));
     vec![chip.into_any_element(), ui::one_line(rank).text_color(c("txt3")).text_size(u(size)).into_any_element()]

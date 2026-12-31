@@ -147,7 +147,7 @@ impl SettingsPage {
         let link = kit::sentence("hit-note", &t("settings.hit.note"), &[("link", t("settings.hit.noteLink"))], move |_, window, cx| {
             let _ = this.update(cx, |p, cx| p.show_board(window, cx));
         });
-        kit::group(t("settings.g.notifications"), vec![announce.into_any_element(), div().child(hit).child(kit::note(link)).into_any_element()])
+        kit::group(t("settings.g.notifications"), vec![announce.into_any_element(), div().when(orbiterm_ui::hand::own(), |d| d.pb(kit::u(8.0))).child(hit).child(kit::note(link)).into_any_element()])
     }
 
     fn updates(&self, cx: &mut Context<Self>) -> Div {

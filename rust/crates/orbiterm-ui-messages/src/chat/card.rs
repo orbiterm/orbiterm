@@ -2,6 +2,7 @@
 use super::*;
 use crate::data::Who;
 use orbiterm_ui::gradient::{Far, radial};
+use orbiterm_ui::hand::either;
 use orbiterm_ui::notice::light;
 use orbiterm_ui::shape::{spaced, spaced_line};
 use orbiterm_ui::sysmono;
@@ -61,18 +62,24 @@ impl ChatPage {
         let high = 124.0 + 64.0 + 30.0 + if badge.is_some() { 54.0 } else { 48.0 };
         let (left, top, arrow) = self.stand(card, high);
         let rank = rank_color(who.xp.as_ref().map_or(1, |x| x.level));
+        let own = hand::own();
         let inside = div()
             .relative()
             .rounded(u(4.0))
             .overflow_hidden()
             .bg(c("bg"))
-            .child(radial((0.15, 0.0), Far::Parts(1.3, 1.2), vec![(0.0, c("glass-top")), (0.55, c("panel")), (1.0, c("bg"))], 4.0))
-            // An inset ring: what stands in the card lies over it.
-            .child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(rank.opacity(0.28)))
+            .map(|d| {
+                if own {
+                    return d.border_1().as_float();
+                }
+                d.child(radial((0.15, 0.0), Far::Parts(1.3, 1.2), vec![(0.0, c("glass-top")), (0.55, c("panel")), (1.0, c("bg"))], 4.0))
+                    // An inset ring: what stands in the card lies over it.
+                    .child(div().absolute().inset_0().rounded(u(4.0)).border_1().border_color(rank.opacity(0.28)))
+            })
             .child(top_of(&who, cx))
             .child(times(&who))
             .child(foot(&who, badge))
-            .child(div().relative().px(u(16.0)).pt(u(2.0)).pb(u(10.0)).text_size(u(11.0)).text_color(c("dim")).child(t(if who.me { "messages.card.hint.me" } else { "messages.card.hint.them" })));
+            .child(div().relative().px(u(either(16.0, 14.0))).pt(u(2.0)).pb(u(10.0)).text_size(u(11.0)).text_color(c(either("dim", "txt3"))).child(t(if who.me { "messages.card.hint.me" } else { "messages.card.hint.them" })));
         let whole = div()
             .absolute()
             .left(u(left))
@@ -81,9 +88,9 @@ impl ChatPage {
             .line_height(u(18.0))
             .rounded(u(4.0))
             .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(px(48.0))])
-            .children(arrow.map(pointing))
+            .children(arrow.filter(|_| !own).map(pointing))
             .child(inside);
-        if native::reduce_motion() {
+        if own || native::reduce_motion() {
             return Some(deferred(whole.top(u(top))).with_priority(3).into_any_element());
         }
         let coming = Animation::new(Duration::from_millis(120)).with_easing(ui::ease::ease_out);
@@ -141,7 +148,7 @@ fn pointing(arrow: Arrow) -> impl IntoElement {
 }
 
 fn small(text: String) -> Div {
-    div().text_size(u(12.0)).text_color(c("dim")).child(one_line(text))
+    div().text_size(u(12.0)).text_color(c(either("dim", "txt3"))).child(one_line(text))
 }
 
 /// The picture, the name, the tag and the state.
@@ -149,8 +156,10 @@ fn top_of(who: &Who, cx: &mut App) -> Div {
     let state = presence_color(&who.presence);
     let tag = if who.nick || who.me { who.handle.clone() } else { data::tag4(who.tag) };
     let name = div().text_size(u(20.0)).line_height(u(24.0)).font_weight(FontWeight::LIGHT).text_color(state).child(spaced_line(&who.short, 0.05));
-    let words = div().flex().flex_col().gap(u(3.0)).min_w_0().child(name).child(small(tag)).child(div().text_size(u(14.0)).text_color(state).child(person::presence_label(&who.presence, who.afk)));
-    div().relative().flex().items_center().gap(u(14.0)).pt(u(16.0)).px(u(16.0)).pb(u(18.0)).child(pic(who, 90.0, cx)).child(words)
+    let name = if hand::own() { div().text_size(u(14.0)).font_weight(FontWeight::BOLD).text_color(hand::heading(c("hi"))).child(one_line(who.short.clone())) } else { name };
+    let words = div().flex().flex_col().gap(u(3.0)).min_w_0().child(name).child(small(tag)).child(div().text_size(u(either(14.0, 12.0))).text_color(state).child(person::presence_label(&who.presence, who.afk)));
+    let row = div().relative().flex().items_center().gap(u(14.0)).child(pic(who, 90.0, cx)).child(words);
+    if hand::own() { row.pt(u(12.0)).px(u(14.0)).pb(u(14.0)) } else { row.pt(u(16.0)).px(u(16.0)).pb(u(18.0)) }
 }
 
 /// Their active time unless they keep it to themselves; yours, today and in all.
@@ -164,12 +173,18 @@ fn times(who: &Who) -> Div {
         _ => None,
     };
     let one = |(what, how): (String, String)| {
-        let label = div().text_size(u(10.0)).text_color(c("dim")).child(spaced(&what, 0.08));
-        div().flex().flex_col().gap(u(3.0)).child(label).child(div().font_family(sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(13.0)).line_height(relative(1.2)).text_color(c("hi")).child(how))
+        let label = if hand::own() { div().text_size(u(11.0)).text_color(c("sky")).child(what) } else { div().text_size(u(10.0)).text_color(c("dim")).child(spaced(&what, 0.08)) };
+        div().flex().flex_col().gap(u(3.0)).child(label).child(div().font_family(sysmono()).font_weight(FontWeight::SEMIBOLD).text_size(u(either(13.0, 12.0))).line_height(relative(1.2)).text_color(c("hi")).child(how))
     };
-    let strip = div().relative().flex().items_center().gap(u(20.0)).min_h(u(64.0)).px(u(16.0)).py(u(10.0)).bg(ca("deep", 0.85));
+    let strip = div().relative().flex().items_center().gap(u(20.0));
+    let strip = if hand::own() {
+        // Between two lines of dashes.
+        strip.mx(u(14.0)).py(u(9.0)).children([hand::dashes().absolute().left_0().top_0(), hand::dashes().absolute().left_0().bottom_0()])
+    } else {
+        strip.min_h(u(64.0)).px(u(16.0)).py(u(10.0)).bg(ca("deep", 0.85))
+    };
     match all {
-        None => strip.child(small(t("messages.card.private")).italic()),
+        None => strip.child(small(t("messages.card.private")).when(!hand::own(), |d| d.italic())),
         Some(all) => strip.children(all.into_iter().map(one)),
     }
 }
@@ -195,6 +210,7 @@ fn foot(who: &Who, badge: Option<(AnyElement, String, String)>) -> Div {
         .text_size(u(12.0))
         .line_height(relative(1.0))
         .text_color(c("hi"))
+        .when(hand::own(), |d| d.w_auto().h(u(24.0)).px(u(8.0)).border_1().text_color(hand::letters(rank)).as_key())
         .child(level.to_string());
     let words = div().flex().flex_col().flex_1().min_w_0();
     let (art, words) = match badge {
@@ -205,5 +221,5 @@ fn foot(who: &Who, badge: Option<(AnyElement, String, String)>) -> Div {
         None => (None, words),
     };
     let rank = div().flex().flex_none().items_center().gap(u(8.0)).child(div().text_size(u(11.0)).text_color(rank).child(xp::rank(level).name())).child(ring);
-    div().relative().flex().items_center().gap(u(10.0)).pt(u(12.0)).px(u(16.0)).pb(u(6.0)).children(art).child(words).child(rank)
+    div().relative().flex().items_center().gap(u(10.0)).map(|d| if hand::own() { d.pt(u(10.0)).px(u(14.0)) } else { d.pt(u(12.0)).px(u(16.0)) }).pb(u(6.0)).children(art).child(words).child(rank)
 }

@@ -3,7 +3,8 @@ use super::*;
 
 /// The letters at these places (counted in letters) in bold, in Monaco's blue.
 pub(super) fn lit(text: &str, places: &[usize]) -> Vec<(Range<usize>, HighlightStyle)> {
-    let hit = HighlightStyle { color: Some(rgb(0x2aaaff).into()), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+    let color = crate::hand::either(rgb(0x2aaaff).into(), c("amber"));
+    let hit = HighlightStyle { color: Some(color), font_weight: Some(FontWeight::BOLD), ..Default::default() };
     text.char_indices().enumerate().filter(|(n, _)| places.contains(n)).map(|(_, (at, c))| (at..at + c.len_utf8(), hit)).collect()
 }
 

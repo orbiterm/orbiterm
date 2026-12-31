@@ -10,6 +10,8 @@ use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_git::worktrees::{self, AddKind, CreateFail, Created, Describe, DescribeError, NameCheck, WorktreeEvent};
 use orbiterm_model::accounts::{ClaudeAccount, ClaudeAccounts};
+use crate::sheet_own;
+use orbiterm_ui::hand;
 use orbiterm_ui::announce::{Weight, announce};
 use orbiterm_ui::motion::toward;
 use orbiterm_ui::{c, ca, ease, layer, line, mono, shape};
@@ -289,11 +291,15 @@ impl NewWorktree {
                 .w(relative(1.0 / n))
                 .rounded(u(6.0))
                 .border_1()
-                .border_color(ca("accent", 0.85))
+                .border_color(hand::rim(0.85))
                 .bg(linear_gradient(180.0, linear_color_stop(ca("accent", 0.34), 0.0), linear_color_stop(ca("accent", 0.18), 1.0)))
                 .shadow(vec![glow(), edge_light()])
                 .into_any_element()
         });
+        if hand::own() {
+            let row = div().id("wt-ai").track_focus(&focus).flex().flex_wrap().gap_x(u(4.0)).gap_y(u(2.0)).when(off, |d| d.opacity(0.55));
+            return row.children(worktrees::AIS.iter().enumerate().map(|(i, _)| self.ai_cell(i, off, cx))).into_div();
+        }
         div()
             .id("wt-ai")
             .track_focus(&focus)
@@ -302,33 +308,36 @@ impl NewWorktree {
             .p(px(2.0))
             .rounded(u(8.0))
             .border_1()
-            .border_color(ca("accent", 0.18))
+            .border_color(hand::rim(0.18))
             .focus_visible(|s| s.border_color(c("accent-soft")))
-            .bg(black().opacity(0.3))
+            .bg(hand::well(0.3))
             .when(off, |d| d.opacity(0.55))
-            .child(div().relative().flex().flex_1().child(thumb.curve(ease::rest).calm()).children(worktrees::AIS.iter().enumerate().map(|(i, id)| {
-                let on = i == self.ai;
-                let name = worktrees::ai_label(id);
-                let tip = if *id == "terminal" { t("worktree.ai.terminalTip") } else { tp("worktree.ai.tip", &[("ai", &name)]) };
-                let cell = div()
-                    .id(("ai", i))
-                    .flex()
-                    .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .rounded(u(6.0))
-                    .border_1()
-                    .aria_label(name.clone())
-                    .relative()
-                    .border_color(transparent_black())
-                    .map(|d| if on { d.text_color(c("hi")).font_weight(FontWeight(650.0)) } else { d.text_color(c("txt2")).font_weight(FontWeight::MEDIUM) })
-                    .child(name);
-                if off {
-                    return cell;
-                }
-                with_tip(cell, &format!("{tip} ({MOD}{})", i + 1)).cursor(shape::pointer()).when(!on, |d| d.hover(|s| s.bg(ca("accent", 0.07)).text_color(c("hi")))).on_click(cx.listener(move |this, _, _, cx| this.pick_ai(i, cx)))
-            })))
+            .child(div().relative().flex().flex_1().child(thumb.curve(ease::rest).calm()).children(worktrees::AIS.iter().enumerate().map(|(i, _)| self.ai_cell(i, off, cx))))
             .into_div()
+    }
+
+    /// One of the AIs, and the terminal without one.
+    fn ai_cell(&self, i: usize, off: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (id, on) = (worktrees::AIS[i], i == self.ai);
+        let name = worktrees::ai_label(id);
+        let tip = if id == "terminal" { t("worktree.ai.terminalTip") } else { tp("worktree.ai.tip", &[("ai", &name)]) };
+        let cell = div().id(("ai", i)).flex().items_center().justify_center().relative().aria_label(name.clone()).child(name);
+        let cell = if hand::own() {
+            sheet_own::choice(cell, on, None)
+        } else {
+            cell.flex_1()
+                .rounded(u(6.0))
+                .border_1()
+                .border_color(transparent_black())
+                .map(|d| if on { d.text_color(c("hi")).font_weight(FontWeight(650.0)) } else { d.text_color(c("txt2")).font_weight(FontWeight::MEDIUM) })
+        };
+        if off {
+            return cell;
+        }
+        with_tip(cell, &format!("{tip} ({MOD}{})", i + 1))
+            .cursor(shape::pointer())
+            .when(!on, |d| d.hover(|s| s.bg(hand::touch(0.07)).text_color(hand::either(c("hi"), hand::on()))))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick_ai(i, cx)))
     }
 
     /// The accounts, joined to one control as in the picker's bar.
@@ -346,9 +355,9 @@ impl NewWorktree {
                 .gap(u(5.0))
                 .h(u(26.0))
                 .px(u(10.0))
-                .when(i > 0, |d| d.border_l_1().border_color(ca("accent", 0.3)))
-                .map(|d| if on { d.bg(hue.opacity(0.22)).text_color(c("hi")).font_weight(FontWeight::BOLD) } else { d.text_color(c("txt2")) })
-                .child(div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().bg(hue).text_color(c("ink")).text_size(u(9.5)).line_height(u(9.5)).font_weight(FontWeight::EXTRA_BOLD).shadow(vec![BoxShadow { color: black().opacity(0.35), offset: Point::default(), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }]).child(a.initial.clone()))
+                .when(i > 0 && !hand::own(), |d| d.border_l_1().border_color(hand::rim(0.3)))
+                .map(|d| if hand::own() { sheet_own::choice(d, on, Some(hand::letters(hue))) } else if on { d.bg(hue.opacity(0.22)).text_color(c("hi")).font_weight(FontWeight::BOLD) } else { d.text_color(c("txt2")) })
+                .when(!hand::own(), |d| d.child(div().flex().flex_none().items_center().justify_center().size(u(16.0)).rounded_full().bg(hue).text_color(c("ink")).text_size(u(9.5)).line_height(u(9.5)).font_weight(FontWeight::EXTRA_BOLD).shadow(vec![BoxShadow { color: black().opacity(0.35), offset: Point::default(), blur_radius: px(0.0), spread_radius: px(1.0), inset: false }]).child(a.initial.clone())))
                 .child(a.label.clone())
                 .when(!off, |d| {
                     d.cursor(shape::pointer()).on_click(cx.listener(move |this, _, _, cx| {
@@ -357,7 +366,7 @@ impl NewWorktree {
                     }))
                 })
         };
-        let all = div().flex().flex_none().rounded(u(6.0)).border_1().border_color(ca("accent", 0.45)).overflow_hidden().children(self.accounts.iter().enumerate().map(one));
+        let all = div().flex().flex_none().when(hand::own(), |d| d.gap(u(4.0))).rounded(u(6.0)).when(!hand::own(), |d| d.border_1().border_color(hand::rim(0.45))).overflow_hidden().children(self.accounts.iter().enumerate().map(one));
         div().flex().items_center().gap(u(10.0)).mt(u(8.0)).child(label(t("worktree.account")).mb(u(6.0))).child(all)
     }
 }
@@ -504,7 +513,7 @@ impl NewWorktree {
             (_, NameCheck::Empty) if !self.touched => None,
             _ => check.message(&name).map(rich_of),
         };
-        let mark = if bad.is_some() { Some(art(FIELD_BAD, 16.0, c("red"))) } else { check.is_ok().then(|| art(FIELD_OK, 16.0, c("accent-soft"))) };
+        let mark = if bad.is_some() { Some(art(FIELD_BAD, 16.0, c("red"))) } else { check.is_ok().then(|| art(FIELD_OK, 16.0, c(hand::either("accent-soft", "green")))) };
         let title = t("worktree.title");
         let mut under = sub(&info.repo, &format!("\u{00b7} {}", t("worktree.from")), &[]);
         let from = if info.base.is_empty() { Piece { text: base.clone(), ..branch("") } } else { branch(&info.base) };
@@ -517,11 +526,13 @@ impl NewWorktree {
             .text_size(u(15.0))
             .line_height(line::normal(&mono(), 15.0))
             .when(off, |d| d.opacity(0.7))
+            .when(hand::characters(), |d| d.pl(u(6.0)).children(crate::own::prompt()))
+            .when(hand::own(), |d| d.h(u(28.0)).text_size(u(13.0)))
             .child(div().flex_1().min_w_0().child(Input::new(&self.name)));
         let mut body = vec![
             head(BRANCH_HEAD, title.clone(), Some(under)).into_any_element(),
             label(t("worktree.name")).mb(u(6.0)).into_any_element(),
-            div().relative().child(written).children(mark.map(|m| div().absolute().right(u(10.0)).top(u(10.0)).child(m))).into_any_element(),
+            div().relative().child(written).children(mark.map(|m| div().absolute().right(u(10.0)).top(u(hand::either(10.0, 6.0))).child(m))).into_any_element(),
         ];
         body.push(self.under_name(&name, &check, &base, bad));
         body.push(label(t("worktree.openWith")).mt(u(16.0)).mb(u(6.0)).into_any_element());

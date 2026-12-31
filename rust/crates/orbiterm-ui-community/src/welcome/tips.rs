@@ -11,6 +11,7 @@ use chrono::Local;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{self as ui, c, ca, layer};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -201,7 +202,8 @@ impl Render for TipOfDay {
             .bg(c("surface"))
             .shadow(vec![BoxShadow { color: ca("accent", 0.3), offset: point(px(0.0), px(0.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }])
             .font_family(ui::mono())
-            .child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(tp("whatsnew.tip.head", &[("title", &title)])))
+            .when(hand::own(), |d| d.shadow(Vec::new()).as_float())
+            .child(div().text_color(hand::heading(c("hi"))).font_weight(FontWeight::BOLD).child(tp("whatsnew.tip.head", &[("title", &title)])))
             .child(div().mt(px(3.0)).text_color(c("txt")).line_height(relative(1.45)).child(text))
             .child(
                 ui::icon_button("tip-x", ui::icons::CLOSE, t("whatsnew.tip.gotIt"))

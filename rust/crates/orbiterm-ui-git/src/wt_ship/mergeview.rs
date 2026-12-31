@@ -178,8 +178,11 @@ impl ShipSheet {
             _ => line(ring("conflicts", c("amber"), cx)).child(t("ship.pr.stillChecking")),
         };
         let rows = [("ship.pr.rowChecks", self.pr_checks(d, pr, line, cx)), ("ship.pr.rowReview", review), ("ship.pr.rowConflicts", conflicts)];
-        let rows = rows.map(|(key, value)| div().flex().gap(u(12.0)).child(div().flex_none().w(u(84.0)).text_size(u(12.0)).text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD).child(t(key))).child(value));
-        div().flex().flex_col().gap(u(8.0)).px(u(14.0)).py(u(12.0)).rounded(u(8.0)).border_1().border_color(ca("accent", 0.18)).bg(black().opacity(0.22)).line_height(u(24.8)).children(rows).into_any_element()
+        let rows = rows.map(|(key, value)| div().flex().gap(u(12.0)).child(div().flex_none().w(u(84.0)).text_size(u(12.0)).map(|d| if hand::own() { d.text_color(c("amber")) } else { d.text_color(c("txt3")).font_weight(FontWeight::SEMIBOLD) }).child(t(key))).child(value));
+        if hand::own() {
+            return sheet_own::said(orbiterm_ui::line()).flex().flex_col().gap(u(8.0)).text_size(u(12.0)).children(rows).into_any_element();
+        }
+        div().flex().flex_col().gap(u(8.0)).px(u(14.0)).py(u(12.0)).rounded(u(8.0)).border_1().border_color(hand::rim(0.18)).bg(hand::well(0.22)).line_height(u(24.8)).children(rows).into_any_element()
     }
 
     fn pr_checks(&mut self, d: &Data, pr: &ship::Pr, line: impl Fn(Div) -> Div, cx: &mut Context<Self>) -> Div {
@@ -211,7 +214,10 @@ fn commits(d: &Data, m: &MergePage, window: &Window) -> AnyElement {
     let down = lower((&shape::sans(), 13.0, high(13.0, 1.45)), (&mono(), 11.0, tall), window);
     let row = |text: String, hash: String, new: bool| {
         // Its bottom stands on the text's base line. A `::before` has its frame around its size.
-        let dot = div().flex_none().mt(u(3.8)).size(u(9.4)).rounded_full().border(cpx(1.5)).border_color(c("accent-soft")).when(new, |x| x.border_dashed());
+        let dot = match hand::own() {
+            true => sheet_own::commit(new),
+            false => div().flex_none().mt(u(3.8)).size(u(9.4)).rounded_full().border(cpx(1.5)).border_color(c("accent-soft")).when(new, |x| x.border_dashed()),
+        };
         div()
             .flex()
             .items_start()
@@ -221,7 +227,7 @@ fn commits(d: &Data, m: &MergePage, window: &Window) -> AnyElement {
             .when(new, |x| x.italic())
             .child(dot)
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text))
-            .child(div().flex_none().mt(down).not_italic().text_color(c("dim")).font_family(mono()).text_size(u(11.0)).line_height(tall).child(hash))
+            .child(div().flex_none().mt(down).not_italic().text_color(c(hand::either("dim", "orange"))).font_family(mono()).text_size(u(11.0)).line_height(tall).child(hash))
     };
     let more = m.commits.len().saturating_sub(5);
     div()
@@ -233,8 +239,9 @@ fn commits(d: &Data, m: &MergePage, window: &Window) -> AnyElement {
         .py(u(8.0))
         .rounded(u(8.0))
         .border_1()
-        .border_color(ca("accent", 0.18))
-        .bg(black().opacity(0.22))
+        .border_color(hand::rim(0.18))
+        .bg(hand::well(0.22))
+        .when(hand::own(), |d| d.border_color(orbiterm_ui::line()).as_field().px(u(if hand::blocks() { 10.0 } else { 2.0 })).text_size(u(12.0)))
         .children(m.commits.iter().take(5).map(|(hash, subject)| row(d.nm(subject), hash.clone(), false)))
         .when(more > 0, |x| x.child(div().pl(u(17.4)).text_color(c("dim")).child(tp("ship.andMoreBare", &[("count", &more.to_string())]))))
         .when(d.s.dirty > 0, |x| x.child(row(tp("ship.merge.notCommitted", &[("count", &d.s.dirty.to_string())]), t("ship.merge.new"), true)))

@@ -7,6 +7,7 @@ use gpui::*;
 use gpui_base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::account;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::online::ask;
 use std::time::Instant;
 
@@ -60,7 +61,7 @@ impl SignIn {
                 if code { s } else { s.default_value(email) }
             });
             input.update(cx, |i, cx| {
-                i.set_editor_style(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() });
+                i.set_editor_style(hand::typed(InputEditorStyle { foreground: c("txt"), muted_foreground: orbiterm_ui::plain_hint(), ..InputEditorStyle::default() }));
                 i.focus(window, cx);
             });
             let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
@@ -155,7 +156,8 @@ impl SignIn {
 }
 
 fn main_button(id: &'static str, label: String, off: bool) -> Stateful<Div> {
-    page_button(id, label.clone(), off).justify_center().gap(pt(7.0)).min_h(pt(36.0)).when(id == "si-github", |d| d.child(crate::panel::svg_icon(crate::glyph::GITHUB, 14.0, c("hi")))).child(label)
+    let (high, mark, ink) = if hand::own() { (28.0, 16.0, hand::main_ink()) } else { (36.0, 14.0, c("hi")) };
+    page_button(id, label.clone(), off).justify_center().gap(pt(7.0)).min_h(pt(high)).when(id == "si-github", |d| d.child(crate::panel::svg_icon(crate::glyph::GITHUB, mark, ink))).child(label)
 }
 
 fn other_button(id: &'static str, label: String) -> Stateful<Div> {
@@ -169,7 +171,8 @@ fn other_button(id: &'static str, label: String) -> Stateful<Div> {
         .border_1()
         .border_color(crate::line())
         .text_color(c("txt"))
-        .hover(|s| s.border_color(ca("accent", 0.6)).text_color(c("hi")))
+        .when(hand::own(), |d| d.min_h(pt(28.0)).px(pt(12.0)).text_size(pt(12.0)).font_weight(FontWeight::BOLD).border_color(transparent_black()).text_color(c("txt2")).as_key())
+        .hover(|s| if hand::own() { s.as_key_over() } else { s.border_color(ca("accent", 0.6)).text_color(c("hi")) })
         .role(Role::Button)
         .aria_label(label.clone())
         .child(label)
@@ -190,8 +193,8 @@ impl Render for SignIn {
                 }))),
             Some((input, _)) => {
                 let code = self.step == Step::Code;
-                let rim = if input.read(cx).focus_handle(cx).is_focused(window) { ca("accent", 0.7) } else { crate::line() };
-                let field = div().flex().items_center().h(pt(36.0)).px(pt(10.0)).border_1().border_color(rim).rounded(pt(8.0)).bg(ca("accent", 0.05)).text_color(c("txt")).child(div().flex_1().min_w_0().child(Input::new(input)));
+                let rim = if input.read(cx).focus_handle(cx).is_focused(window) { hand::either(ca("accent", 0.7), hand::on()) } else { crate::line() };
+                let field = div().flex().items_center().h(pt(36.0)).px(pt(10.0)).border_1().border_color(rim).rounded(pt(8.0)).bg(hand::wash(0.05)).as_field().text_color(c("txt")).children(hand::prompt(false)).child(div().flex_1().min_w_0().child(Input::new(input)));
                 div()
                     .flex()
                     .flex_wrap()

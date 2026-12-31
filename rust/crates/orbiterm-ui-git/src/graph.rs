@@ -4,6 +4,7 @@ use crate::look;
 use gpui::*;
 use orbiterm_git::history::{GraphRow, Lane, RowKind};
 use orbiterm_ui::c;
+use orbiterm_ui::hand;
 
 /// Row height, lane width, curve radius and node radius.
 const H: f32 = 22.0;
@@ -80,6 +81,18 @@ impl Painter {
         self.ring(window, lane, r, STROKE, c("panel"), false);
     }
 
+    /// A square in the middle of a row, in one colour, with a hole of `hole` in it: the two themes' nodes.
+    fn square(&self, window: &mut Window, lane: usize, side: f32, hole: f32, color: Hsla) {
+        let mut put = |side: f32, color: Hsla| {
+            let at = self.pt(W * (lane as f32 + 1.0) - side / 2.0, W - side / 2.0);
+            window.paint_quad(fill(Bounds::new(at, size(px(side * self.scale), px(side * self.scale))), color));
+        };
+        put(side, color);
+        if hole > 0.0 {
+            put(hole, hand::over_page(c("panel")));
+        }
+    }
+
     /// The outermost one: nothing is around it in a row under the mouse, which has a colour of its own.
     fn outer(&self, window: &mut Window, lane: usize, r: f32, color: Hsla, over: bool) {
         if over { self.disc(window, lane, r, color) } else { self.node(window, lane, r, color) }
@@ -147,6 +160,11 @@ pub fn paint_row(window: &mut Window, bounds: Bounds<Pixels>, row: &GraphRow, op
         p.stroke(window, &[Cmd::M(rx, H / 2.0), Cmd::L(rx, H)], color, if open { 3.0 } else { 1.0 });
     }
     match row.kind {
+        // One of your own, where the branch is now, one that is not here yet, a merge.
+        RowKind::Node if hand::own() && item.parent_ids.len() <= 1 => p.square(window, r, 6.0, 0.0, color),
+        RowKind::Node if hand::own() => p.square(window, r, 8.0, 3.0, color),
+        RowKind::Head if hand::own() => p.square(window, r, 8.0, 0.0, color),
+        RowKind::Incoming | RowKind::Outgoing if hand::own() => p.square(window, r, 8.0, 6.0, color),
         RowKind::Head => {
             p.outer(window, r, R + 3.0, color, over);
             p.disc(window, r, R, c("panel"));

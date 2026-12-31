@@ -4,7 +4,7 @@
 mod chip;
 
 pub(crate) use chip::{disc, tab_disc};
-pub use chip::{chip, mark};
+pub use chip::{chip, chip_room, mark};
 
 use crate::desk::{self, Desk, DeskEvent};
 use crate::headnote::{self, Kind as Line};

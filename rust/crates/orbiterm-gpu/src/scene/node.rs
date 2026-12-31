@@ -60,6 +60,8 @@ pub struct Node {
     pub visible: bool,
     /// Sorting key as in three: groups first, then this, then depth.
     pub render_order: i32,
+    /// Drawn when the settings ask for this layer, or for none.
+    pub layer: u8,
     pub kind: NodeKind,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
@@ -75,6 +77,7 @@ impl Node {
             scale: Vec3::ONE,
             visible: true,
             render_order: 0,
+            layer: 0,
             kind,
             parent: None,
             children: vec![],

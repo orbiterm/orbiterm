@@ -16,11 +16,14 @@ impl Welcome {
     /// The three ways in.
     fn pick(&mut self, cx: &mut Context<Self>) -> (Div, Div) {
         // `filter: drop-shadow(0 0 6px …)`: in WebKit its px are the deviation, a text-shadow's twice that.
-        let sign = |text: &'static str| div().font_weight(FontWeight::BOLD).text_size(cpx(17.0)).child(glow(text, 12.0, ca("accent", 0.6))).into_any_element();
+        let sign = |text: &'static str| {
+            let sign = div().font_weight(FontWeight::BOLD).text_size(cpx(hand::either(17.0, 15.0)));
+            if hand::own() { sign.child(text) } else { sign.child(glow(text, 12.0, ca("accent", 0.6))) }.into_any_element()
+        };
         let accent = u32::from(Rgba::from(c("accent"))) >> 8;
         // (Its sizes are those of the app's own text, the dialog's is smaller.)
         let px = ui::TEXT / 12.0;
-        let mark = ui::pictures::shining(GH, (18.0 * px, 18.0 * px), accent, 6.0 * px, accent, 0.6, cx).into_any_element();
+        let mark = if hand::own() { ui::picture(GH).size(cpx(16.0)).text_color(c("warn")).into_any_element() } else { ui::pictures::shining(GH, (18.0 * px, 18.0 * px), accent, 6.0 * px, accent, 0.6, cx).into_any_element() };
         let a = self.way("w-github", mark, t("cloud.welcome.github"), t("cloud.welcome.githubSub"), cx, |t, w, c| t.github(w, c));
         let e = self.way("w-email", sign("@"), t("cloud.welcome.email"), t("cloud.welcome.emailSub"), cx, |t, w, c| t.go(Step::Email, w, c));
         let n = self.way("w-name", sign("$"), t("cloud.welcome.name"), tp("cloud.welcome.nameSub", &[("machine", machine())]), cx, |t, w, c| t.go(Step::Name, w, c));
@@ -34,9 +37,9 @@ impl Welcome {
         );
         (
             pk_body()
-                .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c("dim"), 250.0))
-                .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c("accent-soft"), 950.0))
-                .child(div().flex().flex_col().gap(cpx(8.0)).mt(cpx(11.0)).mb(cpx(6.0)).child(a).child(e).child(n))
+                .child(typed("w-link", format!("> {}", t("cloud.welcome.link")), c(hand::either("dim", "txt3")), 250.0))
+                .child(typed("w-identify", format!("> {}", t("cloud.welcome.identify")), c(hand::either("accent-soft", "accent")), 950.0))
+                .child(div().relative().flex().flex_col().gap(cpx(if hand::characters() { 0.0 } else { hand::either(8.0, 6.0) })).mt(cpx(11.0)).mb(cpx(6.0)).children(hand::over_row()).child(a).child(e).child(n))
                 .child(self.say_line(cx))
                 .child(self.hint(t("cloud.welcome.haveAccount"), false))
                 .child(div().mt(cpx(10.0)).text_color(c("dim")).text_size(em(0.9)).child(terms)),
@@ -54,10 +57,10 @@ impl Welcome {
         let mut body = pk_body();
         if new {
             let github = a.as_ref().and_then(|a| a.github.clone());
-            let mark = if github.is_some() { svg().data(GH.as_bytes()).size(cpx(13.0)).mr(cpx(3.0)).text_color(c("txt2")).into_any_element() } else { div().mr(em(0.6)).child("@").into_any_element() };
+            let mark = if github.is_some() { orbiterm_ui::picture(GH).size(cpx(13.0)).mr(cpx(3.0)).text_color(c("txt2")).into_any_element() } else { div().mr(em(0.6)).child("@").into_any_element() };
             let who = github.or_else(|| a.as_ref().and_then(|a| a.email.clone())).unwrap_or_default();
             // `.acct-ok`
-            let signed = div().flex_none().h(cpx(16.0)).line_height(cpx(16.0)).mr(em(0.602)).px(cpx(8.0)).rounded(cpx(9.0)).bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).child(t("cloud.welcome.signedIn"));
+            let signed = div().flex_none().h(cpx(16.0)).line_height(cpx(16.0)).mr(em(0.602)).px(cpx(8.0)).rounded(cpx(9.0)).bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).when(hand::own(), |d| d.px_0().bg(transparent_black())).child(t("cloud.welcome.signedIn"));
             body = body
                 .child(heading(&t("cloud.welcome.newHead")))
                 .child(div().mb(cpx(8.0)).flex().items_center().text_color(c("txt2")).line_height(relative(1.5)).child(signed).child(mark).child(ui::one_line(who).text_color(c("hi")).font_weight(FontWeight::BOLD)))
@@ -106,10 +109,7 @@ impl Welcome {
             .mt(cpx(12.0))
             .px(cpx(10.0))
             .py(cpx(8.0))
-            .border_1()
-            .border_color(ca("accent", 0.3))
-            .rounded(cpx(6.0))
-            .bg(ca("accent", 0.06))
+            .map(|d| if hand::own() { d.relative().px_0().children(hand::parting()) } else { d.border_1().border_color(hand::rim(0.3)).rounded(cpx(6.0)).bg(hand::wash(0.06)) })
             .text_color(c("txt2"))
             .line_height(relative(1.45))
             .child(div().flex_1().min_w_0().child(text))

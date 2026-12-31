@@ -20,6 +20,7 @@ use orbiterm_cloud::social;
 use orbiterm_notes::document::Block;
 use orbiterm_notes::library::{AiRecord, Card, ProjectRow};
 use orbiterm_notes::{markdown, secrets};
+use orbiterm_ui::hand;
 use orbiterm_ui::menu::{Item, Menu};
 use orbiterm_ui::online::ask;
 use orbiterm_ui::{icons, layer, pages, shape};
@@ -536,9 +537,9 @@ impl Render for NotesBoard {
         let shown = self.shown().len();
         let (meta, tools, hint) = (self.count(shown), self.tools(window, cx), self.first_word(cx));
         let banner = self.banner.clone().map(|text| {
-            div().id("notes-banner").flex_none().px(pt(10.0)).py(pt(7.0)).rounded(pt(6.0)).bg(ca("accent", 0.12)).text_color(c("hi")).text_size(pt(11.5)).role(Role::Status).aria_label(text.clone()).child(text)
+            div().id("notes-banner").flex_none().px(pt(10.0)).py(pt(7.0)).rounded(pt(6.0)).map(|d| if hand::own() { d.border_1().border_color(crate::hair()).text_color(c("amber")) } else { d.bg(ca("accent", 0.12)).text_color(c("hi")) }).text_size(pt(11.5)).role(Role::Status).aria_label(text.clone()).child(text)
         });
-        let none = (self.found.is_some() && shown == 0).then(|| div().px(pt(2.0)).py(pt(20.0)).text_color(c("dim2")).child(tp("notes.board.noMatch", &[("query", &self.query(cx))])));
+        let none = (self.found.is_some() && shown == 0).then(|| div().px(pt(2.0)).py(pt(20.0)).text_color(c(hand::either("dim2", "txt3"))).child(tp("notes.board.noMatch", &[("query", &self.query(cx))])));
         let view = cx.entity();
         let grid = canvas(
             move |area, window, cx| {

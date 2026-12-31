@@ -1,5 +1,7 @@
 //! The list of words under the cursor while a word is typed: Monaco's suggest widget, with the words of the text in it.
 use super::*;
+use super::quick::{chosen_edge, chosen_fg};
+use crate::hand::{self, Looks};
 use crate::{codicon::ci, pt};
 
 pub const SUGGEST_ROWS: usize = 12;
@@ -66,8 +68,8 @@ pub fn suggest_box(words: &[String], at: usize, top: usize, typed: &str, text: (
             .pr(pt(10.0))
             .whitespace_nowrap()
             .cursor_pointer()
-            .map(|d| if on { d.bg(ca("accent", 0.2)).text_color(white()) } else { d.hover(|s| s.bg(ca("accent", 0.1))) })
-            .child(ci("symbol-text", if on { white() } else { widget_fg() }))
+            .map(|d| if on { d.relative().bg(hand::pick(0.2)).text_color(chosen_fg()).children(chosen_edge()) } else { d.hover(|s| s.bg(hand::touch(0.1))) })
+            .child(ci("symbol-text", if on { chosen_fg() } else { widget_fg() }))
             .child(div().flex_1().min_w_0().overflow_hidden().child(StyledText::new(w.clone()).with_highlights(lit(w, &places))))
     });
     div()
@@ -76,9 +78,10 @@ pub fn suggest_box(words: &[String], at: usize, top: usize, typed: &str, text: (
         .w(pt(432.0))
         .pb(pt(2.0))
         .border_1()
-        .border_color(ca("accent", 0.27))
+        .border_color(hand::rim(0.27))
         .bg(c("code-bg"))
-        .shadow(vec![BoxShadow { color: black().opacity(0.36), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }])
+        .as_float()
+        .when(!hand::own(), |d| d.shadow(vec![BoxShadow { color: black().opacity(0.36), offset: point(px(0.0), px(2.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]))
         .font_family(font)
         .text_size(px(size))
         .line_height(px(line_h))

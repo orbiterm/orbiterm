@@ -7,6 +7,7 @@ use gpui::*;
 use gpui_base::input::{Escape, Input, InputEditorStyle, InputEvent, InputState};
 use orbiterm_base::{t, tp};
 use orbiterm_cloud::social::NICKNAME_MAX;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::{c, ca, layer, lit, plain_hint, shape::pointer};
 
 struct Ask {
@@ -37,7 +38,7 @@ pub(crate) fn nickname(store: &Entity<Messages>, id: &str, window: &mut Window, 
     let (store, id) = (store.clone(), id.to_owned());
     let view = cx.new(|cx| {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("messages.nick.placeholder")).default_value(nick.unwrap_or_default()));
-        input.update(cx, |s, _| s.set_editor_style(InputEditorStyle { foreground: c("hi"), muted_foreground: plain_hint(), ..InputEditorStyle::default() }));
+        input.update(cx, |s, _| s.set_editor_style(orbiterm_ui::hand::typed(InputEditorStyle { foreground: c("hi"), muted_foreground: plain_hint(), ..InputEditorStyle::default() })));
         let sub = cx.subscribe_in(&input, window, |this: &mut Ask, input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.yes(window, cx),
             InputEvent::Change => {
@@ -87,8 +88,13 @@ impl Ask {
             .line_height(relative(1.0))
             .cursor(pointer())
             .map(|d| match fill {
+                Some(col) if hand::own() && col == c("accent") => d.text_size(u(12.0)).font_weight(FontWeight::BOLD).text_color(col).as_main_key().hover(|s| s.as_main_key_over()),
+                _ if hand::own() => {
+                    let red = fill.is_some();
+                    d.text_size(u(12.0)).font_weight(FontWeight::BOLD).text_color(fill.unwrap_or(c("txt2"))).as_key().hover(move |s| if red { s.as_key_over().text_color(c("red")) } else { s.as_key_over() })
+                }
                 Some(col) => d.border_color(col).bg(col).text_color(c("ink")).font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(lit(col, 1.1)).border_color(lit(col, 1.1))),
-                None => d.border_color(ca("accent", 0.4)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))),
+                None => d.border_color(orbiterm_ui::hand::rim(0.4)).text_color(c("txt")).hover(|s| s.border_color(c("accent")).text_color(c("hi"))),
             })
             .aria_label(label.clone())
             .child(label)
@@ -100,7 +106,7 @@ impl Render for Ask {
         let naming = self.nick.is_some();
         let field = self.nick.as_ref().map(|(input, _)| {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            div().flex().items_center().h(u(30.0)).mb(u(12.0)).px(u(8.0)).rounded(u(4.0)).border_1().border_color(if focused { c("accent") } else { ca("accent", 0.35) }).bg(ca("deep", 0.7)).text_size(u(13.0)).text_color(c("hi")).child(div().flex_1().min_w_0().child(Input::new(input)))
+            div().flex().items_center().h(u(30.0)).mb(u(12.0)).px(u(8.0)).rounded(u(4.0)).border_1().border_color(if focused { c("accent") } else { ca("accent", 0.35) }).bg(ca("deep", 0.7)).text_size(u(13.0)).text_color(c("hi")).when(hand::own(), |d| d.text_size(u(12.0)).border_color(if focused { hand::on() } else { orbiterm_ui::line() }).as_field()).children(hand::prompt(false)).child(div().flex_1().min_w_0().child(Input::new(input)))
         });
         let (text, yes, fill) = if naming { ("messages.nick.text", "messages.save", c("accent")) } else { ("messages.remove.text", "messages.removeBtn", c("red")) };
         let close = |_: &ClickEvent, window: &mut Window, cx: &mut App| layer::close_sheet(window, cx);
@@ -116,12 +122,13 @@ impl Render for Ask {
             .pb(u(14.0))
             .rounded(u(6.0))
             .border_1()
-            .border_color(ca("accent", 0.35))
+            .border_color(orbiterm_ui::hand::rim(0.35))
             .bg(c("panel"))
             .shadow(vec![BoxShadow::new(px(0.0), px(10.0), ca("deep", 0.85)).blur_radius(px(32.0))])
+            .when(hand::own(), |d| d.as_float())
             // A click beside it closes it, one inside doesn't.
             .on_click(|_, _, cx| cx.stop_propagation())
-            .child(div().text_size(u(14.0)).line_height(relative(1.35)).font_weight(FontWeight::BOLD).text_color(c("hi")).child(self.title.clone()))
+            .child(div().text_size(u(14.0)).line_height(relative(1.35)).font_weight(FontWeight::BOLD).text_color(hand::heading(c("hi"))).when(hand::own(), |d| d.text_size(u(12.0))).child(self.title.clone()))
             .child(div().mt(u(8.0)).mb(u(12.0)).text_size(u(12.5)).line_height(relative(1.45)).text_color(c("txt2")).child(t(text)))
             .children(field)
             .child(
@@ -141,7 +148,7 @@ impl Render for Ask {
             .justify_center()
             .p(u(20.0))
             .rounded(px(10.0))
-            .bg(ca("deep", 0.6))
+            .bg(if hand::own() { ca("bg", 0.72) } else { ca("deep", 0.6) })
             .font_family(sans())
             .on_click(close)
             .capture_action(|_: &Escape, window, cx| {

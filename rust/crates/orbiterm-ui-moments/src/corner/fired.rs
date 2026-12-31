@@ -12,7 +12,12 @@ const HOT: u32 = 0xff6a1a;
 const ROCKET: &str = "\u{1F680}";
 
 fn tag(text: String, light: f32) -> Tag {
-    Tag::new(tag_words(&text), hex(AMBER)).ink(hex(0x1a0d00)).glow(hex(HOT)).light(light)
+    Tag::new(tag_words(&text), hex(AMBER)).ink(hex(0x1a0d00)).glow(warm()).light(light)
+}
+
+/// What the card is lit in.
+fn warm() -> Hsla {
+    hand::either(hex(HOT), c("warn"))
 }
 
 /// `.fd-pic`: somebody's picture with the rocket on its corner; small in a row.
@@ -25,7 +30,7 @@ fn pictured(url: Option<&str>, name: &str, level: i64, small: bool, cx: &mut App
     }
     // The first of css's shadows lies on top.
     shadows.reverse();
-    Badged { side, letter, mark, out, ground: hex(0x1c0d04), shadows }.view(url, name, level, div().text_size(u(size)).child(ROCKET), cx)
+    Badged { side, letter, mark, out, ground: hex(0x1c0d04), shadows }.view(url, name, level, if hand::own() { glyphs::sign("rocket", ROCKET, if small { 8.0 } else { 16.0 }).text_color(warm()) } else { div().text_size(u(size)).child(ROCKET) }, cx)
 }
 
 /// What you call who fired: your nickname for them, else their name.
@@ -41,8 +46,8 @@ fn foot(shield: Option<AnyElement>, fire: Option<AnyElement>) -> Div {
 
 impl Corner {
     pub(super) fn fired(&self, light: f32, moments: &Entity<Moments>, cx: &mut Context<Self>) -> Face {
-        let hot = hex(HOT);
-        let look = Look::new(hot).edge([hot, hex(AMBER), hex(0xff3d1a), hot], 6.0);
+        let hot = warm();
+        let look = Look::new(hot).edge([hot, hex(AMBER), hex(0xff3d1a), hot], 6.0).loud();
         let hits = moments.read(cx).hits_face.clone();
         let Some(first) = hits.first().cloned() else { return Face { look, press: None, body: div() } };
         let shield_say = match moments.read(cx).shield_left() {
@@ -57,7 +62,7 @@ impl Corner {
     }
 
     fn one(&self, h: &Hit, shield_say: &str, light: f32, moments: &Entity<Moments>, cx: &mut Context<Self>) -> (Option<(String, Press)>, Div) {
-        let hot = hex(HOT);
+        let hot = warm();
         let (name, avatar, level, last, from) = {
             let m = moments.read(cx);
             let f = m.world.friend(&h.fid);
@@ -70,7 +75,7 @@ impl Corner {
             _ => div().child(t("messages.last.none")).into_any_element(),
         };
         let open = |fid: String| move |m: &mut Moments, cx: &mut Context<Moments>| m.open_chat_of_hit(&fid, cx);
-        let expand = notice::button("expand", t("messages.openChat"), hot, svg().data(icons::EXPAND.as_bytes()).size(u(13.0)).text_color(c("dim"))).on_click(self.act(open(h.fid.clone())));
+        let expand = notice::button("expand", t("messages.openChat"), hot, orbiterm_ui::picture(icons::EXPAND).size(u(hand::either(13.0, 16.0))).text_color(c(hand::either("dim", "txt2")))).on_click(self.act(open(h.fid.clone())));
         let shield = shield_chip(cx);
         let body = div()
             .child(head(tag(t("messages.fired.tag"), light), row(from, end(Some(h.at), vec![expand, self.close(hot)]))))
@@ -89,7 +94,7 @@ impl Corner {
     }
 
     fn many(&self, hits: &[Hit], shield_say: &str, light: f32, moments: &Entity<Moments>, cx: &mut Context<Self>) -> Div {
-        let hot = hex(HOT);
+        let hot = warm();
         let oldest = hits.iter().map(|h| h.at).min().unwrap_or_default();
         let since = whose().child(small(tp("messages.fired.since", &[("clock", &time_of_day(oldest as f64))]), light));
         let mut rows = div().flex().flex_col().pt(u(6.0)).px(u(6.0));
@@ -111,8 +116,9 @@ impl Corner {
                     .py(u(4.0))
                     .rounded(u(5.0))
                     .cursor(pointer())
-                    .when(i > 0, |d| d.border_t_1().border_color(hot.opacity(0.14)))
-                    .hover(|s| s.bg(hot.opacity(0.1)))
+                    .when(i > 0 && hand::own(), |d| d.relative().children(hand::parting()))
+                    .when(i > 0 && !hand::own(), |d| d.border_t_1().border_color(hot.opacity(0.14)))
+                    .hover(|s| s.bg(hand::either(hot.opacity(0.1), hand::touch(0.1))))
                     .aria_label(tp("messages.fired.rowAria", &[("name", &name), ("ago", &passed(h.at as f64))]))
                     .tooltip(tip(tp("messages.fired.openWith", &[("name", &name)])))
                     .on_click(self.act(move |m, cx| m.open_chat_of_hit(&fid, cx)))

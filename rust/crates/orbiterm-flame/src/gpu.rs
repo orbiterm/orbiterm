@@ -18,7 +18,8 @@ struct Uniform {
     opacity: f32,
     mask: f32,
     radius: f32,
-    pad: [f32; 3],
+    gap: f32,
+    pad: [f32; 2],
     pal: [[f32; 4]; 6],
 }
 
@@ -118,7 +119,8 @@ impl Painter {
             opacity: it.dress.opacity,
             mask: it.dress.mask,
             radius: it.dress.radius,
-            pad: [0.0; 3],
+            gap: it.dress.gap,
+            pad: [0.0; 2],
             pal,
         };
         self.gpu.queue.write_buffer(&card.buf, 0, bytemuck::bytes_of(&u));

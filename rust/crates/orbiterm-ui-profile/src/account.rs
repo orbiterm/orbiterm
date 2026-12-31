@@ -32,11 +32,12 @@ use orbiterm_cloud::xp;
 use orbiterm_ui::askbox::{self, Tone};
 use orbiterm_ui::controls;
 use orbiterm_ui::glow::glow;
+use orbiterm_ui::hand::{self, Looks};
 use orbiterm_ui::notice::light;
 use orbiterm_ui::online::{self, Online};
 use orbiterm_ui::backdrop::{BackdropExt, MENU};
 use orbiterm_ui::shape::{pointer, status_line};
-use orbiterm_ui::{self as ui, c, ca, icon, layer, mono, one_line, tip};
+use orbiterm_ui::{self as ui, c, ca, hair, icon, layer, line, mono, one_line, tip};
 use orbiterm_ui::person;
 use orbiterm_ui_messages::store::Messages;
 use orbiterm_ui_settings::kit;
@@ -256,19 +257,18 @@ impl AccountPane {
         }
         let seen = if d.current { t("account.dev.inUse") } else { d.last_seen.as_deref().and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()).map(|at| orbiterm_ui_community::common::since(at.timestamp_millis() as f64)).unwrap_or_default() };
         let id = d.id.clone();
-        div()
-            .flex()
-            .items_center()
-            .gap(u(10.0))
-            .px(u(12.0))
-            .py(u(8.0))
-            .rounded(u(8.0))
-            .border_1()
-            .border_color(ca("accent", if d.current { 0.4 } else { 0.14 }))
+        let quiet = c(hand::either("dim", "txt3"));
+        let row = div().flex().items_center().gap(u(10.0)).py(u(8.0));
+        let row = if hand::own() {
+            // The computer you sit at behind a `*`, as git marks the branch you are on.
+            row.relative().children(hand::parting()).child(div().flex_none().w(u(14.0)).text_center().text_color(c("accent")).font_weight(FontWeight::BOLD).children(d.current.then_some("*")))
+        } else {
+            let row = row.px(u(12.0)).rounded(u(8.0)).border_1().border_color(hand::rim(if d.current { 0.4 } else { 0.14 }));
             // The page has a sign for Windows only.
-            .child(div().flex_none().w(u(14.0)).text_center().text_color(c("accent-soft")).children(windows.then_some("\u{229e}")))
-            .child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(about).text_color(c("dim")).text_size(u(SMALLER))))
-            .child(div().flex_none().text_color(c("dim")).text_size(u(SMALLER)).child(seen))
+            row.child(div().flex_none().w(u(14.0)).text_center().text_color(c("accent-soft")).children(windows.then_some("\u{229e}")))
+        };
+        row.child(div().flex_1().min_w_0().child(div().text_color(c("hi")).font_weight(FontWeight::BOLD).child(name)).child(one_line(about).text_color(hand::either(quiet, c("sky"))).text_size(u(SMALLER))))
+            .child(div().flex_none().text_color(quiet).text_size(u(SMALLER)).child(seen))
             .when(!d.current, |r| {
                 let remove = cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let id = id.clone();
@@ -291,7 +291,7 @@ impl AccountPane {
             .flex_wrap()
             .items_center()
             .gap(u(8.0))
-            .child(div().px(u(8.0)).py(u(1.0)).rounded(u(9.0)).bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).child(format!("✓ {}", t("account.signedIn"))))
+            .child(div().px(u(8.0)).py(u(1.0)).rounded(u(9.0)).bg(ca("green", 0.14)).text_color(c("green")).font_weight(FontWeight::BOLD).when(hand::own(), |d| d.px_0().bg(transparent_black())).child(format!("✓ {}", t("account.signedIn"))))
             .children(a.github.as_ref().map(|g| name(icon(GITHUB, 15.0 / ui::TEXT, c("txt")).into_any_element(), g)))
             .when(a.github.is_some() && a.email.is_some(), |d| d.child(div().text_color(c("dim")).child("·")))
             .children(a.email.as_ref().map(|e| name(div().child(ENVELOPE).into_any_element(), e)));
@@ -309,6 +309,7 @@ impl AccountPane {
                 .border_1()
                 .border_color(ca("amber", 0.55))
                 .bg(ca("amber", 0.07))
+                .when(hand::own(), |d| d.border_dashed().border_color(c("amber")).bg(transparent_black()))
                 .child(div().flex_1().min_w(u(220.0)).text_color(c("txt2")).child(rich(&tp("account.hint", &[("email", &email)]), FontWeight::BOLD)))
                 .child(kit::button("hintsend", t("account.sendCode"), kit::Look::Plain, true, cx.listener(move |this, _: &ClickEvent, _, cx| this.flow.update(cx, |f, cx| f.send_code(&email, cx)))))
                 .child(kit::button("hintno", t("account.hint.no"), kit::Look::Plain, true, cx.listener(|this, _: &ClickEvent, _, cx| this.change(account::clear_hint, None, cx))))
@@ -350,10 +351,7 @@ impl AccountPane {
         let about = format!("{} · {}", t(if all { "account.danger.whatAccount" } else { "account.danger.whatData" }), t("account.danger.chatsStay"));
         let go = kit::button("delete", t(if all { "account.danger.deleteAccountBtn" } else { "account.danger.deleteDataBtn" }), kit::Look::Danger, true, |_, window, cx| delete_data(window, cx));
         Some(
-            div()
-                .mt(u(30.0))
-                .child(kit::heading(t("account.danger.title")).text_color(c("red")))
-                .child(kit::bx(vec![quiet_line(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }, about, go).into_any_element()]).border_color(ca("red", 0.4)).bg(ca("red", 0.05)))
+            kit::group_danger(t("account.danger.title"), kit::bx(vec![quiet_line(if all { "account.danger.deleteAccount" } else { "account.danger.deleteData" }, about, go).into_any_element()]))
                 .child(kit::note(div().flex().child(web("privacy")).child(" · ").child(web("terms")))),
         )
     }
