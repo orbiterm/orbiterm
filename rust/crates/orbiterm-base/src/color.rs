@@ -42,6 +42,12 @@ impl Rgb {
         Some(Rgb { r: r / 255.0, g: g / 255.0, b: b / 255.0 })
     }
 
+    /// "rgba(r, g, b, a)": the colour and how strong it is.
+    pub fn parse_rgba(s: &str) -> Option<(Rgb, f64)> {
+        let (rgb, alpha) = s.trim().strip_prefix("rgba(")?.strip_suffix(')')?.rsplit_once(',')?;
+        Some((Rgb::parse(rgb)?, alpha.trim().parse().ok()?))
+    }
+
     pub fn from_u32(n: u32) -> Rgb {
         let c = |shift: u32| f64::from((n >> shift) & 0xff) / 255.0;
         Rgb { r: c(16), g: c(8), b: c(0) }

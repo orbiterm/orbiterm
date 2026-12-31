@@ -10,6 +10,7 @@ use super::{c, ca, em, mono};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes;
+use orbiterm_term::vt::CursorShape;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod words;
@@ -62,9 +63,11 @@ pub struct Shape {
     pub id: &'static str,
     /// The theme's own font families (`--font`), the first one this computer has wins; empty: the app's usual.
     pub font: &'static [&'static str],
+    /// That font is the only one: it stands in for the system's two as well (`--font-sans`, `--font-mono`).
+    pub one_face: bool,
     pub corners: Corners,
     pub header: Header,
-    /// A light crosses the headers (`motion::sweep`); not in Emir.
+    /// A light crosses the headers (`motion::sweep`); not in Emir, LuNiZz and Marcus7z.
     pub sweep: bool,
     /// Tags in capitals.
     pub tag_upper: bool,
@@ -87,16 +90,17 @@ pub struct Shape {
     pub watermark: Option<Watermark>,
     /// A time ruler along the top bar's lower edge (Emir).
     pub ruler: bool,
-    /// No bloom behind the page, no scan lines and no vignette over it (Emir).
+    /// No bloom behind the page, no scan lines and no vignette over it (Emir, LuNiZz, Marcus7z).
     pub flat: bool,
     /// The terminals' cursor, `--cursor-style` / `--cursor-blink`: None leaves the app's.
-    pub cursor_bar: bool,
+    pub cursor: Option<CursorShape>,
     pub cursor_blink: Option<bool>,
 }
 
 pub const DEFAULT: Shape = Shape {
     id: "",
     font: &[],
+    one_face: false,
     corners: Corners::Brackets,
     header: Header::Plain,
     sweep: true,
@@ -112,7 +116,7 @@ pub const DEFAULT: Shape = Shape {
     watermark: None,
     ruler: false,
     flat: false,
-    cursor_bar: false,
+    cursor: None,
     cursor_blink: None,
 };
 
@@ -178,10 +182,24 @@ const EMIR: Shape = Shape {
     soft_lines: true,
     ruler: true,
     flat: true,
-    cursor_bar: true,
+    cursor: Some(CursorShape::Bar),
     cursor_blink: Some(false),
     ..DEFAULT
 };
+
+/// Only the ground, the font and the cursor of LuNiZz's sheet so far, not its frames, bars and icons.
+const LUNIZZ: Shape = Shape {
+    id: "lunizz",
+    font: &["Menlo", "DejaVu Sans Mono", "Cascadia Mono", "Consolas"],
+    one_face: true,
+    sweep: false,
+    flat: true,
+    cursor: Some(CursorShape::Block),
+    ..DEFAULT
+};
+
+/// Marcus7z's sheet is built on LuNiZz's.
+const MARCUS7Z: Shape = Shape { id: "marcus7z", ..LUNIZZ };
 
 /// The shape of the theme the app shows now.
 pub fn current() -> &'static Shape {
@@ -190,6 +208,8 @@ pub fn current() -> &'static Shape {
         "mur47" => &MUR47,
         "hk416" => &HK416,
         "emir" => &EMIR,
+        "lunizz" => &LUNIZZ,
+        "marcus7z" => &MARCUS7Z,
         _ => &DEFAULT,
     }
 }
@@ -240,7 +260,18 @@ pub fn ui_font() -> Option<SharedString> {
 /// The font of what is read as text (the pages' `--font-sans`): the interface font, and the system's where that is the
 /// monospaced one.
 pub fn sans() -> SharedString {
-    ui_font().unwrap_or_else(|| family_of("system"))
+    ui_font().or_else(only_face).unwrap_or_else(|| family_of("system"))
+}
+
+/// The system's own font, where a page has it whatever the interface font is (Source Control's `--ui`, the roadmap's `--read`): a
+/// theme with one face for everything has none of these.
+pub fn system() -> SharedString {
+    if current().one_face { sans() } else { family_of("system") }
+}
+
+/// The theme's font where it is the only one.
+pub(crate) fn only_face() -> Option<SharedString> {
+    current().one_face.then(|| theme_font().unwrap_or_else(|| orbiterm_term::settings::installed(super::MONO).into()))
 }
 
 /// css `font-variant-numeric: tabular-nums`: all digits as wide as each other.

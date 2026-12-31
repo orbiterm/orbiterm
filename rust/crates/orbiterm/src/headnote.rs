@@ -65,7 +65,7 @@ pub fn line(kind: Kind, main: String, rest: &str, spoken: String, width: f32) ->
     };
     let text = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(c("txt2")).child(StyledText::new(whole).with_highlights([(strong, look)]));
     let rule = |color: Hsla| div().absolute().left_0().right_0().h(cpx(1.0)).bg(color);
-    let bar = div().id(id).relative().flex().flex_none().items_center().w_full().px(cpx(12.0)).bg(ground).font_family(shape::family_of("system")).text_size(cpx(12.0)).aria_label(SharedString::from(spoken));
+    let bar = div().id(id).relative().flex().flex_none().items_center().w_full().px(cpx(12.0)).bg(ground).font_family(shape::system()).text_size(cpx(12.0)).aria_label(SharedString::from(spoken));
     let bar = if cfg!(windows) {
         bar.gap(cpx(10.0)).min_h(cpx(34.0)).py(cpx(6.0)).child(icon).child(text.whitespace_nowrap())
     } else {

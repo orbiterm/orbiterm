@@ -500,7 +500,7 @@ impl Menu {
                 .into_any_element(),
             Item::Separator if self.chat.is_some() => div().w_full().h(px(1.0)).my(em(4.0 / TEXT)).bg(ca("dim2", 0.9)).into_any_element(),
             // `.pn-ctx hr`: 4 px above and below, the soft line.
-            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(ca("accent", 0.13)).into_any_element(),
+            Item::Separator if self.panel => div().w_full().h(px(1.0)).my(cpx(4.0)).bg(super::hair()).into_any_element(),
             Item::Separator => div().h(px(1.0)).my(em(0.35)).bg(ca("accent", 0.18)).into_any_element(),
             Item::Action { .. } => self.action(i, item, sub, cx),
             Item::Choice { .. } => self.choice(i, item, sub, cx),

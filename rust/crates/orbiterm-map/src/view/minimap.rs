@@ -89,7 +89,7 @@ impl MapView {
             .w(pt(128.0))
             .h(pt(88.0))
             .border_1()
-            .border_color(ca("accent", 0.32))
+            .border_color(orbiterm_ui::line())
             .bg(ca("bg", 0.74))
             .overflow_hidden()
             .cursor(CursorStyle::Crosshair);

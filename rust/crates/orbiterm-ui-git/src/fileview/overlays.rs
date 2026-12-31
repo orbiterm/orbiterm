@@ -17,7 +17,7 @@ impl FileView {
                 .py(u(3.0))
                 .rounded(u(5.0))
                 .border_1()
-                .border_color(ca("accent", 0.32))
+                .border_color(orbiterm_ui::line())
                 .cursor_pointer()
                 .hover(|s| s.border_color(c("accent")))
                 .child(label)

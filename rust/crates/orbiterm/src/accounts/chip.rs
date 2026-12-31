@@ -33,7 +33,7 @@ fn circle(m: &AcctMark, side: f32, letter: f32, ink: Hsla) -> Div {
         .size(cpx(side))
         .rounded_full()
         .bg(color(m))
-        .font_family(shape::family_of("system"))
+        .font_family(shape::system())
         .text_size(cpx(letter))
         .line_height(relative(1.0))
         .font_weight(FontWeight::EXTRA_BOLD)
@@ -125,7 +125,7 @@ fn words(state: &AcctChipState, hue: Hsla, narrow: bool) -> Vec<AnyElement> {
     let line = |strength: f32| div().flex_none().w(cpx(1.0)).h(cpx(if windows { 10.0 } else { 12.0 })).bg(hue.opacity(strength)).into_any_element();
     if let Some(to) = &state.pending {
         let (ink, late) = if windows { (c("txt2"), c("txt2")) } else { (c("txt"), white().opacity(0.55)) };
-        let next = div().flex().flex_none().items_center().gap(cpx(if windows { 4.0 } else { 5.0 })).when(windows, |d| d.font_weight(FontWeight::MEDIUM)).when(!windows, |d| d.font_family(shape::family_of("system")));
+        let next = div().flex().flex_none().items_center().gap(cpx(if windows { 4.0 } else { 5.0 })).when(windows, |d| d.font_weight(FontWeight::MEDIUM)).when(!windows, |d| d.font_family(shape::system()));
         let next = next
             .child(marks::CLOCK.draw(cut(11.0, FontWeight::NORMAL, 11.0, 1.4), color(to)))
             .child(div().text_color(ink).child("\u{2192}"))

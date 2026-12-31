@@ -26,7 +26,7 @@ pub(super) fn quick(sign: &'static str, input: &Entity<InputState>, rows: impl I
         .max_w(pt(600.0))
         .bg(c("code-bg"))
         .text_color(widget_fg())
-        .font_family(shape::family_of("system"))
+        .font_family(shape::system())
         .text_size(pt(13.0))
         .line_height(pt(ROW_H))
         .occlude()

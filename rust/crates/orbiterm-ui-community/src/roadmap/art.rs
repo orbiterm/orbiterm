@@ -46,7 +46,7 @@ pub const TICK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 
 /// The roadmap's `--read`: the system's font, whatever the interface's is.
 pub fn read_font() -> SharedString {
-    orbiterm_ui::shape::family_of("system")
+    orbiterm_ui::shape::system()
 }
 
 /// A size in the web page's pixels, in em of the app's text (12.5 px), so it grows with the text setting.

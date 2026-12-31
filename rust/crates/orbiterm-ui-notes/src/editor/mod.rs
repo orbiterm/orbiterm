@@ -749,8 +749,9 @@ impl NoteEditor {
 impl Render for NoteEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let u = Self::unit(window);
-        if (u - self.unit).abs() > 0.001 {
-            self.unit = u;
+        let family = if orbiterm_ui::shape::current().one_face { orbiterm_ui::shape::sans() } else { ".SystemUIFont".into() };
+        if (u - self.unit).abs() > 0.001 || family != self.family {
+            (self.unit, self.family) = (u, family);
             self.guess_all();
         }
         if (self.scroll_y() - self.seen_at).abs() > 0.1 {

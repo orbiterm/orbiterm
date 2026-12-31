@@ -156,7 +156,7 @@ fn count(n: usize, grown: f32) -> Div {
         .bg(c("accent"))
         .text_color(c("ink"))
         // `--ui`: the system's own font, whatever the app's text is in.
-        .font_family(if cfg!(windows) { "Segoe UI" } else { ".SystemUIFont" })
+        .font_family(ui::shape::system())
         .text_size(of(9.0))
         .line_height(of(16.0))
         .text_center()

@@ -213,7 +213,7 @@ impl DiffPane {
                 .h(cpx(20.0))
                 .bg(black().opacity(0.25))
                 .text_color(c("dim"))
-                .font_family(orbiterm_ui::shape::family_of("system"))
+                .font_family(orbiterm_ui::shape::system())
                 .text_size(u(12.0))
                 .line_height(cpx(20.0))
                 .child(if *n > 0 { tp("git.ed.hidden", &[("count", &n.to_string())]) } else { "\u{22EF}".to_string() })

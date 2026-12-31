@@ -23,12 +23,12 @@ pub fn code_size() -> f32 {
 /// The page's lines, as high as its font asks (`line-height: normal`).
 pub fn line_height() -> DefiniteLength {
     let size = cpx(13.0);
-    relative(orbiterm_ui::line::tall(&orbiterm_ui::shape::family_of("system"), size) / size)
+    relative(orbiterm_ui::line::tall(&orbiterm_ui::shape::system(), size) / size)
 }
 
 /// The same for a text of another size.
 pub fn line_of(css_px: f32) -> Pixels {
-    orbiterm_ui::line::normal(&orbiterm_ui::shape::family_of("system"), css_px)
+    orbiterm_ui::line::normal(&orbiterm_ui::shape::system(), css_px)
 }
 
 /// Where the code sits: the terminals' background and text.

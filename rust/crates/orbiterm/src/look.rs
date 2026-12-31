@@ -16,12 +16,11 @@ pub fn apply() {
         font_family: if has_font(&family) { family } else { crate::ui::mono().into() },
         font_size: TerminalSize::current() as f32,
         // The theme's cursor when it asks for one, else the user's own of iTerm2.
-        cursor: match iterm.as_ref().map(|l| l.cursor.shape) {
-            _ if theme.cursor_bar => CursorShape::Bar,
+        cursor: theme.cursor.unwrap_or_else(|| match iterm.as_ref().map(|l| l.cursor.shape) {
             Some(termlook::CursorShape::Bar) => CursorShape::Bar,
             Some(termlook::CursorShape::Underline) => CursorShape::Underline,
             _ => CursorShape::Block,
-        },
+        }),
         cursor_blink: theme.cursor_blink.unwrap_or_else(|| iterm.as_ref().is_none_or(|l| l.cursor.blink)),
     };
     settings::set(look);

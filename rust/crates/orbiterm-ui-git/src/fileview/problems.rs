@@ -171,7 +171,7 @@ impl FileView {
                 .border_1()
                 .border_color(ca("accent", 0.27))
                 .bg(look::code_bg())
-                .font_family(shape::family_of("system"))
+                .font_family(shape::system())
                 .text_color(fg)
                 .on_hover(cx.listener(|this, over: &bool, window, cx| {
                     if !over {
@@ -230,7 +230,7 @@ impl FileView {
             .occlude()
             .border_y_1()
             .border_color(color)
-            .font_family(shape::family_of("system"))
+            .font_family(shape::system())
             .text_size(u(13.0))
             .line_height(u(24.0))
             .text_color(look::code_fg())

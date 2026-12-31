@@ -33,7 +33,7 @@ fn ticker(hub: &Hub) -> impl IntoElement {
     let items = hub.state.as_ref().map(|s| s.ticker.clone()).unwrap_or_default();
     let (run, err) = (items.iter().filter(|t| t.st == "run").count(), items.iter().filter(|t| t.st == "err").count());
     // Emir's are slices on a track, and its words small capitals.
-    let track = shape::current().flat;
+    let track = shape::current().numbered;
     let label = |text: String| {
         let words = div().flex_none().text_color(c("dim2"));
         if track { words.text_size(em(0.72)).child(shape::spaced(&shape::upper(&text), 0.1)) } else { words.text_size(em(0.85)).child(text) }

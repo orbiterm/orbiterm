@@ -31,7 +31,7 @@ fn h4(text: impl Into<SharedString>) -> Div {
 
 /// The sheet's rounded box.
 fn card() -> Div {
-    div().rounded(p(10.0)).bg(ca("accent", 0.035)).shadow(edge(ca("accent", 0.13)))
+    div().rounded(p(10.0)).bg(ca("accent", 0.035)).shadow(edge(orbiterm_ui::hair()))
 }
 
 /// A step of "how to hand it in", its number on the left.
@@ -45,7 +45,7 @@ fn step(n: usize, body: Div) -> Div {
         .text_color(c("hi"))
         .text_size(p(13.0))
         .line_height(relative(1.5))
-        .when(n > 1, |d| d.border_t_1().border_color(ca("accent", 0.13)))
+        .when(n > 1, |d| d.border_t_1().border_color(orbiterm_ui::hair()))
         .child(div().absolute().left_0().top(p(10.0)).size(p(19.0)).rounded_full().flex().items_center().justify_center().bg(ca("accent", 0.14)).text_color(c("txt2")).text_size(p(11.0)).font_weight(FontWeight::BOLD).child(n.to_string()))
         .child(body)
 }
@@ -71,7 +71,7 @@ fn rise(id: impl Into<ElementId>, ms: u64, sheet: impl IntoElement) -> AnyElemen
 /// Rows in one rounded box, a hairline between them.
 fn group(rows: Vec<Div>) -> Div {
     card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| {
-        r.ml(p(12.0)).pr(p(12.0)).py(p(9.0)).min_h(p(40.0)).flex().items_center().text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.45)).when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.13)))
+        r.ml(p(12.0)).pr(p(12.0)).py(p(9.0)).min_h(p(40.0)).flex().items_center().text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.45)).when(i > 0, |d| d.border_t_1().border_color(orbiterm_ui::hair()))
     }))
 }
 
@@ -211,7 +211,7 @@ impl Roadmap {
                     .when(!it.why.is_empty(), |d| d.child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(it.why.clone())))
                     .child(inner),
             )
-            .children(foot.map(|f| div().flex_none().px(p(side)).pt(p(14.0)).pb(p(18.0)).border_t_1().border_color(ca("accent", 0.13)).child(f)))
+            .children(foot.map(|f| div().flex_none().px(p(side)).pt(p(14.0)).pb(p(18.0)).border_t_1().border_color(orbiterm_ui::hair()).child(f)))
     }
 
     fn person(&mut self, it: &Job, name: String, sub: String, cx: &mut Context<Self>) -> Div {
@@ -447,7 +447,7 @@ impl Roadmap {
                     ups_note(t("build.ups.empty"), None::<Div>).into_any_element()
                 } else {
                     let rows = list.iter().map(|u| self.update_item(u, cx)).collect::<Vec<_>>();
-                    card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |d| d.border_t_1().border_color(ca("accent", 0.13)))).collect::<Vec<_>>()).into_any_element()
+                    card().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, r)| r.when(i > 0, |d| d.border_t_1().border_color(orbiterm_ui::hair()))).collect::<Vec<_>>()).into_any_element()
                 }
             }
             (id, Ups::Failed) if *id == it.id => {
@@ -558,7 +558,7 @@ impl Roadmap {
                     .py(p(9.0))
                     .rounded(p(8.0))
                     .border_1()
-                    .border_color(if self.writing { c("accent") } else { ca("accent", 0.13) })
+                    .border_color(if self.writing { c("accent") } else { orbiterm_ui::hair() })
                     .bg(black().opacity(0.35))
                     .text_size(p(13.0))
                     .line_height(relative(1.5))

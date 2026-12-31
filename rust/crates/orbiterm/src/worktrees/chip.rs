@@ -185,7 +185,7 @@ pub fn button(f: &Facts, cx: &mut App) -> Option<AnyElement> {
             open_menu(&session, &top, at, window, cx);
         })
         .child(lit(marks::DOWN, 9.0, FontWeight::SEMIBOLD, 2.0, "ship-more"));
-    let whole = div().relative().flex().flex_none().items_center().h(cpx(24.0)).whitespace_nowrap().font_family(shape::family_of("system")).text_size(cpx(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(soft);
+    let whole = div().relative().flex().flex_none().items_center().h(cpx(24.0)).whitespace_nowrap().font_family(shape::system()).text_size(cpx(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(soft);
     // Only the Mac's has a line between the two parts.
     let line = (!cfg!(windows)).then(|| div().flex_none().w(cpx(1.0)).h(cpx(22.0)).bg(ca("accent", 0.5)));
     Some(whole.child(main).children(line).child(more).child(marks::edge(6.0, c("accent"))).into_any_element())

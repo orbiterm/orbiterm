@@ -89,7 +89,7 @@ pub fn spread<T: Styled>(text: T, x: f32, line: f32, more: f32, css: f32) -> T {
 }
 
 pub fn sans() -> SharedString {
-    shape::family_of("system")
+    shape::system()
 }
 
 /// A stronger hairline, for what can be pressed.

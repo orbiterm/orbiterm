@@ -574,7 +574,7 @@ impl MapView {
             .items_center()
             .justify_center()
             .border_1()
-            .border_color(ca("accent", 0.32))
+            .border_color(orbiterm_ui::line())
             .bg(ca("bg", 0.82))
             .text_color(c("accent-soft"))
             .text_size(pt(12.0))

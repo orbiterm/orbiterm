@@ -111,7 +111,7 @@ pub(super) fn markdown_style(below: Pixels) -> TextViewStyle {
         line_height: if cfg!(target_os = "macos") { cpx(height).floor() } else { cpx(height) },
         strong: hi,
         stripe: ca("accent", 0.04),
-        key: StyleRefinement::default().font_family(look::code_font()).text_size(u(14.0 * 0.85)).px(u(5.0)).py(u(1.0)).border_1().border_color(ca("accent", 0.32)).rounded(u(4.0)),
+        key: StyleRefinement::default().font_family(look::code_font()).text_size(u(14.0 * 0.85)).px(u(5.0)).py(u(1.0)).border_1().border_color(orbiterm_ui::line()).rounded(u(4.0)),
     };
     let code = 14.0 * 0.9;
     TextViewStyle::default()
@@ -134,7 +134,7 @@ pub(super) fn markdown_style(below: Pixels) -> TextViewStyle {
         .with_code_block(StyleRefinement::default().px(u(14.0)).py(u(12.0)).rounded(u(6.0)).font_family(look::code_font()).text_size(px(look::code_size())))
         .with_inline_code(HighlightStyle { background_color: Some(ca("accent", 0.1)), ..Default::default() })
         .with_inline_code_style(StyleRefinement::default().font_family(look::code_font()).text_size(u(code)).px(u(code * 0.35)).py(u(code * 0.15)).rounded(u(4.0)))
-        .with_blockquote_style(StyleRefinement::default().border_l(u(3.0)).border_color(ca("accent", 0.32)).px(u(14.0)))
+        .with_blockquote_style(StyleRefinement::default().border_l(u(3.0)).border_color(orbiterm_ui::line()).px(u(14.0)))
         .with_table_cell(StyleRefinement::default().px(u(12.0)).py(u(5.0)))
         .with_table_head(StyleRefinement::default().font_weight(FontWeight::SEMIBOLD).text_color(hi))
 }
@@ -228,7 +228,7 @@ impl FileView {
             .flex()
             .justify_center()
             .overflow_hidden()
-            .font_family(shape::family_of("system"))
+            .font_family(shape::system())
             .text_size(u(14.0))
             .line_height(relative(1.6))
             .text_color(look::code_fg())

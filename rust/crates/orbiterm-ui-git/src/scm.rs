@@ -317,7 +317,7 @@ impl Render for SourceControl {
             .flex_col()
             .gap(cpx(8.0))
             .text_color(c("txt"))
-            .font_family(orbiterm_ui::shape::family_of("system"))
+            .font_family(orbiterm_ui::shape::system())
             .text_size(u(13.0))
             .line_height(look::line_height())
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {

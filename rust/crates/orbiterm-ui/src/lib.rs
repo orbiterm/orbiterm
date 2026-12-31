@@ -134,8 +134,12 @@ pub fn mono() -> SharedString {
 }
 
 /// The pages' `--font-mono` (`ui-monospace`): the system's monospaced font whatever the theme or the interface font is (small
-/// figures, chips, dates). On the Mac that is SF Mono, which the system keeps under this name and in no list of fonts.
+/// figures, chips, dates). On the Mac that is SF Mono, which the system keeps under this name and in no list of fonts. A theme with
+/// one face for everything has its own here too.
 pub fn sysmono() -> SharedString {
+    if let Some(f) = shape::only_face() {
+        return f;
+    }
     if cfg!(target_os = "macos") { ".AppleSystemUIFontMonospaced".into() } else { orbiterm_term::settings::installed(&["SF Mono", "JetBrains Mono", "Cascadia Mono", "Consolas"]).into() }
 }
 
@@ -144,14 +148,22 @@ pub fn plain_hint() -> Hsla {
     if cfg!(target_os = "macos") { rgb(0xa9a9a9).into() } else { rgb(0x757575).into() }
 }
 
-/// The hairline between two parts of a panel.
-pub fn hair() -> Hsla {
-    ca("accent", 0.13)
+/// The theme's own line colour, or the accent at the strength `usual`.
+fn ruled(token: &str, usual: f32) -> Hsla {
+    match themes::current().rgba(token) {
+        Some((c, a)) => Rgba { r: c.r as f32, g: c.g as f32, b: c.b as f32, a: a as f32 }.into(),
+        None => ca("accent", usual),
+    }
 }
 
-/// A frame around a panel or a control.
+/// The hairline between two parts of a panel (`--line-soft`).
+pub fn hair() -> Hsla {
+    ruled("line-soft", 0.13)
+}
+
+/// A frame around a panel or a control (`--line`).
 pub fn line() -> Hsla {
-    ca("accent", 0.32)
+    ruled("line", 0.32)
 }
 
 /// An icon in the text's colour, as tall as `size` em.

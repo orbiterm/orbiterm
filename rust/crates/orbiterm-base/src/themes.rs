@@ -28,6 +28,8 @@ pub struct Theme {
     pub spec: ThemeSpec,
     pub tokens: BTreeMap<String, String>,
     colors: HashMap<String, Rgb>,
+    /// The see-through ones, "rgba(..)" (a theme's own `--line`, `--line-soft`).
+    sheer: HashMap<String, (Rgb, f64)>,
 }
 
 impl Theme {
@@ -48,12 +50,18 @@ impl Theme {
                 }
             }
         }
-        Theme { spec, tokens, colors }
+        let sheer = tokens.iter().filter_map(|(k, v)| Some((k.trim_start_matches("--").to_owned(), Rgb::parse_rgba(v)?))).collect();
+        Theme { spec, tokens, colors, sheer }
     }
 
     /// A token's colour, without its dashes ("accent"). One that is missing shows as magenta, so it is seen.
     pub fn rgb(&self, token: &str) -> Rgb {
         self.colors.get(token).copied().unwrap_or(Rgb { r: 1.0, g: 0.0, b: 1.0 })
+    }
+
+    /// A see-through colour of the theme's own and how strong it is; None where the theme sets none.
+    pub fn rgba(&self, token: &str) -> Option<(Rgb, f64)> {
+        self.sheer.get(token).copied()
     }
 
     /// The 16 ANSI colours (normal 0-7, bright 8-15).
