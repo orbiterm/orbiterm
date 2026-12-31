@@ -110,6 +110,9 @@ pub struct SessionState {
     pub started: f64,
 }
 
+/// How long after a start the AI may take to show under the shell (ms).
+pub const AI_SHOWS: f64 = 15_000.0;
+
 /// The live AI nearest the session's shell, as its brief says.
 pub struct NearestBrief {
     /// Claude's session id, or the live id of another tool ("ai:<pid>:<start>").
@@ -147,8 +150,8 @@ pub fn inspect(state: &mut SessionState, nearest: Option<&NearestBrief>, tool_ru
     if let Some((tool, _)) = &state.ai {
         if tool_runs(*tool) {
             state.ai_seen = true;
-        } else if state.ai_seen || now - state.started > 15_000.0 {
-            // It quit (or never started): not resumed. (Right after a start, the AI takes a moment to show under the shell.)
+        } else if state.ai_seen || now - state.started > AI_SHOWS {
+            // It quit (or never started): not resumed.
             state.ai = None;
             state.ai_seen = false;
         }

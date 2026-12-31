@@ -1,6 +1,11 @@
 //! Opening, following, taking over, ending and deleting chats from the main window.
 use super::*;
 use crate::workspace::{Along, Card, end_ai};
+use orbiterm_model::session::AI_SHOWS;
+use orbiterm_term::Session;
+use std::cell::OnceCell;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
 
 /// The other copy of the app whose terminal a process runs in, by the name its sessions start with.
 pub(super) fn other_orbiterm(pid: i32) -> Option<String> {
@@ -20,6 +25,12 @@ pub(super) fn other_orbiterm(pid: i32) -> Option<String> {
         cur = proc::parent(cur).filter(|p| *p > 1)?;
     }
     None
+}
+
+/// A saved chat on its way back: the terminal it is resumed in, once that is there, and what forgets it.
+pub(super) struct Resuming {
+    terminal: Rc<OnceCell<Weak<Session>>>,
+    _until: Task<()>,
 }
 
 impl MainWindow {
@@ -54,17 +65,35 @@ impl MainWindow {
                     desk::show(&name, window, cx);
                 }
             }
-            OpenPlan::Start { cwd, args, title, account, origin_pid, .. } => {
+            OpenPlan::Start { cwd, args, session_id, title, account, origin_pid } => {
+                if session_id.as_ref().is_some_and(|id| self.resumes(id, window, cx)) {
+                    return;
+                }
+                let terminal = Rc::new(OnceCell::new());
+                let given = terminal.clone();
                 let from = origin_pid.and_then(outside::original);
                 let started = self.start(&cwd, Some(args), &account, window, cx, move |name, _, cx| {
                     desk::call(name, title, cx);
+                    if let Some(session) = session::named(name) {
+                        let _ = given.set(Arc::downgrade(&session));
+                    }
                     if let Some(from) = from
                         && let Some(view) = desk::view_of(name, cx)
                     {
                         outside::copied(view.entity_id(), from, cx);
                     }
                 });
-                started.detach();
+                let Some(id) = session_id else { return started.detach() };
+                let (key, opened) = (id.clone(), terminal.clone());
+                let until = cx.spawn(async move |this, cx| {
+                    started.await;
+                    // Its shell runs: the engine says by itself that the chat is live once the AI shows there.
+                    if opened.get().and_then(Weak::upgrade).is_some_and(|s| !s.failed()) {
+                        cx.background_executor().timer(Duration::from_millis(AI_SHOWS as u64)).await;
+                    }
+                    let _ = this.update(cx, |this, _| this.resuming.remove(&key));
+                });
+                self.resuming.insert(id, Resuming { terminal, _until: until });
             }
             OpenPlan::FolderMissing { text, .. } => {
                 come_up(window, false, cx);
@@ -96,6 +125,15 @@ impl MainWindow {
                 });
             }
         }
+    }
+
+    /// Whether this chat is on its way back already (a double click, or a press while it takes long): its terminal comes to the
+    /// front, once there is one. Two terminals would write to one conversation.
+    fn resumes(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(r) = self.resuming.get(id) else { return false };
+        let Some(terminal) = r.terminal.get() else { return true };
+        // One that failed or ended meanwhile is in nobody's way.
+        terminal.upgrade().is_some_and(|s| !s.failed() && !s.finished() && desk::show(&s.name(), window, cx))
     }
 
     /// A chat that runs in another terminal goes on here: its Claude is asked to end first, so two never write to one

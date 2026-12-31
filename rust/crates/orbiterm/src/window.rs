@@ -36,6 +36,7 @@ use orbiterm_ui_messages::banner::RequestBanner;
 use orbiterm_ui_messages::store::Messages;
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -347,6 +348,8 @@ pub struct MainWindow {
     title: String,
     /// The window's edge is red for a moment: a chat began to need the user. Which time it is, and what ends it.
     edge: Option<(usize, Task<()>)>,
+    /// The saved chats on their way back, by conversation.
+    resuming: HashMap<String, Resuming>,
     /// Where the workspace was drawn last.
     room: std::rc::Rc<Cell<Bounds<Pixels>>>,
     /// In one column (`frame.rs`): how far the page is scrolled, and how tall the top bar is there.
@@ -382,7 +385,7 @@ impl MainWindow {
         let subs = Self::listen(&workspace, &chats, window, cx);
         Self::bring_back(window, cx);
         let booted = hub.read(cx).state.is_some();
-        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle: window.window_handle(), keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
+        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle: window.window_handle(), keeper: Keeper::default(), title: String::new(), edge: None, resuming: HashMap::new(), moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
     }
 
     /// The tabs of the last time, read off the window's thread and opened after its first picture.
