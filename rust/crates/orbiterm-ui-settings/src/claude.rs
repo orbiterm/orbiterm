@@ -9,6 +9,7 @@ use gpui::*;
 use gpui_base::input::{Input, InputEvent, InputState};
 use orbiterm_base::{prefs, t, tp};
 use orbiterm_model::accounts::{ClaudeAccounts, HUES};
+use orbiterm_notes::helpers;
 use orbiterm_notes::mcp::{self, connect};
 use crate::acct_menu::{AcctMenu, Row as AcctRow};
 use std::{cell::RefCell, rc::Rc};
@@ -130,9 +131,9 @@ fn sign_in(id: String, window: &mut Window, cx: &mut App) {
     cx.default_global::<SignIns>().0.insert(id, wait);
 }
 
-/// The names the notes server and the chats' server have in the AIs' settings: a new account gets them too.
+/// The names Orbiterm's servers have in the AIs' settings: a new account gets them too.
 fn server_names(cx: &App) -> Vec<String> {
-    host(cx).mcp().map(|c| vec![c.server_name(), c.notes_name()]).unwrap_or_default()
+    host(cx).mcp().map(|c| c.names().to_vec()).unwrap_or_default()
 }
 
 /// Windows: without Claude Code there is no sign-in, and no account to leave behind. The Mac's login shell finds it by itself.
@@ -541,12 +542,12 @@ impl SettingsPage {
         self.acct.mcp_error = None;
         cx.notify();
         let version = host(cx).app_version();
-        let names = [config.server_name(), config.notes_name()];
+        let names = config.names();
         let (tx, rx) = async_channel::bounded(1);
         match way {
             Way::Code => connect::connect_code(&config, move |ok| {
                 if ok {
-                    ClaudeAccounts::sync_mcp(&[&names[0], &names[1]]);
+                    ClaudeAccounts::sync_mcp(&names.each_ref().map(String::as_str));
                 }
                 let _ = tx.send_blocking(if ok { Ok(None) } else { Err("code_refused") });
             }),
@@ -627,6 +628,9 @@ impl SettingsPage {
         if now != "off" {
             out.push((30, self.connect_group(cx).into_any_element()));
         }
+        let each_other = kit::pref(helpers::KEY, true, true, t("settings.helpers.tip"));
+        let each_other = kit::line(t("settings.helpers"), t("settings.helpers.hint"), each_other).into_any_element();
+        out.push((35, kit::group(t("settings.g.helpers"), vec![each_other]).into_any_element()));
         let notes = kit::sentence("mcp-notes", &t("settings.mcp.notesNote"), &[("link", t("settings.notesAi"))], |_, window, cx| {
             crate::close_settings(window, cx);
             host(cx).open_notes_ai(window, cx);

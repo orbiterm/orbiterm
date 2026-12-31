@@ -10,7 +10,7 @@ mod sys;
 
 pub use sys::{all, arguments, children, cwd, environment_variable, footprint, foreground_group, info, listening_ports, name, parent, path};
 #[cfg(target_os = "macos")]
-pub use sys::hang_up;
+pub use sys::{hang_up, open_files};
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};

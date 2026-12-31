@@ -9,8 +9,9 @@ impl State {
             return;
         }
         // Claude quit (Ctrl+C, /exit, its terminal closed): the chat leaves the dashboard now, its planet blowing up.
-        // Its window still hears that it ended, and it comes back if the conversation is resumed.
-        if !s.live && s.ended_at > 0.0 {
+        // Its window still hears that it ended, and it comes back if the conversation is resumed. The same for one that had ended before
+        // the app started (no process of it was ever seen).
+        if !s.live && (s.ended_at > 0.0 || Self::status_of(s, now) == "ended") {
             if now - s.t.last_ts >= 30.0 * MIN {
                 return;
             }
@@ -100,6 +101,9 @@ impl State {
             tab: s.host_tab.clone(),
             last: s.t.last.clone(),
             conv_id: None,
+            helper_of: None,
+            helper_start: false,
+            helping: false,
         });
         let mut brief = self.claude_brief(s, status, host, now);
         brief.spark = spark;
@@ -134,7 +138,7 @@ impl State {
         brief.tools = s.t.tools;
         brief.web = s.t.web;
         brief.errors = s.t.errors;
-        brief.status_since = s.ended_at;
+        brief.status_since = if s.ended_at > 0.0 { s.ended_at } else { s.t.last_ts };
         brief
     }
 

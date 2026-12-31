@@ -1,5 +1,6 @@
 //! The terminal's text, row by row.
 use super::*;
+use orbiterm_base::screen::{Behind, Look, Screen};
 
 pub(super) const MAX_TERMINAL_ROWS: u64 = 128;
 
@@ -43,6 +44,51 @@ pub(super) fn cell_grapheme(reference: &GhosttyGridRef) -> String {
             buffer.into_iter().take(len).filter_map(char::from_u32).collect()
         }
         _ => String::new(),
+    }
+}
+
+fn look(at: &GhosttyGridRef) -> Look {
+    let mut cell: GhosttyCell = Default::default();
+    let mut style = GhosttyStyle { size: std::mem::size_of::<GhosttyStyle>(), ..Default::default() };
+    let mut width = GHOSTTY_CELL_WIDE_NARROW;
+    let mut content = GHOSTTY_CELL_CONTENT_CODEPOINT;
+    // SAFETY: each question gets a place of the type its answer has; a colour's tag says which of its values is there.
+    unsafe {
+        ghostty_grid_ref_cell(at, &mut cell);
+        ghostty_grid_ref_style(at, &mut style);
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_WIDE, &mut width as *mut _ as *mut c_void);
+        ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &mut content as *mut _ as *mut c_void);
+        // A row erased in a colour keeps it in the cells themselves.
+        let behind = match content {
+            GHOSTTY_CELL_CONTENT_BG_COLOR_PALETTE => {
+                let mut n: GhosttyColorPaletteIndex = 0;
+                ghostty_cell_get(cell, GHOSTTY_CELL_DATA_COLOR_PALETTE, &mut n as *mut _ as *mut c_void);
+                Some(Behind::Palette(n))
+            }
+            GHOSTTY_CELL_CONTENT_BG_COLOR_RGB => {
+                let mut c = GhosttyColorRgb::default();
+                ghostty_cell_get(cell, GHOSTTY_CELL_DATA_COLOR_RGB, &mut c as *mut _ as *mut c_void);
+                Some(Behind::Colour(c.r, c.g, c.b))
+            }
+            _ => match style.bg_color.tag {
+                GHOSTTY_STYLE_COLOR_PALETTE => Some(Behind::Palette(style.bg_color.value.palette)),
+                GHOSTTY_STYLE_COLOR_RGB => {
+                    let c = style.bg_color.value.rgb;
+                    Some(Behind::Colour(c.r, c.g, c.b))
+                }
+                _ => None,
+            },
+        };
+        let blank = matches!(width, GHOSTTY_CELL_WIDE_SPACER_HEAD | GHOSTTY_CELL_WIDE_SPACER_TAIL) || style.invisible;
+        let fg = style.fg_color;
+        Look {
+            text: if blank { String::new() } else { cell_grapheme(at) },
+            dim: style.faint,
+            inverse: style.inverse,
+            grey: fg.tag == GHOSTTY_STYLE_COLOR_PALETTE && fg.value.palette == 8,
+            plain: fg.tag == GHOSTTY_STYLE_COLOR_NONE,
+            behind,
+        }
     }
 }
 
@@ -114,6 +160,23 @@ impl Vt {
             }
         }
         text
+    }
+
+    /// The screen as the program drew it, wherever the user has scrolled.
+    pub fn screen(&self) -> Screen {
+        let rows = (0..u32::from(self.rows)).map(|y| self.look_row(y)).collect();
+        let (x, y) = self.cursor_cell();
+        Screen { rows, cols: usize::from(self.cols), cursor: (usize::from(x), usize::from(y)), takes_paste: self.mode(BRACKETED_PASTE) }
+    }
+
+    fn look_row(&self, y: u32) -> Vec<Look> {
+        let Some(mut at) = self.grid_ref(GHOSTTY_POINT_TAG_ACTIVE, 0, y) else { return Vec::new() };
+        (0..self.cols)
+            .map(|x| {
+                at.x = x;
+                look(&at)
+            })
+            .collect()
     }
 
     pub(super) fn text_row(&self, y: u32) -> Option<TextRow> {

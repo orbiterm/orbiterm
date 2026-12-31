@@ -136,6 +136,11 @@ impl Desk {
         out
     }
 
+    /// The window, the tabs and the terminal a session is in.
+    fn holding(&self, name: &str, cx: &App) -> Option<(AnyWindowHandle, Entity<Workspace>, EntityId)> {
+        self.places.iter().find_map(|p| Some((p.window, p.workspace.clone(), p.workspace.read(cx).by_session(name, cx)?)))
+    }
+
     fn of(&self, workspace: &Entity<Workspace>) -> Option<AnyWindowHandle> {
         self.places.iter().find(|p| p.workspace == *workspace).map(|p| p.window)
     }
@@ -158,13 +163,18 @@ impl Desk {
 
 /// Does something with the terminal of this session, in the window it is in. False: it is none of ours.
 pub fn with(name: &str, window: &mut Window, cx: &mut App, f: impl FnOnce(&mut Workspace, EntityId, &mut Window, &mut Context<Workspace>)) -> bool {
-    let found = Desk::global(cx).read(cx).places.iter().find_map(|p| Some((p.window, p.workspace.clone(), p.workspace.read(cx).by_session(name, cx)?)));
-    let Some((place, workspace, id)) = found else { return false };
+    let Some((place, workspace, id)) = Desk::global(cx).read(cx).holding(name, cx) else { return false };
     if place == window.window_handle() {
         workspace.update(cx, |w, cx| f(w, id, window, cx));
         return true;
     }
     place.update(cx, |_, window, cx| workspace.update(cx, |w, cx| f(w, id, window, cx))).is_ok()
+}
+
+/// Does something with the terminal of this session, wherever it is, from where no window is being updated.
+pub fn at<T>(name: &str, cx: &mut App, f: impl FnOnce(&mut Workspace, EntityId, &mut Window, &mut Context<Workspace>) -> T) -> Option<T> {
+    let (place, workspace, id) = Desk::global(cx).read(cx).holding(name, cx)?;
+    place.update(cx, |_, window, cx| workspace.update(cx, |w, cx| f(w, id, window, cx))).ok()
 }
 
 /// A window in Windows' Window menu: one on the screen, or a closed one, by a session that runs on in it.

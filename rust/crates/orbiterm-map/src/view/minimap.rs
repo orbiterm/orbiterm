@@ -55,7 +55,7 @@ impl MapView {
         }
         prims.push(Prim::Poly(circle(cx0, cy0, 3.2), col(w.pal.accent, 1.0)));
         for n in &w.sessions {
-            if n.dying != 0.0 || n.home_kind != Some(HomeKind::Orbit) || !n.visible {
+            if n.dying != 0.0 || n.fam.parked || !n.visible {
                 continue;
             }
             prims.push(Prim::Poly(circle(cx0 + n.pos.x * s, cy0 + n.pos.z * s, if n.mode == Mode::Drag { 3.4 } else { 2.4 }), col(n.color, 1.0)));
@@ -137,9 +137,9 @@ impl MapView {
             .absolute()
             .size_full(),
         );
-        let parked = w.sessions.iter().filter(|n| n.dying == 0.0 && n.home_kind == Some(HomeKind::Park)).count() + w.ships.iter().filter(|s| s.dying == 0.0 && s.home_kind == Some("park")).count();
+        let parked = w.sessions.iter().filter(|n| n.dying == 0.0 && n.fam.parked).count() + w.ships.iter().filter(|s| s.dying == 0.0 && s.home_kind == Some("park")).count();
         m.children((parked > 0).then(|| {
-            let waiting = w.sessions.iter().any(|n| n.home_kind == Some(HomeKind::Park) && n.status == "waiting");
+            let waiting = w.sessions.iter().any(|n| n.fam.parked && n.status == "waiting");
             div().absolute().left(pt(4.0)).bottom(pt(2.0)).font_family(fonts::FAMILY).text_size(pt(8.0)).text_color(rgba(if waiting { 0xff2e63ff } else { 0x00e5ffff })).child(i18n::tp("orbit.parked", &[("n", &parked.to_string())]))
         }))
     }

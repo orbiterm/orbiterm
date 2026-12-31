@@ -183,6 +183,11 @@ pub struct SessionView {
     pub tab: Option<String>,
     pub last: Option<Pending>,
     pub conv_id: Option<Option<String>>,
+    /// The session that gave this one its work.
+    pub helper_of: Option<String>,
+    /// It has its prompt and wasn't seen at work on it yet; and the same for a helper of this one's.
+    pub helper_start: bool,
+    pub helping: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -264,6 +269,10 @@ pub struct SessionBrief {
     pub effort: String,
     /// No prompt sent yet: only then can it be moved to a worktree for nothing.
     pub fresh: bool,
+    /// Another AI's status is only a guess from its CPU, its records not found yet: a change in it is no news.
+    pub guessed: bool,
+    /// The session that gave this one its work.
+    pub helper_of: Option<String>,
     pub ctx: i64,
     pub ctx_max: f64,
     pub cost: f64,

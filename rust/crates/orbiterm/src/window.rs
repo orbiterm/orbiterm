@@ -396,6 +396,7 @@ impl MainWindow {
                         // What it leaves out must be known before the first word of it is written down.
                         let lost = this.workspace.update(cx, |w, cx| w.restore(restored, tabs, window, cx));
                         this.keeper.begin(lost);
+                        crate::mcp::sessions_back();
                     });
                 });
             });
@@ -562,7 +563,7 @@ impl MainWindow {
         let account = launch::account_for(account, args.as_deref().unwrap_or_default(), cwd);
         let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
         let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
-        let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
+        let launch = Launch { cwd: cwd.into(), command, account_dir: dir, giver: None };
         desk::start(launch, cx)
     }
 

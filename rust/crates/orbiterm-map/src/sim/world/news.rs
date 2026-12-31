@@ -33,7 +33,7 @@ impl World {
             for j in 0..3 {
                 self.ripple(Ref::Session(sid.to_string()), color(0xff2e63), 90.0, 1400.0, now + j as f64 * 260.0, true);
             }
-        } else if status == "idle" {
+        } else if status == "idle" && !self.si(sid).is_some_and(|i| self.sessions[i].fam.gives) {
             self.ripple(Ref::Session(sid.to_string()), color(0x00e5ff), 80.0, 1500.0, now, true);
         }
     }

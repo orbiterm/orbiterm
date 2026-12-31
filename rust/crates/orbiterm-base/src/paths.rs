@@ -33,7 +33,11 @@ pub fn agy() -> &'static Path {
     DIR.get_or_init(|| home().join(".gemini").join("antigravity-cli"))
 }
 
-const OWN: &str = if option_env!("ORBITERM_RELEASE").is_some() { "orbiterm" } else { "orbiterm-rust" };
+/// The data folders and tags of the installed app and of a trial beside it.
+pub const BUILDS: [(&str, &str); 2] = [("orbiterm", ""), ("orbiterm-rust", "rust")];
+
+/// This build's.
+pub const BUILD: (&str, &str) = BUILDS[if option_env!("ORBITERM_RELEASE").is_some() { 0 } else { 1 }];
 
 fn from_env(key: &str) -> Option<PathBuf> {
     std::env::var_os(key).filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -45,7 +49,7 @@ fn from_env(key: &str) -> Option<PathBuf> {
 pub fn data() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = from_env("ORBITERM_DATA_DIR").unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| home().to_path_buf()).join(OWN));
+        let dir = from_env("ORBITERM_DATA_DIR").unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| home().to_path_buf()).join(BUILD.0));
         make_private(&dir);
         dir
     })

@@ -95,6 +95,8 @@ pub enum TerminalEvent {
     Typed,
     /// Files were dropped here: it has the keys now.
     Dropped,
+    /// The program said what it is doing (`Session::report`).
+    Status,
     /// The program ended.
     Ended,
     /// Right-click where the program doesn't take the mouse: the pane menu.
@@ -366,6 +368,7 @@ impl TerminalView {
     fn ingest(&mut self, batch: impl IntoIterator<Item = Output>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
         let mut copied = None;
+        let mut told = false;
         {
             let mut g = self.grid.borrow_mut();
             for item in batch {
@@ -375,6 +378,10 @@ impl TerminalView {
                         if let Some(text) = g.vt.take_clipboard() {
                             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                             copied = Some(text);
+                        }
+                        if let Some(report) = g.vt.take_report() {
+                            g.session.set_report(report);
+                            told = true;
                         }
                         // What the program asked the terminal itself (colours, sizes, kitty graphics).
                         let replies = g.vt.take_replies();
@@ -390,6 +397,9 @@ impl TerminalView {
         self.selection_changed(cx);
         if let Some(text) = copied {
             cx.emit(TerminalEvent::Copied(text));
+        }
+        if told {
+            cx.emit(TerminalEvent::Status);
         }
         if !open {
             cx.emit(TerminalEvent::Ended);
@@ -463,6 +473,18 @@ impl TerminalView {
             let bytes = g.vt.encode_focus(focused);
             g.session.input(bytes);
         }
+    }
+
+    /// What its shell exited with, once it has.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.ended.flatten()
+    }
+
+    /// Some AIs draw their caret only while their terminal has the keyboard, and without it their box can't be read: they are told
+    /// they have it while the app types there, and then what is true. Nothing moves on the screen.
+    pub fn report_focus(&self, typing: bool) {
+        let g = self.grid.borrow();
+        g.session.input(g.vt.encode_focus(typing || self.was_focused));
     }
 
     /// The cursor blinks for a while after a key or a click, then it stands: a window left alone draws nothing.
@@ -584,6 +606,11 @@ impl TerminalView {
     /// Everything the terminal holds, its history too, as text.
     pub fn whole_text(&self) -> String {
         self.grid.borrow().vt.text()
+    }
+
+    /// The screen as it stands, cell by cell.
+    pub fn looks(&self) -> orbiterm_base::screen::Screen {
+        self.grid.borrow().vt.screen()
     }
 
     pub fn text_rows(&self, from: u64, count: u64) -> vt::TextRows {

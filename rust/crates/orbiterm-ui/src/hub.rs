@@ -2,6 +2,7 @@
 
 use crate::modes::{self, ModesChanged};
 use gpui::*;
+use orbiterm_base::links::{Launch, Links};
 use orbiterm_base::proc::{self, Pid};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_engine::view::{Event, NativeEvent, SessionBrief, SessionView, StateView};
@@ -39,9 +40,18 @@ pub enum HubEvent {
     Calls(Arc<Vec<NativeEvent>>),
 }
 
-/// What the engine asks the app: the chats' names, the Claude accounts and the worktrees.
+/// Which AIs work for which, as far as the app knows it.
+pub trait Helping: Send + Sync {
+    /// The AIs a shell command opens in a terminal of their own.
+    fn opens(&self, command: &str) -> HashSet<&'static str>;
+    /// `live`: each live session's id and pid; `launches`: the commands that opened one.
+    fn links(&self, live: &[(String, i32)], launches: &[Launch]) -> Links;
+}
+
+/// What the engine asks the app: the chats' names, the Claude accounts, the worktrees and who works for whom.
 struct AppHost {
     read_only: bool,
+    helping: Option<Box<dyn Helping>>,
 }
 
 impl Host for AppHost {
@@ -76,6 +86,14 @@ impl Host for AppHost {
     fn worktree_info(&self, cwd: &str) -> Option<WorktreeInfo> {
         let w = worktree::source().info(cwd)?;
         Some(WorktreeInfo { main: w.main, top: w.top, branch: w.branch, sub: w.sub, linked: w.linked })
+    }
+
+    fn opens(&self, command: &str) -> HashSet<&'static str> {
+        self.helping.as_ref().map(|h| h.opens(command)).unwrap_or_default()
+    }
+
+    fn links(&self, live: &[(String, i32)], launches: &[Launch]) -> Links {
+        self.helping.as_ref().map(|h| h.links(live, launches)).unwrap_or_default()
     }
 
     fn sync_claude_accounts(&self) {
@@ -142,9 +160,9 @@ impl Hub {
     }
 
     /// Starts the engine. `read_only`: it installs nothing in the AIs' settings (a look at real data, a second Orbiterm).
-    pub fn init(read_only: bool, cx: &mut App) {
+    pub fn init(read_only: bool, helping: Option<Box<dyn Helping>>, cx: &mut App) {
         let modes = modes::global(cx);
-        let (engine, news) = Engine::channel(Arc::new(AppHost { read_only }));
+        let (engine, news) = Engine::channel(Arc::new(AppHost { read_only, helping }));
         engine.start();
         let hub = cx.new(|cx| {
             cx.spawn(async move |this: WeakEntity<Hub>, cx| {

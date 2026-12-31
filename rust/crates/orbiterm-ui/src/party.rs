@@ -323,6 +323,9 @@ impl Show {
             tab: None,
             last: None,
             conv_id: Some(None),
+            helper_of: None,
+            helper_start: false,
+            helping: false,
         };
         let until = if crew > 0 { 0.0 } else { now + self.rand(40.0, 90.0) * 1000.0 };
         Sess { v, cast, crew, lanes, until, turn_at: now, rank: now }

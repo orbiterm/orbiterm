@@ -25,6 +25,7 @@ use kitty::*;
 use links::*;
 use text::*;
 use ghostty_sys::*;
+use orbiterm_base::report::{Report, Word};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -44,6 +45,9 @@ struct Shared {
     core_size_reports: bool,
     /// What the program copied (OSC 52) and nobody took yet.
     clipboard: Option<String>,
+    /// What the program says it is doing (OSC 7501), and whether it said something since that was last taken.
+    report: Report,
+    reported: bool,
 }
 
 impl Shared {
@@ -193,6 +197,31 @@ unsafe extern "C" fn on_bell(_t: GhosttyTerminal, userdata: *mut c_void) {
     shared.bell = true;
 }
 
+unsafe extern "C" fn on_program_status(_t: GhosttyTerminal, userdata: *mut c_void, status: *const GhosttyTerminalProgramStatus) {
+    let shared = unsafe { &mut *(userdata as *mut Shared) };
+    let status = unsafe { &*status };
+    // SAFETY: the strings live as long as this call.
+    let text = |s: &GhosttyString| if s.ptr.is_null() { String::new() } else { String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(s.ptr, s.len) }).into_owned() };
+    let word = match status.state {
+        GHOSTTY_PROGRAM_STATUS_STATE_IDLE => Some(Word::Idle),
+        GHOSTTY_PROGRAM_STATUS_STATE_WORKING => Some(Word::Working),
+        GHOSTTY_PROGRAM_STATUS_STATE_DONE => Some(Word::Done),
+        GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED => Some(Word::Blocked),
+        GHOSTTY_PROGRAM_STATUS_STATE_ERROR => Some(Word::Error),
+        GHOSTTY_PROGRAM_STATUS_STATE_CLEAR => None,
+        _ => return,
+    };
+    let kind = match status.kind {
+        GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION => "permission",
+        GHOSTTY_PROGRAM_STATUS_KIND_QUESTION => "question",
+        GHOSTTY_PROGRAM_STATUS_KIND_AUTH => "auth",
+        _ => "",
+    };
+    let note = Some(text(&status.message)).filter(|m| !m.is_empty()).or_else(|| (!kind.is_empty()).then(|| kind.to_owned()));
+    shared.report.hear(&text(&status.id), word, note);
+    shared.reported = true;
+}
+
 const SYNC_OUTPUT: GhosttyMode = 2026;
 /// On from the start, as in Ghostty: VS16 makes ✍️ two cells wide and in color.
 const GRAPHEME_CLUSTER: GhosttyMode = 2027;
@@ -219,6 +248,8 @@ unsafe fn answer(term: GhosttyTerminal, shared: *const c_void) {
         ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_SIZE, std::mem::transmute(size));
         let write: GhosttyTerminalWritePtyFn = Some(on_write_pty);
         ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_WRITE_PTY, std::mem::transmute(write));
+        let status: GhosttyTerminalProgramStatusFn = Some(on_program_status);
+        ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, std::mem::transmute::<GhosttyTerminalProgramStatusFn, *const c_void>(status));
         let clipboard: GhosttyTerminalClipboardWriteFn = Some(on_clipboard_write);
         ghostty_terminal_set(term, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE, std::mem::transmute::<GhosttyTerminalClipboardWriteFn, *const c_void>(clipboard));
         let max_clipboard: usize = MAX_CLIPBOARD_BYTES;
@@ -256,7 +287,7 @@ impl Vt {
             ok(ghostty_mouse_event_new(std::ptr::null(), &mut mouse_event), "mouse_event_new");
 
             install_png_decoder();
-            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, bell: false, replies: Vec::new(), core_size_reports: false, clipboard: None });
+            let mut shared = Box::new(Shared { state, captured_alt: false, size: GhosttySizeReportSize { rows: rows.max(1), columns: cols.max(1), cell_width: 0, cell_height: 0 }, held_since: None, bell: false, replies: Vec::new(), core_size_reports: false, clipboard: None, report: Report::default(), reported: false });
             let ud = &mut *shared as *mut Shared as *const c_void;
             answer(term, ud);
             shared.capture(term);
@@ -379,6 +410,11 @@ impl Vt {
 
     pub fn take_clipboard(&mut self) -> Option<String> {
         self.shared.clipboard.take()
+    }
+
+    /// What the program says it is doing, when it said something since this was last asked.
+    pub fn take_report(&mut self) -> Option<Report> {
+        std::mem::take(&mut self.shared.reported).then(|| self.shared.report.clone())
     }
 
     pub fn resize(&mut self, cols: u16, rows: u16, cell_w: u32, cell_h: u32) {

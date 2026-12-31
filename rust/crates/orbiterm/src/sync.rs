@@ -16,6 +16,7 @@ use orbiterm_model::aicolors;
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
 use orbiterm_model::termlook::TerminalFont;
 use orbiterm_notes::ai::{self, Mode};
+use orbiterm_notes::helpers;
 use orbiterm_ui_settings::{self as settings, Changed};
 use orbiterm_usage::savers::Kind;
 use parking_lot::Mutex;
@@ -48,7 +49,7 @@ const VIEWS: [(&str, &[Field]); 3] = [
 ];
 
 /// Kept here under these names: a change of one goes out at once.
-const WATCHED: [&str; 19] = [
+const WATCHED: [&str; 20] = [
     "theme",
     "uiFont",
     "uiScale",
@@ -67,6 +68,7 @@ const WATCHED: [&str; 19] = [
     "updateRightAway",
     "worktreeNudge",
     "notesAI",
+    helpers::KEY,
     layout::KEY,
 ];
 
@@ -100,6 +102,7 @@ fn items() -> Vec<SyncItem> {
         one("updateRightAway", "other", json!(false)),
         one("chats.worktreeNudge", "other", json!(true)),
         one("notes.ai", "other", json!("off")),
+        one("helpers.on", "other", json!(true)),
         one("discord.presence", "other", json!(true)),
         one("discord.active", "other", json!(true)),
         one("discord.project", "other", json!(false)),
@@ -150,6 +153,7 @@ impl Here {
                 ("ui.sidebarHidden", on("sidebarHidden", false)),
                 ("chats.worktreeNudge", on("worktreeNudge", true)),
                 ("notes.ai", json!(ai::mode().name())),
+                ("helpers.on", json!(helpers::on())),
                 ("discord.presence", on("discordPresence", true)),
                 ("discord.active", on("discordPresenceActive", true)),
                 ("discord.project", on("discordPresenceProject", false)),
@@ -283,6 +287,7 @@ fn set(key: &str, value: &Value, cx: &mut App) {
         "mascot.enabled" => kept("mascotEnabled", cx),
         "mascot.mischief" => kept("mascotMischief", cx),
         "chats.worktreeNudge" => kept("worktreeNudge", cx),
+        "helpers.on" => kept(helpers::KEY, cx),
         "discord.presence" => kept("discordPresence", cx),
         "discord.active" => kept("discordPresenceActive", cx),
         "discord.project" => kept("discordPresenceProject", cx),

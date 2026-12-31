@@ -1,35 +1,31 @@
 //! The session tools: list, read, wait, and send a prompt with every safety check (Swift's `McpTools` extension).
 
-use super::{reply, Context, Host, Target, SHARED};
+use super::{Context, Host, Target, SHARED};
+use crate::helpers::agent;
+use crate::helpers::work::{State, Work};
 use crate::mcp::wrap::wrap;
-use orbiterm_base::ais::{is_claude, other_ai};
 use orbiterm_base::folders::last_part;
 use orbiterm_base::mask::redact_more;
+use orbiterm_base::proc;
 use orbiterm_base::text::clip;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub type Out = (bool, String);
 
-/// The AI sessions in Orbiterm's own terminals (never one in another terminal app, never a plain shell).
-pub fn targets(host: &dyn Host) -> Vec<Target> {
+/// The AI sessions in Orbiterm's own terminals (never one in another terminal app, never a plain shell). `every`: also the AIs only
+/// the helpers' tools reach.
+pub fn targets(host: &dyn Host, every: bool) -> Vec<Target> {
     host.briefs()
         .into_iter()
         .filter_map(|b| {
-            if !b.live || b.status == "ended" || b.pid.is_none() {
-                return None;
-            }
-            let mut kind = "claude";
-            if b.id.starts_with("ai:") {
-                kind = match b.name.as_str() {
-                    "Codex" => "codex",
-                    "Antigravity" => "agy",
-                    "Cursor" => "cursor",
-                    _ => return None,
-                };
-            }
-            let screen = host.session_hosting(b.pid?)?;
-            Some(Target { brief: b, kind: kind.to_owned(), screen })
+            let pid = b.pid.filter(|_| b.live && b.status != "ended")?;
+            let agent = agent::of_proc(if b.id.starts_with("ai:") { &b.name } else { "Claude Code" }).filter(|a| a.sessions || every)?;
+            let screen = host.session_hosting(pid)?;
+            // Not the word of a program that ran before it in the same terminal.
+            let said = host.report(&screen).and_then(|r| r.said(proc::info(pid)?.started as f64 / 1000.0));
+            let work = Work::new(&b, said);
+            Some(Target { brief: b, agent, screen, work })
         })
         .collect()
 }
@@ -43,28 +39,18 @@ fn status(b: &super::Brief) -> String {
     }
 }
 
-fn ai(t: &Target) -> &str {
-    match t.kind.as_str() {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        "agy" => "Antigravity",
-        "cursor" => "Cursor",
-        other => other,
-    }
-}
-
 pub fn find(host: &dyn Host, id: Option<&str>) -> Option<Target> {
     let id = id?;
-    targets(host).into_iter().find(|t| t.brief.id == id)
+    targets(host, false).into_iter().find(|t| t.brief.id == id)
 }
 
 pub fn list_sessions(ctx: &Context, mode: &str, inside: bool) -> String {
-    let rows: Vec<Value> = targets(&*ctx.host)
+    let rows: Vec<Value> = targets(&*ctx.host, false)
         .iter()
         .map(|t| {
             let b = &t.brief;
             // Masked before it is cut: a cut through a secret could leave part of it unrecognised.
-            let mut row = json!({ "id": b.id, "name": clip(&redact_more(&b.name), 40), "title": clip(&redact_more(&b.title), 100), "ai": ai(t), "folder": last_part(&b.cwd), "status": status(b) });
+            let mut row = json!({ "id": b.id, "name": clip(&redact_more(&b.name), 40), "title": clip(&redact_more(&b.title), 100), "ai": t.agent.proc, "folder": last_part(&b.cwd), "status": status(b) });
             if let Some(w) = b.waiting_for.as_deref().filter(|w| !w.is_empty()) {
                 row["waiting_for"] = clip(&redact_more(w), 80).into();
             }
@@ -80,41 +66,34 @@ pub fn list_sessions(ctx: &Context, mode: &str, inside: bool) -> String {
 
 pub fn list_pending(ctx: &Context) -> String {
     let mut lines: Vec<String> = vec![];
-    for t in targets(&*ctx.host) {
+    for t in targets(&*ctx.host, false) {
         let b = &t.brief;
         if b.status == "waiting" {
             let mut what = if b.action_label.is_empty() { b.waiting_for.clone().unwrap_or_default() } else { b.action_label.clone() };
-            if what.is_empty() && t.kind == "codex" {
+            if what.is_empty() && t.agent.key == "codex" {
                 what = b.conv_id.as_deref().and_then(|c| ctx.host.codex_asks(c)).unwrap_or_default();
             }
-            lines.push(format!("needs_you | {} | {} | {} | {}", b.id, ai(&t), clip(&redact_more(&b.name), 40), clip(&redact_more(&what), 120)));
+            lines.push(format!("needs_you | {} | {} | {} | {}", b.id, t.agent.proc, clip(&redact_more(&b.name), 40), clip(&redact_more(&what), 120)));
         } else if b.status == "idle" {
-            lines.push(format!("idle | {} | {} | {} | waiting for a new prompt", b.id, ai(&t), clip(&redact_more(&b.name), 40)));
+            lines.push(format!("idle | {} | {} | {} | waiting for a new prompt", b.id, t.agent.proc, clip(&redact_more(&b.name), 40)));
         }
     }
     let body = if lines.is_empty() { "Nothing waits.".to_owned() } else { format!("type | id | ai | name | detail\n{}", lines.join("\n")) };
     wrap(&format!("Sessions waiting for the user. needs_you = an approval or a question, answered in Orbiterm by the user. {}", super::tools::ENVELOPE_NOTE), &body)
 }
 
-fn last_reply(ctx: &Context, t: &Target) -> Option<String> {
-    if t.kind == "claude" {
-        return ctx.host.claude_reply(&t.brief.id);
-    }
-    let path = ctx.host.log_path(&t.brief.id)?;
-    match t.kind.as_str() {
-        "codex" => reply::codex(&path),
-        "cursor" => reply::cursor(&path),
-        _ => reply::agy(&path),
-    }
+/// None for an AI that keeps no record Orbiterm reads: the end of its terminal is all there is.
+pub fn last_reply(host: &dyn Host, t: &Target) -> Option<String> {
+    t.agent.reply?(host, &t.brief.id)
 }
 
-fn last_chars(s: &str, n: usize) -> String {
+pub fn last_chars(s: &str, n: usize) -> String {
     let c: Vec<char> = s.chars().collect();
     c[c.len().saturating_sub(n)..].iter().collect()
 }
 
-fn terminal_tail(ctx: &Context, t: &Target, lines: usize) -> Option<String> {
-    let mut text = ctx.host.terminal_text(&t.screen)?;
+pub fn terminal_tail(host: &dyn Host, t: &Target, lines: usize) -> Option<String> {
+    let mut text = host.terminal_text(&t.screen)?;
     // The terminal gives its last 60 000 bytes: cut there, the first line may be part of one (a secret's end among it), so it goes.
     if text.len() >= 59_000
         && let Some(nl) = text.find('\n') {
@@ -129,11 +108,11 @@ fn terminal_tail(ctx: &Context, t: &Target, lines: usize) -> Option<String> {
 }
 
 pub fn read(ctx: &Context, t: &Target, lines: usize) -> String {
-    let reply = last_reply(ctx, t);
-    let tail = terminal_tail(ctx, t, lines);
+    let reply = last_reply(&*ctx.host, t);
+    let tail = terminal_tail(&*ctx.host, t, lines);
     let mut body = format!("SESSION: {}\nSTATUS: {}\n\nLAST REPLY:\n{}", clip(&redact_more(&t.brief.name), 40), status(&t.brief), reply.map_or("(none found)".to_owned(), |r| last_chars(&redact_more(&r), 6000)));
     body.push_str(&format!("\n\nTERMINAL (end of the screen):\n{}", tail.unwrap_or_else(|| "(not readable)".into())));
-    wrap(&format!("Session read ({}). {}", ai(t), super::tools::ENVELOPE_NOTE), &body)
+    wrap(&format!("Session read ({}). {}", t.agent.proc, super::tools::ENVELOPE_NOTE), &body)
 }
 
 fn waited(ctx: &Context, what: &str, t: &Target) -> String {
@@ -141,14 +120,14 @@ fn waited(ctx: &Context, what: &str, t: &Target) -> String {
         let w = if t.brief.action_label.is_empty() { t.brief.waiting_for.clone().unwrap_or_else(|| "(unknown)".into()) } else { t.brief.action_label.clone() };
         wrap(&format!("needs_you: the session waits for the user's approval or answer in Orbiterm. This server can't answer it. {}", super::tools::ENVELOPE_NOTE), &format!("WAITING FOR: {w}"))
     } else {
-        wrap(&format!("finished: the session is idle. Last reply below. {}", super::tools::ENVELOPE_NOTE), &last_reply(ctx, t).map_or("(none found)".to_owned(), |r| last_chars(&redact_more(&r), 6000)))
+        wrap(&format!("finished: the session is idle. Last reply below. {}", super::tools::ENVELOPE_NOTE), &last_reply(&*ctx.host, t).map_or("(none found)".to_owned(), |r| last_chars(&redact_more(&r), 6000)))
     }
 }
 
 pub fn wait(ctx: &Context, t: &Target, seconds: u64) -> String {
     let id = t.brief.id.clone();
     let start = Instant::now();
-    let before = last_reply(ctx, t);
+    let before = last_reply(&*ctx.host, t);
     let mut saw_busy = t.brief.status == "busy";
     if t.brief.status == "waiting" {
         return waited(ctx, "needs_you", t);
@@ -159,14 +138,14 @@ pub fn wait(ctx: &Context, t: &Target, seconds: u64) -> String {
     }
     while start.elapsed() < Duration::from_secs(seconds) && SHARED.mode() != "off" {
         std::thread::sleep(Duration::from_secs(1));
-        let Some(cur) = targets(&*ctx.host).into_iter().find(|x| x.brief.id == id) else { return "ended: the session is gone. Call list_sessions.".into() };
+        let Some(cur) = targets(&*ctx.host, false).into_iter().find(|x| x.brief.id == id) else { return "ended: the session is gone. Call list_sessions.".into() };
         match cur.brief.status.as_str() {
             "waiting" => return waited(ctx, "needs_you", &cur),
             "busy" => saw_busy = true,
             _ => {
                 // Right after a prompt the AI's status takes a moment to turn to working: not finished until it did, or its reply changed.
                 let just_sent = SHARED.sent_ago(&id).unwrap_or(99.0) < 20.0;
-                if saw_busy || SHARED.saw_busy_after_send(&id) || !just_sent || last_reply(ctx, &cur) != before {
+                if saw_busy || SHARED.saw_busy_after_send(&id) || !just_sent || last_reply(&*ctx.host, &cur) != before {
                     return waited(ctx, "finished", &cur);
                 }
             }
@@ -188,6 +167,12 @@ pub enum Input {
 
 const PLACEHOLDERS: [&str; 12] = ["Try \"", "Ask Codex", "Plan, search, build anything", "Add a follow-up", "Improve documentation", "Type your message", "Send a message", "Write tests for", "Summarize recent", "Find and fix", "Explain this codebase", "Ask anything"];
 
+/// An input line's text that is nothing, or only a placeholder of the AI (not typed text).
+pub fn empty_or_placeholder(rest: &str) -> bool {
+    // Antigravity's placeholders ("Accept-edits mode: …", "Plan mode: …") end with this hint.
+    rest.is_empty() || rest.ends_with("(shift+tab to cycle)") || PLACEHOLDERS.iter().any(|p| rest.starts_with(p))
+}
+
 /// The input line from the end of the terminal: the bottom-most line that starts with an AI's prompt mark (❯ › >), or `!` (bash
 /// mode). Nothing like a prompt found: unknown, and then nothing is typed.
 pub fn input_state(text: Option<&str>) -> Input {
@@ -208,8 +193,7 @@ pub fn input_state(text: Option<&str>) -> Input {
             return Input::Bash;
         }
         let rest = l.chars().skip(1).collect::<String>().trim().to_owned();
-        // Antigravity's placeholders ("Accept-edits mode: …", "Plan mode: …") end with this hint.
-        if rest.ends_with("(shift+tab to cycle)") || rest.is_empty() || PLACEHOLDERS.iter().any(|p| rest.starts_with(p)) {
+        if empty_or_placeholder(&rest) {
             return Input::Empty;
         }
         return Input::Typed(rest);
@@ -219,58 +203,71 @@ pub fn input_state(text: Option<&str>) -> Input {
 
 /// Whether `pid` is the session's own AI.
 fn is_ai(pid: i32, t: &Target) -> bool {
-    match t.kind.as_str() {
-        "claude" => is_claude(pid),
-        "codex" => other_ai(pid) == Some("Codex"),
-        "cursor" => other_ai(pid) == Some("Cursor"),
-        _ => other_ai(pid) == Some("Antigravity"),
-    }
+    agent::running(pid).is_some_and(|a| a.key == t.agent.key)
+}
+
+/// What a look at a session before (or after) typing into it is for.
+#[derive(Clone, Copy, Default)]
+pub struct Look<'a> {
+    /// Typed already: the box must hold it.
+    pub text: Option<&'a str>,
+    /// Orbiterm's own text for the user's own helpers may go into a session without permission checks too: it gives the AI no
+    /// power it lacks.
+    pub bypass_ok: bool,
+    /// Text that shows in an empty box (a hint cut short in a narrow pane, a suggestion) is for the caller to judge, by the cursor
+    /// and the text's look.
+    pub shown_ok: bool,
+    /// An AI at work is fine too.
+    pub while_working: bool,
+    /// After its Enter.
+    pub sent: bool,
 }
 
 /// Why a prompt can't go into this session right now (None when it can), and the process in front. The text must never reach a
 /// shell, answer a menu, or go to a session that runs with its permission checks off. When unsure: no.
-pub fn check(ctx: &Context, t: &Target, text: Option<&str>) -> (Option<String>, i32) {
-    let Some(cur) = targets(&*ctx.host).into_iter().find(|x| x.brief.id == t.brief.id) else { return (Some("The session is gone.".into()), 0) };
-    if cur.brief.status != "idle" {
-        return (Some(if cur.brief.status == "waiting" { "The session waits for an approval or an answer in Orbiterm; a prompt could answer it by accident. The user must answer it first.".into() } else { "The AI is still working. Use wait_for_update first.".into() }), 0);
+pub fn check(host: &dyn Host, t: &Target, look: Look) -> (Option<String>, i32) {
+    let no = |why: &str| (Some(why.to_owned()), 0);
+    let Some(cur) = targets(host, true).into_iter().find(|x| x.brief.id == t.brief.id) else { return no("The session is gone.") };
+    // A question for the user, whichever of the two sees it: never typed into.
+    let blocked = cur.work.state == State::Blocked || cur.brief.status == "waiting";
+    let working = cur.work.state == State::Working;
+    if blocked {
+        return no("The session waits for an approval or an answer in Orbiterm; a prompt could answer it by accident. The user must answer it first.");
     }
-    // A prompt just sent: its answer (or a dialog it raised) may not show yet. Wait until the AI has worked on it.
-    if !SHARED.prompt_gate(&t.brief.id) {
-        return (Some("A prompt was just sent to this session. Use wait_for_update first.".into()), 0);
+    if working && !look.while_working {
+        return no("The AI is still working. Use wait_for_update first.");
+    }
+    // A prompt just sent: its answer (or a dialog it raised) may not show yet. Wait until the AI has worked on it. One seen at work
+    // takes the next one too.
+    if !(look.sent || working || SHARED.prompt_gate(&t.brief.id)) {
+        return no("A prompt was just sent to this session. Use wait_for_update first.");
     }
     // The AI itself must be what's in front on its terminal: when it quit, the session's shell stays.
-    let shell = ctx.host.shell_pid(&t.screen);
-    let front = shell.and_then(|sh| ctx.host.foreground_group(sh).filter(|f| *f != sh));
-    let (Some(shell), Some(front)) = (shell, front) else { return (Some("The AI isn't running in front of this session (only a shell is). Nothing was typed.".into()), 0) };
+    let shell = host.shell_pid(&t.screen);
+    let front = shell.and_then(|sh| host.foreground_group(sh).filter(|f| *f != sh));
+    let (Some(shell), Some(front)) = (shell, front) else { return no("The AI isn't running in front of this session (only a shell is). Nothing was typed.") };
     if !is_ai(front, t) {
-        return (Some("The AI isn't running in front of this session (something else is). Nothing was typed.".into()), 0);
+        return no("The AI isn't running in front of this session (something else is). Nothing was typed.");
     }
-    let Some(screen) = ctx.host.terminal_text(&t.screen) else { return (Some("This session's terminal can't be read, so it can't be checked. Nothing was typed.".into()), 0) };
-    if let Some(why) = bypassing(shell, front, t, &screen) {
+    let Some(screen) = host.terminal_text(&t.screen) else { return no("This session's terminal can't be read, so it can't be checked. Nothing was typed.") };
+    if let Some(why) = bypassing(shell, front, t, &screen).filter(|_| !look.bypass_ok) {
         return (Some(format!("This session may run with permissions bypassed ({why}). Typing into it from here is off.")), 0);
     }
     match input_state(Some(&screen)) {
         // After our own typing an empty box means the text never showed (Windows' app asks for more here than the Mac's).
-        Input::Empty if cfg!(windows) && text.is_some() => return (Some(NOT_SHOWN.into()), 0),
-        Input::Empty => {}
-        Input::Typed(now) => {
-            // After our own typing: the input must hold what we typed.
-            let ok = text.is_some_and(|x| !x.is_empty() && now.starts_with(&x.chars().take(12).collect::<String>()));
-            if !ok {
-                return (Some("The input box isn't empty (the user is typing). Nothing was typed.".into()), 0);
-            }
-        }
-        Input::Bash => return (Some("The input is in bash mode (!). Nothing was typed.".into()), 0),
-        Input::Unknown => return (Some("The AI's input box can't be found on the screen. Nothing was typed.".into()), 0),
+        Input::Empty if cfg!(windows) && look.text.is_some() && !look.shown_ok => no(NOT_SHOWN),
+        Input::Empty => (None, front),
+        Input::Typed(_) if look.shown_ok => (None, front),
+        // After our own typing: the input must hold what we typed.
+        Input::Typed(now) if look.text.is_some_and(|x| !x.is_empty() && now.starts_with(&x.chars().take(12).collect::<String>())) => (None, front),
+        Input::Typed(_) => no("The input box isn't empty (the user is typing). Nothing was typed."),
+        Input::Bash => no("The input is in bash mode (!). Nothing was typed."),
+        Input::Unknown => no("The AI's input box can't be found on the screen. Nothing was typed."),
     }
-    if text.is_none() && matches!(input_state(Some(&screen)), Input::Typed(_)) {
-        return (Some("The input box isn't empty (the user is typing). Nothing was typed.".into()), 0);
-    }
-    (None, front)
 }
 
 pub fn send_block(ctx: &Context, t: &Target) -> Option<String> {
-    check(ctx, t, None).0
+    check(&*ctx.host, t, Look::default()).0
 }
 
 /// The shell and the launchers between it and the AI (claude.cmd runs cmd.exe, which runs Node).
@@ -319,7 +316,7 @@ fn bypassing(shell: i32, pid: i32, t: &Target, screen: &str) -> Option<String> {
         let args = if cfg!(windows) { words(&args) } else { args };
         for (i, a) in args.iter().enumerate() {
             let low = a.to_lowercase();
-            if FLAGS.contains(&low.as_str()) || (t.kind == "cursor" && CURSOR_FLAGS.contains(&low.as_str())) {
+            if FLAGS.contains(&low.as_str()) || (t.agent.key == "cursor" && CURSOR_FLAGS.contains(&low.as_str())) {
                 return Some("a start flag".into());
             }
             // Claude's and Antigravity's --settings take a file or inline JSON that can set any permission: not read here, so it counts.
@@ -362,7 +359,7 @@ fn bypassing(shell: i32, pid: i32, t: &Target, screen: &str) -> Option<String> {
             if (low == "-c" || low == "--config" || low.starts_with("--config=")) && (both.contains("approval_policy") || both.contains("sandbox_mode") || both.contains("danger-full-access")) {
                 return Some("a config flag".into());
             }
-            if t.kind == "codex" && low == "-p" {
+            if t.agent.key == "codex" && low == "-p" {
                 return Some("a profile".into());
             }
         }
@@ -414,7 +411,7 @@ fn settings_bypass(t: &Target) -> Option<String> {
             _ => break,
         }
     }
-    match t.kind.as_str() {
+    match t.agent.key {
         "claude" => {
             let claude = orbiterm_base::paths::claude();
             let mut files = vec![claude.join("settings.json"), claude.join("settings.local.json")];
@@ -613,7 +610,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// Unicode's Format category (Cf): marks nobody sees.
-fn is_format(c: char) -> bool {
+pub fn is_format(c: char) -> bool {
     matches!(c as u32,
         0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064
         | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001
@@ -632,7 +629,7 @@ pub fn send(ctx: &Context, t: &Target, raw: &str) -> Out {
     if text.starts_with('/') || text.starts_with('!') {
         return (false, "A prompt can't start with / or !.".into());
     }
-    let before = check(ctx, t, None);
+    let before = check(&*ctx.host, t, Look::default());
     if let Some(why) = before.0 {
         return (false, why);
     }
@@ -653,7 +650,7 @@ pub fn send(ctx: &Context, t: &Target, raw: &str) -> Out {
     let mut again: (Option<String>, i32) = (Some(NOT_SHOWN.into()), 0);
     for _ in 0..6 {
         std::thread::sleep(Duration::from_millis(250));
-        again = check(ctx, t, Some(&text));
+        again = check(&*ctx.host, t, Look { text: Some(&text), ..Look::default() });
         if again.0.is_none() {
             break;
         }
@@ -668,13 +665,13 @@ pub fn send(ctx: &Context, t: &Target, raw: &str) -> Out {
         return abort("Typed the prompt but couldn't press Enter.");
     }
     SHARED.mark_sent(&t.brief.id);
-    (true, format!("Sent to {}. It doesn't wait for the answer: call wait_for_update, then read_session.", ai(t)))
+    (true, format!("Sent to {}. It doesn't wait for the answer: call wait_for_update, then read_session.", t.agent.proc))
 }
 
 /// "Ask <AI> to fix" (worktree sheets): a prompt into the AI session `sid` by the same safe path as send_prompt. Not on the
 /// interface's thread (it waits for the screen to show the text). Needs no MCP mode: the user pressed the button.
 pub fn ask_from_app(ctx: &Context, sid: &str, text: &str) -> Out {
-    let Some(t) = targets(&*ctx.host).into_iter().find(|t| t.brief.id == sid) else { return (false, "That chat isn't running in Orbiterm.".into()) };
+    let Some(t) = targets(&*ctx.host, false).into_iter().find(|t| t.brief.id == sid) else { return (false, "That chat isn't running in Orbiterm.".into()) };
     let r = send(ctx, &t, text);
     (r.0, if r.0 { String::new() } else { r.1 })
 }

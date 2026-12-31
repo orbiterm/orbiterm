@@ -1,7 +1,7 @@
 //! Ending terminals, and the questions before it.
 
 use super::{HOME, Pane, Tab, Workspace, WorkspaceEvent};
-use crate::{desk, outside, pages};
+use crate::{desk, mcp, outside, pages};
 use crate::hub::Hub;
 use crate::ui::ask::{self, Look};
 use crate::worktrees::ai_name;
@@ -29,6 +29,11 @@ pub struct Along {
 impl Along {
     fn is_empty(&self) -> bool {
         self.beside.is_empty() && self.closed.is_empty()
+    }
+
+    /// With the terminal itself.
+    fn with(&self, id: EntityId) -> Vec<EntityId> {
+        std::iter::once(id).chain(self.beside.iter().chain(&self.closed).copied()).collect()
     }
 
     /// Only what nobody sees goes along.
@@ -111,6 +116,7 @@ impl Workspace {
     /// Its chat leaves the dashboard and its car the map now, not when they are next looked at.
     pub(super) fn end_pane(&self, pane: &Pane, cx: &mut Context<Self>) {
         let session = pane.view.read(cx).session();
+        mcp::ended(&session.name(), true, None);
         session.end();
         if let Some(b) = pane.brief.as_ref().filter(|b| b.live) {
             self.hub.read(cx).engine.dismiss(&b.id, b.pid);
@@ -182,7 +188,8 @@ impl Workspace {
             return close(self, window, cx);
         }
         let this = cx.weak_entity();
-        ask::system(Look::Warning).confirm(t(title), copied.unwrap_or_else(|| t(text)), t(yes), window, cx, move |window, cx| {
+        let text = copied.unwrap_or_else(|| t(text)) + &self.helpers_stop(&ids, cx);
+        ask::system(Look::Warning).confirm(t(title), text, t(yes), window, cx, move |window, cx| {
             let _ = this.update(cx, |w, cx| close(w, window, cx));
         });
     }
@@ -229,17 +236,20 @@ impl Workspace {
             return (along, question);
         }
         let runs = self.pane_runs(id, cx);
-        (Along::default(), runs.then(|| ["chat.endTerminal.title", "chat.runsStops", "chat.endTerminal.ok"].map(t)))
+        let question = || [t("chat.endTerminal.title"), t("chat.runsStops") + &self.helpers_stop(&[id], cx), t("chat.endTerminal.ok")];
+        (Along::default(), runs.then(question))
     }
 
     /// A card's red light: what goes along, and what it says when the chat is a copy of one in iTerm2.
-    pub fn before_card(&self, id: EntityId, cx: &mut Context<Self>) -> (Along, Option<String>) {
+    /// Last: what is said more, whichever text it is.
+    pub fn before_card(&self, id: EntityId, cx: &mut Context<Self>) -> (Along, Option<String>, String) {
         if cfg!(target_os = "macos") && !self.is_own(id) {
-            return Default::default();
+            return (Along::default(), None, self.helpers_stop(&[id], cx));
         }
         let along = self.along(id, cx.entity_id(), cx);
+        let more = along.told() + &self.helpers_stop(&along.with(id), cx);
         let copied = copied_text(id, &along, cx);
-        (along, copied)
+        (along, copied, more)
     }
 
     /// What End asks (title, text, button). None: nothing runs in the terminal and nothing goes along. Main's window took what was
@@ -269,7 +279,7 @@ impl Workspace {
             None if copied.is_none() => ("chat.closeTerminal.title", t("chat.shellStops"), "chat.closeTerminal.ok"),
             _ => ("chat.endChat.title", t(if others { "chat.claudeTabStops" } else { "chat.claudeStops" }), "chat.endChat.ok"),
         };
-        Some([t(title), copied.unwrap_or(text) + &along.told(), t(yes)])
+        Some([t(title), copied.unwrap_or(text) + &along.told() + &self.helpers_stop(&along.with(id), cx), t(yes)])
     }
 
     /// The head's End button: asks, then the terminal goes with what runs in it.
@@ -299,7 +309,7 @@ impl Workspace {
         }
         // Beside others it ends alone; alone in its window, with what was closed out of that.
         let along = if self.panes.len() > 1 { Along::default() } else { self.along(id, cx.entity_id(), cx) };
-        let rest = if self.panes.len() > 1 { t("chat.toolStops.others") } else { along.told() };
+        let rest = if self.panes.len() > 1 { t("chat.toolStops.others") } else { along.told() } + &self.helpers_stop(&along.with(id), cx);
         let this = cx.weak_entity();
         ask::system(Look::Warning).confirm(t("chat.endChat.title"), tp("chat.toolStops", &[("tool", &tool)]) + &rest, t("chat.endChat.ok"), window, cx, move |window, cx| {
             let _ = this.update(cx, |w, cx| w.end_with(id, along, window, cx));
@@ -323,7 +333,8 @@ impl Workspace {
             return self.close(id, window, cx);
         }
         let this = cx.weak_entity();
-        ask::system(Look::Warning).confirm(t("chat.closePane.title"), copied.unwrap_or_else(|| t("chat.runsStops")), t("chat.pane.close"), window, cx, move |window, cx| {
+        let text = copied.unwrap_or_else(|| t("chat.runsStops")) + &self.helpers_stop(&[id], cx);
+        ask::system(Look::Warning).confirm(t("chat.closePane.title"), text, t("chat.pane.close"), window, cx, move |window, cx| {
             let _ = this.update(cx, |w, cx| w.close(id, window, cx));
         });
     }

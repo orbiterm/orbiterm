@@ -3,12 +3,14 @@ mod camera;
 mod cine;
 mod draw;
 mod effects;
+mod family;
 mod frame;
 mod news;
 mod pointer;
 mod sessions;
 
 use super::base::*;
+use super::bridge::Bridges;
 use super::cam::*;
 use super::data::*;
 use super::fx::Fx;
@@ -68,6 +70,8 @@ pub struct Station {
     pub halo_opacity: f32,
     pub halo_scale: f32,
     pub label_pos: Vec3,
+    /// Its words step back: a chat with a helper passes under them.
+    pub hid: bool,
 }
 
 /// What an effect points at.
@@ -192,6 +196,9 @@ pub struct World {
     pub last_input: f64,
     pub pending_follow: Option<String>,
     pub bolt_labels: Vec<BoltLabel>,
+    pub bridges: Bridges,
+    /// When a giver has waited long enough for its next turn.
+    relink_at: Option<f64>,
     rng: Rng,
     /// Each session's number, which gives it its colour; the app says them first (`Hub::number`).
     pub color_idx: HashMap<String, usize>,
@@ -233,6 +240,7 @@ impl World {
                     halo_opacity: 0.2,
                     halo_scale: 50.0,
                     label_pos: pos,
+                    hid: false,
                 }
             })
             .collect();
@@ -262,6 +270,8 @@ impl World {
             last_input: 0.0,
             pending_follow: None,
             bolt_labels: Vec::new(),
+            bridges: Bridges::default(),
+            relink_at: None,
             rng: Rng::new(0x9e3779b97f4a7c15),
             color_idx: HashMap::new(),
             dismissed: HashMap::new(),

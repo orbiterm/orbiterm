@@ -42,6 +42,11 @@ pub struct SessIn {
     pub status_since: f64,
     pub ctx: f32,
     pub ctx_max: f32,
+    /// The session that gave it its work; it is about to begin with it.
+    pub helper_of: Option<String>,
+    pub helper_start: bool,
+    /// It just gave work away: the helper isn't there yet.
+    pub helping: bool,
     pub agents: Vec<AgentIn>,
     /// All the engine says of it, for its tip.
     pub raw: Rc<SessionView>,
@@ -60,6 +65,9 @@ impl From<&SessionView> for SessIn {
             status_since: s.status_since,
             ctx: s.ctx as f32,
             ctx_max: s.ctx_max as f32,
+            helper_of: s.helper_of.clone(),
+            helper_start: s.helper_start,
+            helping: s.helping,
             agents: s.agents.iter().map(AgentIn::from).collect(),
             raw: Rc::new(s.clone()),
         }

@@ -12,6 +12,7 @@ use crate::codex::CodexState;
 use crate::cursor::CursorState;
 use crate::history::HistoryState;
 use crate::lines::LineReader;
+use crate::links::Launches;
 use crate::model::{Cursor, Editor, Globals, IdMap, IdSet, Minute, ModelAgg, OtherAI, Pending, Session, SubAgent, id_key};
 use crate::support::{cat_index, day_start, label_of};
 use orbiterm_base::now_ms;
@@ -124,6 +125,7 @@ pub struct State {
     pub(crate) agent_hints: HashMap<String, (String, String)>,
     /// Bash tool uses that spawn another AI CLI: tool_use id to the SubAgent key holding the drone on the orbit.
     pub(crate) external_bash_agent: HashMap<String, String>,
+    pub(crate) launches: Launches,
     /// End signals that reached an agent's key before its own transcript did.
     pub(crate) early_ends: HashMap<String, f64>,
     pub(crate) log: Vec<Event>,
@@ -180,6 +182,7 @@ impl State {
             rec_owner: IdMap::default(),
             agent_hints: HashMap::new(),
             external_bash_agent: HashMap::new(),
+            launches: Launches::default(),
             early_ends: HashMap::new(),
             log: Vec::new(),
             outbox: Vec::new(),
@@ -432,6 +435,7 @@ impl State {
         }
         if c == "bash" {
             self.note_shell(ShellCall { id: key.into(), t: ts, s: o.id.clone(), a: aid.map(str::to_owned), l: p.l.clone(), cmd: p.l.clone(), ok: None, d: None });
+            self.launched(key, &o.id, &p.l, ts);
         }
         for f in files {
             self.touch_file(f, if c == "read" { "Read" } else { "Edit" }, &o.id, aid, ts);
@@ -459,6 +463,7 @@ impl State {
             o.t.errors += 1;
             self.state_dirty = true;
         }
+        self.launches.ended(key, ts);
         let Some((call, done)) = self.other_calls.get_mut(&id) else { return };
         if *done {
             return;

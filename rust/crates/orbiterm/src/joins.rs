@@ -60,7 +60,7 @@ impl settings::Host for ForSettings {
 
     fn sign_in(&self, account: &str, _: &mut Window, cx: &mut App) {
         let dir = ClaudeAccounts::account(Some(account)).and_then(|a| a.env_dir().map(PathBuf::from));
-        let launch = Launch { cwd: orbiterm_base::paths::home().to_path_buf(), command: Some(["claude", "auth", "login"].map(str::to_owned).to_vec()), account_dir: dir };
+        let launch = Launch { cwd: orbiterm_base::paths::home().to_path_buf(), command: Some(["claude", "auth", "login"].map(str::to_owned).to_vec()), account_dir: dir, giver: None };
         cx.defer(|cx| {
             if let Some(session) = desk::start(launch, cx) {
                 desk::call(&session, orbiterm_base::t("dialog.signInClaude"), cx);
@@ -236,6 +236,7 @@ pub fn init(cx: &mut App) {
             orbiterm_ui_overlay::watch::look_now();
         }
         Changed::Pref("mcpMode") => mcp::refresh(cx),
+        Changed::Pref(orbiterm_notes::helpers::KEY) => mcp::helpers_switched(cx),
         Changed::Pref("powerSaveAuto") => orbiterm_map::map::power_changed(cx),
         Changed::Pref("endSessionsOnQuit") => orbiterm_term::host::set_end_on_drop(crate::quit::end_on_quit()),
         Changed::Pref("cleanupSuggest" | "cleanupSwapGB" | "cleanupIdleHours") => orbiterm_ui_overlay::watch::look_now(),

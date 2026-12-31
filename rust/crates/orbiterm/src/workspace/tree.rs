@@ -108,6 +108,17 @@ impl Node {
         }
     }
 
+    /// Those in the split `at` is in share its room evenly.
+    pub(super) fn even(&mut self, at: EntityId) {
+        let Node::Split { children, .. } = self else { return };
+        if children.iter().any(|(n, _)| matches!(n, Node::Leaf(id) if *id == at)) {
+            let share = 1.0 / children.len() as f32;
+            children.iter_mut().for_each(|(_, s)| *s = share);
+        } else {
+            children.iter_mut().for_each(|(n, _)| n.even(at));
+        }
+    }
+
     /// The terminal beside `at` in its own split, and the side of it that `at` is on.
     pub(super) fn beside(&self, at: EntityId) -> Option<(EntityId, Side)> {
         let Node::Split { axis, children } = self else { return None };

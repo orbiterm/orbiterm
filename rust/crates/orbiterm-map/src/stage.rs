@@ -1,6 +1,7 @@
 //! The scene of the map: builds what the simulation talks about (planets, rings, stations, cars, boxes) and, each frame,
 //! sets every part of it from the `World`.
 use crate::parts::batch::{GlowPoints, LineBatch, Ring, RingOpts, ring_band};
+use crate::parts::bridge::BridgeVis;
 use crate::parts::core::{Core, CoreStats};
 use crate::parts::icons::{DroneTextures, IconSession, SessionIcon, drone_textures, hex_glow_texture};
 use crate::parts::models::{self, ModelKit};
@@ -31,7 +32,9 @@ struct DroneVis {
 
 struct SessVis {
     root: NodeId,
+    glow: NodeId,
     glow_mat: Material,
+    sprite: NodeId,
     sprite_mat: Material,
     halo: Ring,
     orbit: Ring,
@@ -61,6 +64,7 @@ pub struct Stage {
     backdrop: Backdrop,
     lights: (NodeId, NodeId, NodeId, NodeId),
     stations: Vec<StationVis>,
+    bridges: BridgeVis,
     sessions: HashMap<String, SessVis>,
     ships: HashMap<String, ShipVis>,
     boxes: HashMap<String, models::BlueBox>,
@@ -135,6 +139,7 @@ impl Stage {
                 StationVis { model, halo, halo_mat }
             })
             .collect();
+        let bridges = BridgeVis::new(&theme);
         let mut camera = Camera::perspective(crate::sim::cam::FOV, 1.0, crate::sim::cam::NEAR, crate::sim::cam::FAR);
         camera.zoom = 1.0;
         Stage {
@@ -153,6 +158,7 @@ impl Stage {
             backdrop,
             lights: (ambient, sun, key, rim),
             stations,
+            bridges,
             sessions: HashMap::new(),
             ships: HashMap::new(),
             boxes: HashMap::new(),
@@ -161,7 +167,7 @@ impl Stage {
     }
 
     /// The theme changed: every colour that came from it is drawn again.
-    pub fn paint(&mut self, theme: MapTheme) {
+    pub fn paint(&mut self, theme: MapTheme, w: &World) {
         self.theme = theme;
         let t = &self.theme;
         for (id, hex, int) in [(self.lights.0, 0x8a7766, 0.75), (self.lights.1, 0xffa04a, 4.2), (self.lights.2, 0xffe2c0, 0.55)] {
@@ -173,6 +179,7 @@ impl Stage {
         self.scene.background = Some(t.bg);
         self.backdrop.paint(t);
         self.core.paint(t);
+        self.bridges.paint(t, &w.bridges);
     }
 
     fn new_session(&mut self, s: &Session) -> SessVis {
@@ -183,17 +190,17 @@ impl Stage {
         let mut g = Node::sprite(glow_mat.clone());
         g.scale = Vec3::splat(k::ICON_W);
         g.render_order = 2;
-        self.scene.add_child(root, g);
+        let glow = self.scene.add_child(root, g);
         let mut halo = Ring::new(&mut self.scene, root, &self.band, RingOpts { glow: 1.2, dashes: 16.0, dash_speed: 0.3, ..Default::default() });
         self.scene.node_mut(halo.node).render_order = 2;
         halo.flush();
         let mut sp = Node::sprite(sprite_mat.clone());
         sp.scale = Vec3::splat(k::ICON_W);
         sp.render_order = 3;
-        self.scene.add_child(root, sp);
+        let sprite = self.scene.add_child(root, sp);
         let orbit = Ring::new(&mut self.scene, Scene::ROOT, &self.band, RingOpts { glow: 2.2, floor: 0.38, ..Default::default() });
         self.scene.node_mut(root).visible = false;
-        SessVis { root, glow_mat, sprite_mat, halo, orbit, icon, drones: HashMap::new() }
+        SessVis { root, glow, glow_mat, sprite, sprite_mat, halo, orbit, icon, drones: HashMap::new() }
     }
 
     fn draw_icon(&mut self, s: &Session) {
@@ -205,7 +212,7 @@ impl Stage {
             &self.fonts,
             &IconSession {
                 name: clip(&s.s.name, 11),
-                label: orbiterm_base::i18n::t(&format!("app.status.{}", s.status)),
+                label: orbiterm_base::i18n::t(&format!("app.status.{}", s.look())),
                 color: to_rgb8(s.color),
                 waiting: s.status == "waiting",
                 ctx,
@@ -246,6 +253,7 @@ impl Stage {
             }
             self.apply_session(s, cam, now);
         }
+        self.bridges.apply(&mut self.scene, &w.bridges, cam, w.act.saver || w.act.slow);
         // stations
         for (st, vis) in w.stations.iter().zip(&self.stations) {
             let m = &vis.model;
@@ -295,6 +303,11 @@ impl Stage {
             n.position = s.pos;
             n.scale = Vec3::splat(s.scale.max(0.001));
         }
+        // Two at work together are drawn over the other chats, which pass under them: their names stay in sight.
+        let over = if s.shell() > 0.0 { 3 } else { 0 };
+        for (node, order) in [(v.glow, 2), (v.halo.node, 2), (v.sprite, 3)] {
+            self.scene.node_mut(node).render_order = order + over;
+        }
         v.glow_mat.write().color = l.glow;
         v.sprite_mat.write().opacity = l.icon_opacity;
         self.scene.node_mut(v.halo.node).rotation = cam.quat();
@@ -311,9 +324,10 @@ impl Stage {
             {
                 let n = self.scene.node_mut(v.orbit.node);
                 n.rotation = s.quat;
-                n.position = Vec3::ZERO;
+                n.position = l.orbit_pos;
             }
             v.orbit.set_ring(&mut self.scene, l.orbit_radius, 0.9, 12.0);
+            self.scene.node_mut(v.orbit.node).scale.x *= l.orbit_wide;
             v.orbit.color = s.hue;
             v.orbit.opacity = l.orbit_opacity;
             v.orbit.head = l.orbit_head;

@@ -166,7 +166,7 @@ fn switch(name: &str, to: &str, window: Option<&mut Window>, cx: &mut App) {
     });
     let Some((id, cwd, pid)) = chat else {
         let again = move |s: Arc<Session>, name: String, account: ClaudeAccount, cx: &mut App| {
-            if s.restart(Launch { cwd: folder.clone().into(), command: None, account_dir: dir.clone() }) {
+            if s.restart(Launch { cwd: folder.clone().into(), command: None, account_dir: dir.clone(), giver: s.launch().giver }) {
                 ClaudeAccounts::picked(&account.id, Some(&folder));
             }
             hud(&name, cx, |h| h.note = None);
@@ -183,7 +183,7 @@ fn switch(name: &str, to: &str, window: Option<&mut Window>, cx: &mut App) {
         };
     };
     let command = Some(vec!["claude".to_owned(), "--resume".into(), id.clone()]);
-    if !s.restart(Launch { cwd: cwd.clone().into(), command, account_dir: dir }) {
+    if !s.restart(Launch { cwd: cwd.clone().into(), command, account_dir: dir, giver: s.launch().giver }) {
         return;
     }
     ClaudeAccounts::picked(&account.id, Some(&cwd));

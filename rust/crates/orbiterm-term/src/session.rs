@@ -3,6 +3,7 @@
 //! instead (`host`): then it goes on without the app, and the app attaches to it again at the next start.
 
 use crate::host::{self, Events, Link, Pump, wire::{Request, Response}};
+use orbiterm_base::report::Report;
 use orbiterm_base::shell::{self, quote};
 use orbiterm_base::{paths, proc};
 use parking_lot::{Condvar, Mutex};
@@ -31,6 +32,9 @@ pub struct Launch {
     pub command: Option<Vec<String>>,
     /// Another Claude account's folder (CLAUDE_CONFIG_DIR); None for the default one.
     pub account_dir: Option<PathBuf>,
+    /// The session whose AI had this one opened to work for it. Its programs find the name in ORBITERM_GIVER, so another
+    /// Orbiterm (the staging app beside the released one) knows who opened whom too.
+    pub giver: Option<String>,
 }
 
 /// A folder of the app's own programs, last on the sessions' PATH so one of the user's own comes first.
@@ -44,6 +48,8 @@ pub struct Session {
     ending: AtomicBool,
     /// When the user last typed or pasted here (ms since 1970); 0: never.
     typed: AtomicU64,
+    /// What the program in it says it is doing: told by its view, which reads what it prints.
+    report: Mutex<Report>,
     /// Set when the shell lives in the session host.
     remote: Option<Remote>,
 }
@@ -100,6 +106,7 @@ impl Session {
             output,
             ending: AtomicBool::new(false),
             typed: AtomicU64::new(0),
+            report: Mutex::default(),
             remote: None,
         });
         let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> = Arc::default();
@@ -137,7 +144,9 @@ impl Session {
         for (k, v) in shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path)) {
             cmd.env(k, v);
         }
-        cmd.env("ORBITERM_SESSION", &state.name);
+        for (k, v) in own_environment(&state.name, &launch) {
+            cmd.env(k, v);
+        }
         cmd.cwd(if launch.cwd.is_dir() { launch.cwd.as_path() } else { paths::home() });
         let child = pair.slave.spawn_command(cmd)?;
         // Ours must go, or reading never ends.
@@ -286,6 +295,14 @@ impl Session {
         self.typed.load(Ordering::Relaxed) as f64
     }
 
+    pub fn set_report(&self, report: Report) {
+        *self.report.lock() = report;
+    }
+
+    pub fn report(&self) -> Report {
+        self.report.lock().clone()
+    }
+
     /// `cell` in device pixels.
     pub fn resize(&self, cols: u16, rows: u16, cell: (u32, u32)) {
         let px = |n: u16, c: u32| u16::try_from(u32::from(n).saturating_mul(c)).unwrap_or(u16::MAX);
@@ -373,6 +390,12 @@ impl Session {
             std::thread::spawn(move || drop(master));
         }
     }
+}
+
+/// What tells the programs in a session where they run.
+fn own_environment(name: &str, launch: &Launch) -> Vec<(&'static str, String)> {
+    let giver = launch.giver.clone().map(|g| ("ORBITERM_GIVER", g));
+    std::iter::once(("ORBITERM_SESSION", name.to_owned())).chain(giver).collect()
 }
 
 struct Running {
@@ -510,6 +533,7 @@ impl Session {
             output,
             ending: AtomicBool::new(false),
             typed: AtomicU64::new(0),
+            report: Mutex::default(),
             remote: Some(Remote {
                 link: link.clone(),
                 id: id.clone(),
@@ -572,8 +596,7 @@ impl Session {
         let (program, args) = shell_command(&launch);
         let mut env = shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path));
         let (name, size) = { let s = self.state.lock(); (s.name.clone(), s.size) };
-        env.retain(|(k, _)| k != "ORBITERM_SESSION");
-        env.push(("ORBITERM_SESSION".into(), name.clone()));
+        env.extend(own_environment(&name, &launch).into_iter().map(|(k, v)| (k.to_owned(), v)));
         let cwd = if launch.cwd.is_dir() { launch.cwd.clone() } else { paths::home().to_path_buf() };
         let meta = serde_json::to_string(&launch).unwrap_or_default();
         let answer = r.link.start(|rid| Request::Spawn {

@@ -156,14 +156,18 @@ impl World {
             if n.dying != 0.0 || !n.visible {
                 continue;
             }
-            if n.status == "busy" {
+            if n.look() == "busy" {
+                // The shell says it.
+                if n.shell() > 0.0 {
+                    continue;
+                }
                 let rad = k::HEX * 1.62 * n.scale;
                 for i in 0..3 {
                     let a = turn + i as f32 * TAU / 3.0;
                     let p = n.pos + self.cam.right * (a.cos() * rad) + self.cam.up * (a.sin() * rad);
                     self.fx.glow(p, n.color, 1.5, 5.0 * n.scale);
                 }
-            } else if n.home_kind == Some(HomeKind::Park) {
+            } else if n.home_kind == Some(HomeKind::Park) || n.status == "waiting" {
                 let waiting = n.status == "waiting";
                 let (period, count) = if waiting { (1300.0f64, 3) } else { (2200.0, 2) };
                 for kk in 0..count {
@@ -229,13 +233,18 @@ impl World {
         let hidden = self.hidden_by_core(self.sessions[i].pos);
         let cam = &self.cam;
         let s = &self.sessions[i];
-        let visible = s.visible && s.dying == 0.0 && s.home_kind != Some(HomeKind::Park) && !hidden;
-        let r = k::HEX * s.scale;
-        let lp = s.pos + cam.up * -(r * 1.28);
-        let fp = s.pos + cam.up * (r * 1.32);
+        let visible = s.visible && s.dying == 0.0 && !s.fam.parked && !hidden;
+        // Clear of the hexagon, and of the shell round it. In a shell the title goes to the side away from the core, a helper's to
+        // the side away from its giver.
+        let (r, shell) = (k::HEX * s.scale, s.shell() * s.scale);
+        let giver = s.fam.giver.as_deref().filter(|_| s.fam.joined).and_then(|g| self.si(g)).map_or(Vec3::ZERO, |g| self.sessions[g].pos);
+        let up = shell > 0.0 && (s.pos - giver).dot(cam.up) > if s.label_up { -12.0 } else { 12.0 };
+        let lp = s.pos + cam.up * if up { shell * 1.08 } else { -(r * 1.28).max(shell * 1.06) };
+        let fp = s.pos + cam.up * if shell > 0.0 && !up { shell * 1.08 } else { r * 1.32 };
         let s = &mut self.sessions[i];
-        s.label_vis = visible;
-        s.label_pos = lp;
-        s.ft_pos = fp;
+        (s.label_vis, s.label_up) = (visible, up);
+        (s.label_pos, s.ft_pos) = (lp, fp);
+        let over = visible && !self.bridges.list.is_empty() && self.title_over(i);
+        self.sessions[i].title_hid = over;
     }
 }

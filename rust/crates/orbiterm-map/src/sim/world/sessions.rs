@@ -1,4 +1,4 @@
-//! Sessions, their drones, and which orbit or parking place each gets.
+//! Sessions, their drones, and which parking place each gets.
 use super::*;
 
 impl World {
@@ -8,13 +8,19 @@ impl World {
             self.color_index(&s.id);
         }
         list.sort_by_key(|s| self.color_idx[&s.id]);
+        let first = !self.booted;
         let mut delay = 0.0;
+        let mut changed: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         for s in list {
             if self.si(&s.id).is_none() {
                 let ci = self.color_idx[&s.id];
-                let n = Session::new(s, ci, now, if self.booted { 0.0 } else { delay });
+                let mut n = Session::new(s, ci, now, if first { delay } else { 0.0 });
                 delay += 160.0;
+                if let Some(g) = self.giver_of(s).filter(|_| !first) {
+                    n.born_of(self.sessions[g].pos, now);
+                    self.act.until = self.act.until.max(now + 3400.0);
+                }
                 self.sessions.push(n);
                 if self.booted {
                     self.ripple(Ref::Sun, self.pal.accent, 70.0, 1200.0, now, true);
@@ -22,11 +28,9 @@ impl World {
             }
             let i = self.si(&s.id).unwrap();
             if self.sessions[i].status != s.status {
-                self.status(&s.id, &s.status, now);
+                changed.push((s.id.clone(), s.status.clone()));
             }
-            if self.sessions[i].set_session(s, now) {
-                self.act.until = self.act.until.max(now + 1600.0);
-            }
+            self.sessions[i].set_session(s);
             self.sync_drones(i, s, now);
             seen.insert(s.id.clone());
         }
@@ -35,11 +39,15 @@ impl World {
             if !seen.contains(&self.sessions[i].sid) && self.sessions[i].dying == 0.0 {
                 self.sessions[i].die(now);
                 let (p, c) = (self.sessions[i].pos, self.sessions[i].color);
-                self.sparks(p, c, 26, 90.0, now);
+                if !self.sessions[i].back {
+                    self.sparks(p, c, 26, 90.0, now);
+                }
             }
         }
-        self.assign_orbits();
-        self.assign_parking();
+        self.link(now, first);
+        for (sid, status) in changed {
+            self.status(&sid, &status, now);
+        }
     }
 
     pub(super) fn sync_drones(&mut self, i: usize, s: &SessIn, now: f64) {
@@ -81,27 +89,6 @@ impl World {
             if !seen.contains(&d.ag.id) && d.dying == 0.0 {
                 d.dying = now;
             }
-        }
-    }
-
-    pub(super) fn assign_orbits(&mut self) {
-        let mut orb: Vec<usize> = (0..self.sessions.len()).filter(|&i| self.sessions[i].dying == 0.0 && self.sessions[i].home_kind == Some(HomeKind::Orbit)).collect();
-        orb.sort_by(|&a, &b| {
-            let (x, y) = (&self.sessions[a], &self.sessions[b]);
-            (x.status == "ended").cmp(&(y.status == "ended")).then(x.ci.cmp(&y.ci))
-        });
-        let n = orb.len();
-        for (i, &o) in orb.iter().enumerate() {
-            let s = &mut self.sessions[o];
-            s.phi_target = i as f32 * PI / n.max(1) as f32;
-            s.r_target = k::ATOM_R + i as f32 * k::ATOM_STEP;
-            if s.fresh {
-                s.phi = s.phi_target;
-                s.r = s.r_target;
-            }
-        }
-        for s in &mut self.sessions {
-            s.fresh = false;
         }
     }
 

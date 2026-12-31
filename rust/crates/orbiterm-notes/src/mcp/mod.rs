@@ -4,6 +4,9 @@
 //!   an AI (stdio) -> the app itself, run as `--mcp-bridge` ([`bridge::run`]) -> a local socket (on Windows a named pipe) + token file ->
 //!   the running app ([`server::Server`]) -> [`dispatch::run`] -> the sessions (through [`Host`]) and the notes ([`Library`])
 //!
+//! A caller's scope is one of three: "full" (the sessions, the notes), "notes", or "helpers" (`crate::helpers`), each with a server
+//! name and a launcher of its own.
+//!
 //! The app implements [`Host`] for what only it knows (its terminals, their text, the AI sessions, the note windows).
 
 pub mod agents;
@@ -17,9 +20,14 @@ pub mod reply;
 pub mod send;
 pub mod server;
 pub mod tools;
-mod wrap;
+pub mod wrap;
 
+use crate::helpers::agent::Agent;
+use crate::helpers::work::Work;
+use crate::helpers::{Helpers, Opening};
 use crate::library::Library;
+use orbiterm_base::report::Report;
+use orbiterm_base::screen::Screen;
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -77,6 +85,32 @@ impl Config {
     pub fn notes_name(&self) -> String {
         format!("orbiterm-notes{}", self.suffix())
     }
+
+    /// The name of the server they give one another work through.
+    pub fn helpers_name(&self) -> String {
+        format!("orbiterm-helpers{}", self.suffix())
+    }
+
+    /// The names of all three.
+    pub fn names(&self) -> [String; 3] {
+        [self.server_name(), self.notes_name(), self.helpers_name()]
+    }
+
+    /// This build and the other one that can run beside it (the installed app, a trial), each with its data in a folder of its own.
+    fn builds(&self) -> Vec<Config> {
+        let mut out = vec![self.clone()];
+        let there = |(folder, tag): (&str, &str)| {
+            let dir = self.dir.parent()?.parent()?.join(folder).join("mcp");
+            (dir != self.dir && dir.is_dir()).then(|| Config { tag: tag.to_owned(), dir, ..self.clone() })
+        };
+        out.extend(orbiterm_base::paths::BUILDS.into_iter().filter_map(there));
+        out
+    }
+}
+
+/// What a caller's server offers: a name nobody knows is the whole one.
+fn scope(asked: Option<&str>) -> &'static str {
+    ["notes", "helpers"].into_iter().find(|s| asked == Some(s)).unwrap_or("full")
 }
 
 /// An AI session as the app's engine sees it.
@@ -93,16 +127,19 @@ pub struct Brief {
     pub pid: Option<i32>,
     pub live: bool,
     pub conv_id: Option<String>,
+    /// The engine only guesses its status, from the CPU.
+    pub guessed: bool,
 }
 
 /// An AI session that runs in one of Orbiterm's own terminals.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub brief: Brief,
-    /// "claude", "codex", "agy" or "cursor".
-    pub kind: String,
+    pub agent: &'static Agent,
     /// The session that hosts it.
     pub screen: String,
+    /// What it is doing, by its own word when it gives one.
+    pub work: Work,
 }
 
 /// What only the app knows. Methods are called from the server's threads: they must not block on the interface for long.
@@ -132,6 +169,20 @@ pub trait Host: Send + Sync {
     fn close_note(&self, id: &str);
     /// Whether a terminal session's name is one of Orbiterm's own.
     fn is_own_session(&self, session: &str) -> bool;
+    /// What the program in a session says it is doing (`orbiterm_base::report`).
+    fn report(&self, session: &str) -> Option<Report>;
+    /// The end of a session's screen, cell by cell.
+    fn screen(&self, session: &str) -> Option<Screen>;
+    /// When the user last typed into a session (ms since 1970; 0: never seen).
+    fn typed_at(&self, session: &str) -> f64;
+    /// A session's program is told that its terminal has the keyboard (some draw their caret only then), or that this is over.
+    fn report_focus(&self, session: &str, on: bool);
+    /// Opens a helper's chat beside its giver's, without moving the keyboard: its session's name.
+    fn open_helper(&self, opening: Opening) -> Option<String>;
+    /// Ends a helper's chat and closes its pane, wherever it is. Doesn't wait for it: this may come from the window's thread.
+    fn end_helper(&self, session: &str);
+    /// The app is quitting: its sessions end, and come back at its next start.
+    fn stopping(&self) -> bool;
 }
 
 /// What the server threads read (the app writes it).
@@ -223,6 +274,7 @@ pub struct Context {
     pub config: Config,
     pub host: Arc<dyn Host>,
     pub library: Arc<Library>,
+    pub helpers: Arc<Helpers>,
 }
 
 /// Rotating log of 1 MB: `file`, and `file.1` the one before.

@@ -36,7 +36,15 @@ impl MapView {
                     orbiterm_ui::faded(div(), c("accent"), col, black(), blink).ml(pt(4.0)).px(pt(5.0)).py(pt(1.0)).text_size(pt(5.4)).line_height(relative(1.3))
                         .children((st.live > 0).then(|| halo(i18n::tp("orbit.live", &[("n", &st.live.to_string())])).spaced(0.1))),
                 );
-            let body = div().flex().flex_col().items_center().child(head).children((!far && !last.is_empty()).then(|| words(halo(last).within(pt(130.0)), 9.0, rgba(0xf5ebe09e).into(), false)));
+            let body = div()
+                .id(st.c)
+                .flex()
+                .flex_col()
+                .items_center()
+                .opacity(if st.hid { 0.0 } else { 1.0 })
+                .transition(orbiterm_ui::motion::ms(250))
+                .child(head)
+                .children((!far && !last.is_empty()).then(|| words(halo(last).within(pt(130.0)), 9.0, rgba(0xf5ebe09e).into(), false)));
             out.push(self.word(at, false, body).into_any_element());
         }
         self.session_names(far, now, &mut out, cx);
@@ -60,20 +68,20 @@ impl MapView {
         for s in &self.world.sessions {
             if s.label_vis {
                 if let Some(at) = self.px(s.label_pos) {
-                    let title = format!("{}{}", if s.s.worktree { "\u{2387} " } else { "" }, clip(if !s.s.title.is_empty() { &s.s.title } else if !s.s.last_prompt.is_empty() { &s.s.last_prompt } else { &s.s.cwd }, 32));
-                    let o = if far { 0.0 } else if s.status == "ended" { 0.55 } else { 1.0 };
+                    let gone = far || s.title_hid;
+                    let o = if gone { 0.0 } else if s.status == "ended" { 0.55 } else { 1.0 };
                     // The title is its session: to look at, to press, to drag.
                     let (moved, pressed) = (s.sid.clone(), s.sid.clone());
                     let label = div()
                         .id(SharedString::from(format!("sl-{}", s.sid)))
                         .opacity(o)
                         .transition(orbiterm_ui::motion::ms(250))
-                        .when(!far, |d| {
+                        .when(!gone, |d| {
                             d.on_mouse_move(cx.listener(move |this, _, _, _| this.title = Some(moved.clone())))
                                 .on_any_mouse_down(cx.listener(move |this, _, _, _| this.title = Some(pressed.clone())))
                         })
-                        .child(words(glow::glow(title, 4.0, black()).and(2.0, black()).down(1.0), 10.0, rgba(0xf5ebe0e0).into(), false).line_height(relative(1.25)));
-                    out.push(self.word(at, false, label).into_any_element());
+                        .child(words(glow::glow(s.title(), 4.0, black()).and(2.0, black()).down(1.0), 10.0, rgba(0xf5ebe0e0).into(), false).line_height(relative(1.25)));
+                    out.push(self.word(at, s.label_up, label).into_any_element());
                 }
                 if let Some(at) = self.px(s.ft_pos).filter(|_| !far) {
                     let stack = div().flex().flex_col().items_center().gap(pt(2.0)).children(s.floats.iter().filter_map(|f| {

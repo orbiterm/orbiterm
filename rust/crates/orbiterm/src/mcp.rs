@@ -1,17 +1,24 @@
 //! Orbiterm's MCP server, for Claude Desktop, Claude Code and the AIs in the terminals: what it asks of the app, and when
 //! it runs. The server itself is `orbiterm_notes::mcp`.
 
+mod helpers;
+
+pub use helpers::{ForEngine, ended, helpers, sessions_back, switched as helpers_switched};
+
 use crate::TRIAL;
 use crate::desk;
 use crate::hub::{Hub, HubEvent};
 use crate::ui::ask::{self, Kind, Look};
 use crate::{tray, window};
 use gpui::*;
-use orbiterm_base::{prefs, proc, t, tp};
+use orbiterm_base::report::Report;
+use orbiterm_base::screen::Screen;
+use orbiterm_base::{paths, prefs, proc, t, tp};
 use orbiterm_engine::{Engine, last_reply};
 use orbiterm_model::accounts::ClaudeAccounts;
 use orbiterm_model::session as model;
 use orbiterm_notes::ai;
+use orbiterm_notes::helpers::{self as work, Opening};
 use orbiterm_notes::library::Library;
 use orbiterm_notes::projects;
 use orbiterm_notes::mcp::{self, Brief, Config, Context as Served, SHARED, connect, server::Server};
@@ -37,6 +44,7 @@ enum Ask {
     Shown(SyncSender<bool>),
     Present(String, Option<bool>),
     Close(String),
+    Helper(helpers::Ask),
 }
 
 struct AppHost {
@@ -118,6 +126,34 @@ impl mcp::Host for AppHost {
     fn is_own_session(&self, session: &str) -> bool {
         session.starts_with(&model::prefix())
     }
+
+    fn report(&self, session: &str) -> Option<Report> {
+        Some(session::named(session)?.report())
+    }
+
+    fn screen(&self, session: &str) -> Option<Screen> {
+        self.screen_of(session)
+    }
+
+    fn typed_at(&self, session: &str) -> f64 {
+        session::named(session).map_or(0.0, |s| s.typed_at())
+    }
+
+    fn report_focus(&self, session: &str, on: bool) {
+        self.tell_focus(session, on);
+    }
+
+    fn open_helper(&self, opening: Opening) -> Option<String> {
+        self.open(opening)
+    }
+
+    fn end_helper(&self, session: &str) {
+        self.end(session);
+    }
+
+    fn stopping(&self) -> bool {
+        helpers::stopping()
+    }
 }
 
 struct Running {
@@ -131,17 +167,16 @@ impl Global for Running {}
 
 pub fn config() -> Config {
     let exe = std::env::current_exe().unwrap_or_default();
-    Config::new(if TRIAL { "rust" } else { "" }, exe, PREFIXES.iter().map(|p| (*p).to_owned()).collect())
+    Config::new(paths::BUILD.1, exe, PREFIXES.iter().map(|p| (*p).to_owned()).collect())
 }
 
-/// `--mcp-bridge [notes]`: this process only carries an AI's calls to the app that runs. True when it was one.
+/// `--mcp-bridge [notes|helpers]`: this process only carries an AI's calls to the app that runs. True when it was one.
 pub fn bridge() -> bool {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() != Some("--mcp-bridge") {
         return false;
     }
-    let scope = if args.next().as_deref() == Some("notes") { "notes" } else { "full" };
-    mcp::bridge::run(config(), scope, env!("CARGO_PKG_VERSION"));
+    mcp::bridge::run(config(), args.next().as_deref(), env!("CARGO_PKG_VERSION"));
     true
 }
 
@@ -150,7 +185,8 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
     let (asks, asked) = async_channel::unbounded();
     let host = Arc::new(AppHost { engine: hub.read(cx).engine.clone(), briefs: Mutex::default(), asks });
     let config = config();
-    let served = Arc::new(Served { config: config.clone(), host: host.clone(), library: library.clone() });
+    let helpers = helpers::begin(host.clone());
+    let served = Arc::new(Served { config: config.clone(), host: host.clone(), library: library.clone(), helpers: helpers.clone() });
     let server = Server::new(served.clone());
     cx.set_global(Running { desktop: Cell::new(None), config: config.clone(), served, server });
     cx.spawn(async move |cx| {
@@ -164,6 +200,7 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
             let briefs: Vec<Brief> = hub.read(cx).chats.briefs.values().filter(|b| b.live).map(brief).collect();
             SHARED.note_briefs(&briefs, &library);
             *host.briefs.lock() = briefs;
+            helpers.changed();
         }
     })
     .detach();
@@ -172,14 +209,18 @@ pub fn init(library: Arc<Library>, cx: &mut App) {
     connect::write_launcher(&config);
     refresh(cx);
     // The installed app has put its own notes server into the AIs' settings: a trial beside it stays out of them.
-    if !TRIAL {
-        let taken = cx.background_spawn(async move { connect::take_over(&config) });
-        cx.spawn(async move |cx| {
-            taken.await;
-            cx.update(tell_ais);
-        })
-        .detach();
+    if TRIAL {
+        return helpers::tell_ais(cx);
     }
+    let taken = cx.background_spawn(async move { connect::take_over(&config) });
+    cx.spawn(async move |cx| {
+        taken.await;
+        cx.update(|cx| {
+            tell_ais(cx);
+            helpers::tell_ais(cx);
+        });
+    })
+    .detach();
 }
 
 fn brief(b: &orbiterm_engine::view::SessionBrief) -> Brief {
@@ -194,6 +235,7 @@ fn brief(b: &orbiterm_engine::view::SessionBrief) -> Brief {
         pid: b.pid,
         live: b.live,
         conv_id: b.conv_id.clone(),
+        guessed: b.guessed,
     }
 }
 
@@ -205,10 +247,10 @@ pub fn set_mode(mode: &str, cx: &mut App) {
     settings::changed(settings::Changed::Pref("mcpMode"), cx);
 }
 
-/// The server runs while Claude's access or the notes' tools are on, and stops the moment both are off.
+/// The server runs while Claude's access, the notes' tools or the helpers' are on, and stops the moment all are off.
 pub fn refresh(cx: &mut App) {
     let Some(r) = cx.try_global::<Running>() else { return };
-    if SHARED.mode() == "off" && ai::mode() == ai::Mode::Off {
+    if SHARED.mode() == "off" && ai::mode() == ai::Mode::Off && !work::on() {
         r.server.stop();
     } else if !r.server.running() && !r.server.start() {
         tracing::error!("the MCP server couldn't start");
@@ -220,9 +262,9 @@ pub fn refresh(cx: &mut App) {
 /// The notes' server into the AIs' settings, or out of them, as the switch says.
 pub fn tell_ais(cx: &mut App) {
     if let Some(r) = cx.try_global::<Running>() {
-        let names = [r.config.server_name(), r.config.notes_name()];
+        let (names, on) = (r.config.names(), || ai::mode() != ai::Mode::Off);
         // The other Claude accounts have what the default one has.
-        ai::sync(r.config.notes_name(), Some(connect::notes_launcher(&r.config)), move || ClaudeAccounts::sync_mcp(&names.each_ref().map(String::as_str)));
+        ai::sync(r.config.notes_name(), connect::notes_launcher(&r.config), on, move || ClaudeAccounts::sync_mcp(&names.each_ref().map(String::as_str)));
     }
 }
 
@@ -324,5 +366,6 @@ fn answer(ask: Ask, cx: &mut App) {
         }
         Ask::Present(id, on_top) => notes::window::present(&id, on_top, cx),
         Ask::Close(id) => notes::window::close_window(&id, cx),
+        Ask::Helper(ask) => helpers::answer(ask, cx),
     }
 }

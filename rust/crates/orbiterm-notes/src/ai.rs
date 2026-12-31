@@ -249,38 +249,37 @@ fn same_path(a: &str, b: &str) -> bool {
     a == b
 }
 
-/// The tools as the mode says (on a thread of its own, one run at a time). `launcher` is the notes-only launcher the AIs run; None
-/// while the app has none (nothing is added or taken out then).
-pub fn sync(name: String, launcher: Option<PathBuf>, done: impl FnOnce() + Send + 'static) {
+/// One of our servers in the AIs' settings, or out of them, as its switch says (on a thread of its own, one run at a time: each
+/// edits the same files). `launcher` is what the AIs run for it.
+pub fn sync(name: String, launcher: PathBuf, on: fn() -> bool, done: impl FnOnce() + Send + 'static) {
     static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let work = move || {
         let one = ONE.lock();
-        if let Some(launcher) = launcher.map(|p| p.to_string_lossy().into_owned()) {
-            // (Asked here: the switch may have moved on while another run was at it.)
-            let on = mode() != Mode::Off;
-            for tool in TOOLS.iter().copied().filter(|t| t.present()) {
-                let now = tool.registered(&name);
-                if on && now.as_deref().is_some_and(|n| same_path(n, &launcher)) {
-                    continue;
+        let launcher = launcher.to_string_lossy().into_owned();
+        // (Asked here: the switch may have moved on while another run was at it.)
+        let on = on();
+        for tool in TOOLS.iter().copied().filter(|t| t.present()) {
+            let now = tool.registered(&name);
+            if on && now.as_deref().is_some_and(|n| same_path(n, &launcher)) {
+                continue;
+            }
+            let took = match (on, now) {
+                (true, Some(_)) => tool.replace(&name, &launcher),
+                (true, None) => tool.add(&name, &launcher),
+                (false, Some(_)) => {
+                    tool.remove(&name);
+                    true
                 }
-                let took = match (on, now) {
-                    (true, Some(_)) => tool.replace(&name, &launcher),
-                    (true, None) => tool.add(&name, &launcher),
-                    (false, Some(_)) => {
-                        tool.remove(&name);
-                        true
-                    }
-                    (false, None) => true,
-                };
-                if !took {
-                    tracing::warn!("{} didn't take the notes' server", tool.name());
-                }
+                (false, None) => true,
+            };
+            if !took {
+                tracing::warn!("{} didn't take the server {name}", tool.name());
             }
         }
         drop(one);
         done();
     };
-    if let Err(e) = std::thread::Builder::new().name("notes-ai".into()).spawn(work) {
+    if let Err(e) = std::thread::Builder::new().name("ai-servers".into()).spawn(work) {
         tracing::warn!("the AIs' settings can't be brought up to date: {e}");
     }
 }

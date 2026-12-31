@@ -363,7 +363,7 @@ impl ClaudeAccounts {
 
     /// A new account: its folder under ~/.claude-accounts (the path is never changed afterwards: Claude Code keys its sign-in to it),
     /// with the files that should be the same everywhere linked to the default's. Sign-in is a normal terminal
-    /// (`claude auth login`), started by the caller. `mcp_names`: the names Orbiterm's two MCP servers are registered under.
+    /// (`claude auth login`), started by the caller. `mcp_names`: the names Orbiterm's MCP servers are registered under.
     pub fn create(label: &str, hue: Option<&str>, mcp_names: &[&str]) -> Option<ClaudeAccount> {
         let _io = IO.lock();
         let (list, projects) = read();

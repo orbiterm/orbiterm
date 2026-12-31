@@ -13,6 +13,7 @@ pub mod cursor;
 pub mod history;
 pub mod last_reply;
 pub mod lines;
+mod links;
 pub mod memory;
 pub mod model;
 pub mod processes;
@@ -29,6 +30,8 @@ pub mod whose;
 
 
 pub use engine::{Engine, GitSources};
+use orbiterm_base::links::{Launch, Links};
+use std::collections::HashSet;
 pub use state::EngineEvent;
 
 /// A Claude account as the engine needs it (its registry, its limits file).
@@ -81,13 +84,21 @@ pub trait Host: Send + Sync + 'static {
     /// Claude's own /rename wrote a title (ChatNames.noteCustom); `when` dates it (a reader of the transcript's file) when the chat is not live.
     fn note_custom_title(&self, _id: &str, _title: &str, _live: bool, _when: &dyn Fn(f64) -> Option<f64>) {}
     /// The saved chats still on disk: names remembered for others go (ChatNames.prune).
-    fn prune_chat_names(&self, _keep: &std::collections::HashSet<String>) {}
+    fn prune_chat_names(&self, _keep: &HashSet<String>) {}
     /// Every Claude account, the default first. Empty: only Claude's own folder.
     fn claude_accounts(&self) -> Vec<ClaudeAccountInfo> {
         Vec::new()
     }
     fn worktree_info(&self, _cwd: &str) -> Option<WorktreeInfo> {
         None
+    }
+    /// The AIs a shell command opens in a terminal of their own.
+    fn opens(&self, _command: &str) -> HashSet<&'static str> {
+        HashSet::new()
+    }
+    /// Who works for whom: `live` is each live session's id and pid, `launches` the commands that opened one.
+    fn links(&self, _live: &[(String, i32)], _launches: &[Launch]) -> Links {
+        Links::default()
     }
     /// Once at start: the accounts' MCP servers follow the default account's, and the account new terminals start with is
     /// checked (ClaudeAccounts.syncMcp, checkPicked). It runs on the engine's thread.

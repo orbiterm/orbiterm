@@ -213,7 +213,8 @@ impl Workspace {
         let Some(pane) = self.pane(id) else { return div().into_any_element() };
         let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
         let this = cx.weak_entity();
-        let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
+        let Some(mut facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
+        facts.title = Self::with_giver(pane, facts.title);
         let bar = many.then(|| {
             let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
             let account = accounts::mark(&session, cx).filter(|_| facts.brief.is_some() && several_accounts(self.panes.iter(), cx));

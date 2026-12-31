@@ -1,26 +1,38 @@
 //! What a request from the socket does: who is calling, which tool, and the checks before it runs (Swift's `McpTools.run`).
 
 use super::notes_tools::{self, Caller};
+use super::server::Asker;
 use super::send::{self, Out};
-use super::tools::{self, Audience};
+use super::tools::{self, Audience, ToolDef};
 use super::{Context, SHARED};
 use crate::ai::Mode;
+use crate::helpers;
 use serde_json::{Map, Value};
 
 fn int(args: &Map<String, Value>, k: &str, default: i64) -> i64 {
     args.get(k).and_then(Value::as_i64).unwrap_or(default)
 }
 
-/// Runs one tool. `peer` is the bridge process that asked; `scope` is "full" or "notes".
-pub fn run(ctx: &Context, tool: &str, args: &Map<String, Value>, peer: i32, scope: &str) -> Out {
+/// Runs one tool for `by`; `scope` is "full", "notes" or "helpers".
+pub fn run(ctx: &Context, tool: &str, args: &Map<String, Value>, by: &Asker, scope: &str) -> Out {
     if !SHARED.allow("all", 120) {
         return (false, "Too many requests. Wait a little.".into());
     }
     let mode = SHARED.mode();
     let hub_on = mode != "off";
+    if scope == "helpers" {
+        return match tool {
+            "__tools" if helpers::on() => {
+                let defs: Vec<Value> = helpers::tools::definitions().iter().map(ToolDef::json).collect();
+                (true, serde_json::to_string(&defs).unwrap_or_else(|_| "[]".into()))
+            }
+            "__tools" => (true, "[]".into()),
+            _ => ctx.helpers.run(tool, args, &helpers::Caller { session: by.session.clone(), connected: by.connected }),
+        };
+    }
     // Where the caller runs, from its process chain: used to offer the notes' tools and to refuse typing, never to allow anything
     // more (a caller that hides from it only loses the notes' tools).
-    let inside_screen = if peer > 0 { ctx.host.session_hosting(peer) } else { None };
+    let inside_screen = by.session.clone();
     let inside = inside_screen.is_some();
     // A caller registered as notes-only (the AIs inside Orbiterm get `orbiterm-notes`) never reaches the session tools.
     let session_tools = hub_on && scope != "notes";
@@ -76,7 +88,7 @@ pub fn run(ctx: &Context, tool: &str, args: &Map<String, Value>, peer: i32, scop
             if !inside && !hub_on {
                 return (false, "Claude access is turned off in Orbiterm.".into());
             }
-            notes_tools::run(ctx, tool, args, &Caller { peer, inside_screen, hub_mode: mode })
+            notes_tools::run(ctx, tool, args, &Caller { peer: by.peer, inside_screen, hub_mode: mode })
         }
     }
 }

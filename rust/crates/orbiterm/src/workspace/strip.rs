@@ -305,18 +305,20 @@ impl Workspace {
             return Some(page.title(cx));
         }
         let by = self.pane(tab.named_by()?)?;
+        // In a split the pane's own bar says who gave it its work.
+        let name = |pane: &Pane, name: String| Some(if tab.panes().len() > 1 { name } else { Self::with_giver(pane, name) }.into());
         if cfg!(windows) {
-            return Some(shown(by, self.title(by, cx)).into());
+            return name(by, shown(by, self.title(by, cx)));
         }
         if let Some(named) = &by.named {
-            return Some(named.clone().into());
+            return name(by, named.clone());
         }
         // The Mac's window's own terminal names its tab as the window is named, then the tab's chat does, then the first one's folder.
         if self.own.is_some_and(|own| tab.panes().contains(&own)) {
             return Some(self.window_title(cx).into());
         }
         let pane = self.told(tab).filter(|p| p.brief.is_some()).unwrap_or(by);
-        Some(shown(pane, self.given_title(pane, cx)).into())
+        name(pane, shown(pane, self.given_title(pane, cx)))
     }
 
     /// The terminal a tab tells of: the one in front in it; on the Mac one with an AI while that one has none.

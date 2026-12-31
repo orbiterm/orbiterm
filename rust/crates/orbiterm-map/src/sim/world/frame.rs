@@ -22,6 +22,11 @@ impl World {
             self.heat = clamp(s.tools_per_min / 18.0, 0.0, 1.0);
         }
         self.update_sessions(dt, now);
+        if self.relink_at.is_some_and(|at| now >= at) {
+            self.link(now, false);
+        }
+        self.bridges.update(&self.sessions, now);
+        self.act.until = self.act.until.max(self.bridges.until);
         self.update_stations(dt, now);
         self.update_ships(dt, now);
         self.update_boxes(dt, now);
@@ -31,6 +36,8 @@ impl World {
         self.draw_tethers();
         self.draw_bolts(now);
         self.draw_ripples(now);
+        self.draw_moon_paths();
+        self.clear_stations();
         self.draw_status_fx(now);
         self.draw_sparks(dt, now);
         self.draw_ships();
@@ -50,7 +57,10 @@ impl World {
                 _ => None,
             };
             let env = Env { cam: &self.cam, view0: &self.view0, now };
-            if self.sessions[i].update(dt, &env, hovered, hd.as_deref()) {
+            let fam = &self.sessions[i].fam;
+            let giver = fam.giver.as_deref().and_then(|g| self.si(g)).map(|g| self.sessions[g].as_giver());
+            let lead = fam.lead.as_ref().and_then(|(sid, _)| self.si(sid)).map(|l| self.sessions[l].theta);
+            if self.sessions[i].update(dt, &env, giver.as_ref(), lead, hovered, hd.as_deref()) {
                 i += 1;
             } else {
                 let gone = self.sessions.remove(i);

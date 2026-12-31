@@ -34,9 +34,18 @@ pub fn launcher(c: &Config) -> PathBuf {
 
 /// The notes-only launcher, for the AIs inside Orbiterm: the same bridge, which then offers no session tool.
 pub fn notes_launcher(c: &Config) -> PathBuf {
+    launcher_for(c, "notes")
+}
+
+/// The one through which they give one another work: only the helpers' tools.
+pub fn helpers_launcher(c: &Config) -> PathBuf {
+    launcher_for(c, "helpers")
+}
+
+fn launcher_for(c: &Config, scope: &str) -> PathBuf {
     let l = launcher(c);
     let stem = l.file_stem().and_then(|s| s.to_str()).unwrap_or("orbiterm-mcp").to_owned();
-    l.with_file_name(format!("{stem}-notes{}", ext()))
+    l.with_file_name(format!("{stem}-{scope}{}", ext()))
 }
 
 /// Claude Desktop's settings, where it is installed. On Windows the Store's (also WinGet's and the new setup's) reads its own copy
@@ -64,7 +73,8 @@ pub fn desktop_found() -> bool {
 /// every start).
 pub fn write_launcher(c: &Config) {
     let exe = c.exe.to_string_lossy().into_owned();
-    for (path, arg, what) in [(launcher(c), "", "Orbiterm's sessions"), (notes_launcher(c), " notes", "the notes in Orbiterm")] {
+    let all = [(launcher(c), "", "Orbiterm's sessions"), (notes_launcher(c), " notes", "the notes in Orbiterm"), (helpers_launcher(c), " helpers", "the AIs it gives work to in Orbiterm")];
+    for (path, arg, what) in all {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }

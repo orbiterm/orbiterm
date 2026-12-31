@@ -63,6 +63,9 @@ impl State {
         }
         if name == "Bash" {
             self.note_shell(ShellCall { id: id.clone(), t: ts, s: s.id.clone(), a: aid.clone(), l: sm.label.clone(), cmd: sm.cmd.clone().unwrap_or_default(), ok: None, d: None });
+            if let Some(command) = &sm.cmd {
+                self.launched(&id, &s.id, command, ts);
+            }
             // Claude running another AI CLI (codex, agy, gemini) in a shell: treat the shell as a subagent of this session so
             // a drone orbits it while it works, just as a Task would. A nested subagent (already inside one) is not given its own.
             if a.is_none()
@@ -114,6 +117,7 @@ impl State {
         actor(s, a).pending_remove(id);
         s.t.pending_remove(id);
         let ok = !b.is_error.0;
+        self.launches.ended(id, ts);
         let hint = self.agent_hints.remove(id);
         let d: Option<f64> = p.as_ref().map(|p| if ts > 0.0 { (ts - p.t).max(0.0) } else { 0.0 });
         // External-AI shell (Codex, agy, Gemini run as a Bash subagent): its drone retires on the result.

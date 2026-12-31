@@ -6,6 +6,7 @@ mod closed;
 mod ending;
 mod escape;
 mod ghost;
+mod helper;
 mod moving;
 mod over;
 mod paged;
@@ -19,7 +20,7 @@ pub use ghost::{SLOP, dragged};
 pub use moving::{Cargo, Landing, PaneDrag};
 pub use tree::Side;
 
-use crate::{desk, head, native, outside, pages, worktrees};
+use crate::{desk, head, mcp, native, outside, pages, worktrees};
 use crate::hub::Hub;
 use crate::reader::Reader;
 use crate::ui::{self, c, menu};
@@ -81,6 +82,8 @@ pub struct Pane {
     /// What it is called without a chat in it: the chat it was opened with or, on the Mac, the last one in it.
     called: Option<String>,
     opened: Instant,
+    /// The AI that gave the one in it its work.
+    helper_of: Option<String>,
     /// The env files of its folder, over it.
     env: Option<EnvOver>,
     /// The worktree that is deleted under it: it stays here, ended.
@@ -191,7 +194,7 @@ pub struct Workspace {
 pub fn shell_in(cwd: PathBuf) -> Launch {
     let account = launch::account_for(&AccountPick::Rule, &[], &cwd.to_string_lossy());
     let account_dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
-    Launch { cwd, command: None, account_dir }
+    Launch { cwd, command: None, account_dir, giver: None }
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -268,8 +271,13 @@ impl Workspace {
 
     /// `half`: beside the one in front or under it, in half of its room; else as large as that one.
     fn start(&mut self, launch: Launch, history: &str, half: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
+        let size = self.front().map_or_else(|| self.grid(window), |p| p.view.read(cx).session().size());
+        self.start_in(launch, history, size, half, window, cx)
+    }
+
+    /// The same for the room of another terminal.
+    fn start_in(&mut self, launch: Launch, history: &str, (cols, rows): (u16, u16), half: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         let name = format!("{}{}", session::prefix(), uuid::Uuid::new_v4());
-        let (cols, rows) = self.front().map_or_else(|| self.grid(window), |p| p.view.read(cx).session().size());
         let less = |cells: u16, cell: Pixels| (((f32::from(cells) - tree::GAP / f32::from(cell)) / 2.0) as u16).max(2);
         let cell = cell_size(window);
         let (cols, rows) = match half {
@@ -290,12 +298,16 @@ impl Workspace {
         let view = cx.new(|cx| TerminalView::new(session, history, cx));
         let events = cx.subscribe_in(&view, window, Self::on_terminal);
         let id = view.entity_id();
-        self.panes.push(Pane { view, brief: None, out_of: None, named: None, called: None, opened: Instant::now(), env: None, deleted: None, was_ai: false, said_end: false, ending: false, _events: events });
+        self.panes.push(Pane { view, brief: None, out_of: None, named: None, called: None, opened: Instant::now(), helper_of: None, env: None, deleted: None, was_ai: false, said_end: false, ending: false, _events: events });
         id
     }
 
     fn on_terminal(&mut self, view: &Entity<TerminalView>, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
         let id = view.entity_id();
+        if let TerminalEvent::Ended = event {
+            let view = view.read(cx);
+            mcp::ended(&view.session().name(), false, view.exit_code());
+        }
         match event {
             TerminalEvent::Ended if self.pane(id).is_some_and(|p| p.ending) => {}
             // Env edits over it that aren't saved keep its place until the user is done with them.
@@ -317,6 +329,7 @@ impl Workspace {
             TerminalEvent::Copied(text) => self.copied(id, text, cx),
             TerminalEvent::Bell => crate::window::bell(window),
             TerminalEvent::Dropped => self.clicked(id, cx),
+            TerminalEvent::Status => mcp::helpers().into_iter().for_each(|h| h.changed()),
             TerminalEvent::Typed => {}
         }
     }
@@ -555,6 +568,14 @@ impl Workspace {
             cx.emit(WorkspaceEvent::Changed);
             cx.notify();
         }
+    }
+
+    /// Its session, called `name` as if the user had typed that.
+    pub fn name(&mut self, id: EntityId, name: Option<String>, cx: &mut Context<Self>) -> Option<String> {
+        let pane = self.pane_mut(id)?;
+        pane.named = name.or(pane.named.take());
+        cx.notify();
+        Some(pane.view.read(cx).session().name())
     }
 
     pub fn set_brief(&mut self, id: EntityId, brief: Option<SessionBrief>, cx: &mut Context<Self>) {

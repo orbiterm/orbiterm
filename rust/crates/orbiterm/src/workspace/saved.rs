@@ -63,7 +63,7 @@ impl Workspace {
         for r in restored {
             let command = r.args.clone().map(|a| if orbiterm_model::launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
             let account = r.account.as_deref().and_then(|id| ClaudeAccounts::account(Some(id)));
-            let launch = Launch { cwd: PathBuf::from(&r.cwd), command, account_dir: account.and_then(|a| a.env_dir().map(PathBuf::from)) };
+            let launch = Launch { cwd: PathBuf::from(&r.cwd), command, account_dir: account.and_then(|a| a.env_dir().map(PathBuf::from)), giver: None };
             match Session::start(&r.name, launch, cols, rows) {
                 Ok(s) => {
                     // Kept for a shell that starts anew: one that never stopped shows its own screen.

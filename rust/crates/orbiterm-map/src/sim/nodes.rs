@@ -3,6 +3,7 @@
 use super::base::*;
 use super::cam::Cam;
 use super::data::{AgentIn, RunawayIn, SessIn, TermIn};
+use super::family::{Family, Giver, SHELL, turn_to};
 use orbiterm_gpu::glam::{Mat3, Quat, Vec3};
 use orbiterm_gpu::scene::Color;
 
@@ -69,6 +70,8 @@ pub fn park_point(cam: &Cam, i: usize) -> (Vec3, f32) {
 pub enum HomeKind {
     Orbit,
     Park,
+    /// With the one it works for.
+    Helper,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,16 +82,18 @@ pub enum Mode {
     Locked,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct Fly {
     pub from: Vec3,
+    /// It leaves its giver, which moves on meanwhile.
+    pub of_giver: bool,
     pub from_scale: f32,
     pub t0: f64,
     pub dur: f64,
 }
 
 /// What a frame leaves for drawing a session's planet.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Look {
     /// The glow sprite's colour (already scaled).
     pub glow: Color,
@@ -99,13 +104,12 @@ pub struct Look {
     pub halo_dashes: f32,
     pub halo_opacity: f32,
     pub orbit_visible: bool,
+    pub orbit_pos: Vec3,
     pub orbit_radius: f32,
+    /// How much wider than high the orbit is.
+    pub orbit_wide: f32,
     pub orbit_opacity: f32,
     pub orbit_head: f32,
-}
-
-pub fn home_kind_of(status: &str) -> HomeKind {
-    if status == "idle" || status == "waiting" { HomeKind::Park } else { HomeKind::Orbit }
 }
 
 pub struct Session {
@@ -133,6 +137,7 @@ pub struct Session {
     pub fresh: bool,
     pub scale: f32,
     pub home_scale: f32,
+    /// None until every session of the state is here (`World::link`).
     pub home_kind: Option<HomeKind>,
     pub slot: i32,
     pub mode: Mode,
@@ -142,6 +147,10 @@ pub struct Session {
     pub drones: Vec<Drone>,
     pub dying: f64,
     pub die_scale: f32,
+    pub die_from: Vec3,
+    /// Its chat closed while it worked for another: it goes back into that one instead of blowing up.
+    pub back: bool,
+    pub fam: Family,
     pub last_usage_fx: f64,
     pub visible: bool,
     pub look_out: Look,
@@ -150,6 +159,9 @@ pub struct Session {
     pub label_vis: bool,
     pub label_pos: Vec3,
     pub ft_pos: Vec3,
+    /// The title is above the planet; it steps back while it would lie across something.
+    pub label_up: bool,
+    pub title_hid: bool,
 }
 
 /// A text floating up from a session.
@@ -189,15 +201,18 @@ impl Session {
             fresh: true,
             scale: 0.04,
             home_scale: 1.0,
-            home_kind: Some(home_kind_of(&s.status)),
+            home_kind: None,
             slot: -1,
             mode: Mode::Fly,
-            fly: Fly { from: Vec3::ZERO, from_scale: 0.04, t0: now + delay, dur: 1500.0 },
+            fly: Fly { from: Vec3::ZERO, of_giver: false, from_scale: 0.04, t0: now + delay, dur: 1500.0 },
             warp: true,
             kick: 0.0,
             drones: Vec::new(),
             dying: 0.0,
             die_scale: 1.0,
+            die_from: Vec3::ZERO,
+            back: false,
+            fam: Family::default(),
             last_usage_fx: 0.0,
             visible: false,
             look_out: Look::default(),
@@ -205,11 +220,43 @@ impl Session {
             label_vis: false,
             label_pos: Vec3::ZERO,
             ft_pos: Vec3::ZERO,
+            label_up: false,
+            title_hid: false,
         }
+    }
+
+    /// A helper that appears later comes out of its giver: its planet leaves it once the particles have gathered (the bridge).
+    pub fn born_of(&mut self, giver: Vec3, now: f64) {
+        self.pos = giver;
+        self.fly = Fly { of_giver: true, t0: now + 700.0, dur: 2000.0, ..self.fly };
+        self.warp = false;
+    }
+
+    /// What the map shows it as: a chat whose turn is over while its helper still works is at work, not waiting for you.
+    pub fn look(&self) -> &str {
+        if self.status == "idle" && (self.fam.gives || self.on_job()) { "busy" } else { &self.status }
+    }
+    /// A helper with work to do: at it, or about to begin, or its turn is over while a helper of its own still works for it.
+    pub fn on_job(&self) -> bool {
+        self.fam.giver.is_some() && (self.status == "busy" || self.status == "waiting" || self.s.helper_start || (self.fam.gives && self.status != "ended"))
+    }
+    /// The shell of particles round it while it has a bridge; 0 without one.
+    pub fn shell(&self) -> f32 {
+        if self.fam.joined || self.fam.circle.moons > 0 { SHELL } else { 0.0 }
+    }
+    pub fn as_giver(&self) -> Giver {
+        Giver { pos: self.pos, scale: self.scale, dying: self.dying != 0.0, circle: self.fam.circle }
+    }
+    /// What stands under it.
+    pub fn title(&self) -> String {
+        let s = &self.s;
+        let text = [&s.title, &s.last_prompt, &s.cwd].into_iter().find(|t| !t.is_empty()).map_or("", |t| t);
+        format!("{}{}", if s.worktree { "\u{2387} " } else { "" }, clip(text, 32))
     }
 
     pub fn start_fly(&mut self, now: f64) {
         self.mode = Mode::Fly;
+        self.fly.of_giver = false;
         self.fly.from = self.pos;
         self.fly.from_scale = self.scale;
         self.fly.t0 = now;
@@ -217,15 +264,22 @@ impl Session {
         self.warp = false;
     }
 
-    pub fn home(&mut self, env: &Env) -> Vec3 {
+    pub fn home(&mut self, env: &Env, giver: Option<&Giver>) -> Vec3 {
         let cam = env.cam;
+        if self.home_kind == Some(HomeKind::Helper) {
+            let Some(g) = giver else { return self.pos };
+            let (at, scale) = self.fam.moon_home(g, cam);
+            self.home_scale = scale;
+            return at;
+        }
         if self.home_kind == Some(HomeKind::Park) && self.slot >= 0 {
             let (p, per_px) = park_point(cam, self.slot as usize);
             self.home_scale = k::PARK_HEX_PX / k::HEX * per_px;
             return p + cam.up * (wave(env.now, 760.0, self.ci as f32 * 1.7) * 1.2 * self.home_scale);
         }
-        self.home_scale = 1.0;
-        self.quat * Vec3::new(self.theta.cos() * self.r, self.theta.sin() * self.r, 0.0)
+        let at = self.quat * Vec3::new(self.theta.cos() * (self.r + self.fam.far), self.theta.sin() * self.r, 0.0) + env.view0.up * self.fam.lift();
+        self.home_scale = self.fam.orbit_scale(at, cam);
+        at
     }
 
     pub fn begin_drag(&mut self, ray: Option<super::cam::Ray>, cam: &Cam) {
@@ -249,40 +303,55 @@ impl Session {
         self.vel = clamp_len(self.vel, 0.0, 1400.0);
     }
 
-    /// A new state of the session: its colour follows its status and its home follows its colour. True when it must fly.
-    pub fn set_session(&mut self, s: &SessIn, now: f64) -> bool {
+    /// A new state of the session. Where it lives follows once all of them are here (`rehome`).
+    pub fn set_session(&mut self, s: &SessIn) {
         self.s = s.clone();
-        if s.status != self.status {
-            self.status = s.status.clone();
-            self.color = status_color(&s.status);
-        }
-        let kind = home_kind_of(&s.status);
-        if Some(kind) != self.home_kind {
-            self.home_kind = Some(kind);
-            if self.mode != Mode::Drag && self.dying == 0.0 {
-                self.start_fly(now);
-                return true;
-            }
-        }
-        false
+        self.status = s.status.clone();
     }
 
-    /// One frame. False when it is gone.
-    pub fn update(&mut self, dt: f32, env: &Env, hovered: bool, hovered_drone: Option<&str>) -> bool {
+    /// Where it lives follows its status and the work it gave or was given. True when it must fly.
+    pub fn rehome(&mut self, now: f64) -> bool {
+        self.color = status_color(self.look());
+        let kind = if self.fam.joined {
+            HomeKind::Helper
+        } else if !self.fam.gives && (self.status == "idle" || self.status == "waiting") {
+            HomeKind::Park
+        } else {
+            HomeKind::Orbit
+        };
+        let before = self.home_kind.replace(kind);
+        let flies = before.is_some_and(|b| b != kind) && self.mode != Mode::Drag && self.dying == 0.0;
+        if flies {
+            self.start_fly(now);
+        }
+        flies
+    }
+
+    /// One frame. `giver`: the one it works for, `lead`: the angle its orbit's first one is at. False when it is gone.
+    pub fn update(&mut self, dt: f32, env: &Env, giver: Option<&Giver>, lead: Option<f32>, hovered: bool, hovered_drone: Option<&str>) -> bool {
         let now = env.now;
+        let side = (self.home_kind == Some(HomeKind::Park) && self.slot >= 0).then(|| slot_ndc(self.slot as usize, env.cam.w).0 > 0.01);
+        self.fam.step(dt, self.pos, giver, side, env.cam);
         self.r += (self.r_target - self.r) * damp(1.6, dt);
         self.phi += (self.phi_target - self.phi) * damp(1.4, dt);
-        self.quat = env.view0.atom_quat(self.phi, k::TILT);
+        self.quat = env.view0.atom_quat(self.phi, self.fam.tilt);
         self.kick = (self.kick - dt * 1.6).max(0.0);
         let ended = self.status == "ended";
-        let omega = 0.42 * (k::ATOM_R / self.r).sqrt() * (if ended { 0.3 } else { 1.0 }) * (1.0 + self.kick * 1.2);
+        let omega = 0.42 * (k::ATOM_R / self.r).sqrt() * (if ended { 0.3 } else { 1.0 }) * (1.0 + self.kick * 1.2) * self.fam.pace;
         self.theta = (self.theta + omega * dt) % TAU;
-        let h = self.home(env);
+        if let (Some(lead), Some((_, off))) = (lead, &self.fam.lead) {
+            self.theta += turn_to(self.theta, lead + off) * damp(0.8, dt);
+        }
+        let h = self.home(env, giver);
         self.home_pos = h;
         self.prev = self.pos;
 
         if self.dying != 0.0 {
-            let u = clamp(((now - self.dying) / 700.0) as f32, 0.0, 1.0);
+            let back = giver.filter(|g| self.back && !g.dying);
+            let u = clamp(((now - self.dying) / if back.is_some() { 1400.0 } else { 700.0 }) as f32, 0.0, 1.0);
+            if let Some(g) = back {
+                self.pos = lerp3(self.die_from, g.pos, ease_in_out(u));
+            }
             self.scale = self.die_scale * (1.0 - ease_out(u));
             if u >= 1.0 {
                 return false;
@@ -299,6 +368,9 @@ impl Session {
                 self.mode = Mode::Locked;
             }
         } else if self.mode == Mode::Fly {
+            if let Some(g) = giver.filter(|_| self.fly.of_giver) {
+                self.fly.from = g.pos;
+            }
             let u = clamp(((now - self.fly.t0) / self.fly.dur) as f32, 0.0, 1.0);
             let e = ease_in_out(u);
             let w = if self.warp { ease_out(u) } else { e };
@@ -317,14 +389,14 @@ impl Session {
         }
         self.visible = !(self.mode == Mode::Fly && now < self.fly.t0);
         self.update_look(now, hovered);
-        self.update_orbit_ring(dt);
+        self.update_orbit_ring(dt, env.view0.up);
         let me = (self.pos, self.scale, self.visible);
         self.drones.retain_mut(|d| d.update(now, me, env.cam, hovered_drone == Some(d.ag.id.as_str())));
         true
     }
 
     fn update_look(&mut self, now: f64, hovered: bool) {
-        let st = self.status.as_str();
+        let st = self.look();
         let mut g = match st {
             "busy" => 0.6 + 0.2 * wave(now, 280.0, 0.0),
             "waiting" => 0.45 + 0.55 * (0.5 + 0.5 * wave(now, 160.0, 0.0)),
@@ -332,15 +404,18 @@ impl Session {
             _ => 0.1,
         };
         g += self.kick * 0.6 + if hovered { 0.4 } else { 0.0 };
-        let busy = st == "busy";
+        let (busy, shell) = (st == "busy", self.shell() > 0.0);
         self.look_out = Look {
-            glow: self.color.scale(1.7 * g),
+            // In a shell its own glow steps back: the shell is what shines, and the name stays easy to read.
+            glow: self.color.scale(if shell { 0.75 } else { 1.7 } * g),
             icon_opacity: if st == "ended" { 0.5 } else { 1.0 },
             halo_radius: k::HEX * if busy { 1.62 } else { 1.8 },
             halo_width: if busy { 1.1 } else { 1.3 },
             halo_color: self.color.scale(1.4),
             halo_dashes: if busy { 16.0 } else { 0.0 },
-            halo_opacity: if busy {
+            halo_opacity: if shell && st != "waiting" {
+                0.0
+            } else if busy {
                 0.5
             } else if st == "idle" {
                 0.2 + 0.3 * (0.5 + 0.5 * wave(now, 900.0, 0.0))
@@ -349,16 +424,18 @@ impl Session {
             } else {
                 0.0
             },
-            ..std::mem::take(&mut self.look_out)
+            ..self.look_out
         };
     }
 
-    fn update_orbit_ring(&mut self, dt: f32) {
+    fn update_orbit_ring(&mut self, dt: f32, up: Vec3) {
         let want = if self.home_kind == Some(HomeKind::Orbit) && self.dying == 0.0 { if self.status == "ended" { 0.18 } else { 0.55 } } else { 0.0 };
         self.orbit_alpha += (want - self.orbit_alpha) * damp(3.0, dt);
         let l = &mut self.look_out;
         l.orbit_visible = self.orbit_alpha > 0.01;
+        l.orbit_pos = up * self.fam.rise;
         l.orbit_radius = self.r;
+        l.orbit_wide = 1.0 + self.fam.far / self.r;
         l.orbit_opacity = self.orbit_alpha;
         l.orbit_head = self.theta;
     }
@@ -366,6 +443,8 @@ impl Session {
     pub fn die(&mut self, now: f64) {
         self.dying = now;
         self.die_scale = self.scale;
+        self.die_from = self.pos;
+        self.back = self.fam.joined;
         for d in &mut self.drones {
             if d.dying == 0.0 {
                 d.dying = now;

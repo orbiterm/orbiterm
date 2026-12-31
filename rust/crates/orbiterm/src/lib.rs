@@ -90,7 +90,7 @@ pub fn init(read_only: bool, cx: &mut App) {
     orbiterm_term::settings::load_fonts(cx);
     take_over();
     look::apply();
-    hub::Hub::init(read_only, cx);
+    hub::Hub::init(read_only, Some(Box::new(mcp::ForEngine)), cx);
     ui::init(cx);
     watch::init(cx);
     joins::init(cx);

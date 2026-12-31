@@ -11,7 +11,7 @@ impl ClaudeAccounts {
         if std::env::var_os("CLAUDE_CONFIG_DIR").is_some_and(|v| !v.is_empty()) { paths::claude().join(".claude.json") } else { paths::home().join(".claude.json") }
     }
 
-    /// Orbiterm's two MCP servers (the Claude access and the notes) follow the default account's config into every other account's:
+    /// Orbiterm's MCP servers (the Claude access, the notes and the helpers) follow the default account's config into every other account's:
     /// registered there, they are registered everywhere; taken out there, taken out everywhere (the default's own entries are only
     /// read). At launch, when an account is added, and when the app (un)registers them.
     pub fn sync_mcp(names: &[&str]) {

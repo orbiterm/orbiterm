@@ -54,7 +54,7 @@ fn conversation(tool: &'static str, pid: Pid, claude_dirs: &[PathBuf]) -> Option
             cwd = folder.or(cwd.take());
             id
         }),
-        "codex" => codex_logged(&codex_hooks::log_database(), pid, since),
+        "codex" => codex_logged(&codex_hooks::log_database(), pid, since).map(|(id, _)| id),
         "agy" => agy_logged(&agy::agy_root(), pid, since),
         _ => cursor_hooks::conversation(pid as u32, since),
     };
@@ -82,7 +82,7 @@ fn written(file: &Path) -> Option<f64> {
 
 /// Codex's log database names each thread with the process it is in. Of a process' threads the one with a log of its own is the
 /// user's (the others make titles and the like), the last one it wrote about the one on the screen.
-fn codex_logged(database: &Path, pid: Pid, since: f64) -> Option<String> {
+fn codex_logged(database: &Path, pid: Pid, since: f64) -> Option<(String, String)> {
     let db = agy_open(&database.to_string_lossy())?;
     let (process, from) = (format!("pid:{pid}:%"), format!("{}", since / 1000.0 - 5.0));
     let mut threads = Vec::new();
@@ -93,7 +93,31 @@ fn codex_logged(database: &Path, pid: Pid, since: f64) -> Option<String> {
         true
     });
     let logs = if threads.is_empty() { Vec::new() } else { rollouts(None) };
-    threads.into_iter().find(|t| logs.iter().any(|l| codex_hooks::session_of_log(l).as_ref() == Some(t) && begun(l).is_some_and(|b| !b.helper)))
+    threads.into_iter().find_map(|t| {
+        let log = logs.iter().find(|l| codex_hooks::session_of_log(l).as_ref() == Some(&t) && begun(l).is_some_and(|b| !b.helper))?.clone();
+        Some((t, log))
+    })
+}
+
+/// The log a Codex without a background service writes itself: `known` for as long as it goes on with that one. The first one, when a
+/// subagent's is open beside it.
+#[cfg(target_os = "macos")]
+pub(crate) fn own_rollout(pid: Pid, _since: f64, known: Option<&str>) -> Option<String> {
+    let mut open: Vec<String> = std::iter::once(pid).chain(proc::children(pid)).flat_map(proc::open_files).filter(|p| p.contains("/rollout-") && p.ends_with(".jsonl")).collect();
+    open.sort();
+    if known.is_some_and(|k| open.iter().any(|o| o == k)) { known.map(str::to_owned) } else { open.into_iter().next() }
+}
+
+/// (Windows doesn't say which files a process has open; Codex's database names its processes.)
+#[cfg(windows)]
+pub(crate) fn own_rollout(pid: Pid, since: f64, _known: Option<&str>) -> Option<String> {
+    std::iter::once(pid).chain(proc::children(pid)).find_map(|p| codex_logged(&codex_hooks::log_database(), p, since)).map(|(_, log)| log)
+}
+
+/// The log of the conversation a Codex was started on (`codex resume <id>`), known before it writes there again.
+pub(crate) fn resumed_rollout(pid: Pid) -> Option<String> {
+    let id = asked_for(&proc::arguments(pid)?)?;
+    rollouts(None).into_iter().find(|l| codex_hooks::session_of_log(l).as_ref() == Some(&id))
 }
 
 /// Codex's logs, those of the last week or all.

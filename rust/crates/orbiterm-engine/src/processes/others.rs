@@ -120,6 +120,7 @@ impl State {
         if tool == "Antigravity" {
             o.turn_open = Some(false);
         }
+        o.codex_alone = tool == "Codex" && proc::arguments(pid).is_some_and(|a| a.iter().take_while(|w| *w != "--").any(|w| w == "--no-daemon"));
         // A Cursor's hooks go in when it is first seen too (it may be installed after Orbiterm started).
         if tool == "Cursor" {
             if !self.host.read_only() {

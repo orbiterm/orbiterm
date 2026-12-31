@@ -167,11 +167,11 @@ impl MainWindow {
         let (name, called) = if modes::names_on() { (modes::name(&s.name), streamer::fake("title", &s.title)) } else { (s.name.clone(), s.title.clone()) };
         let title = tp("app.end.title", &[("name", &fmt::clip(if called.is_empty() { &name } else { &called }, 60))]);
         let terminal = hub.chats.briefs.get(&id).and_then(|b| b.tab.clone());
-        let (mut along, mut copied) = (Along::default(), None);
+        let (mut along, mut copied, mut more) = (Along::default(), None, String::new());
         if let Some(name) = terminal {
-            desk::with(&name, window, cx, |w, id, _, cx| (along, copied) = w.before_card(id, cx));
+            desk::with(&name, window, cx, |w, id, _, cx| (along, copied, more) = w.before_card(id, cx));
         }
-        let text = copied.unwrap_or_else(|| tp("app.end.text", &[("where", &place), ("busy", &busy)])) + &along.told();
+        let text = copied.unwrap_or_else(|| tp("app.end.text", &[("where", &place), ("busy", &busy)])) + &more;
         let this = cx.weak_entity();
         ask::confirm(title, text, t("app.end.ok"), window, cx, move |window, cx| {
             let _ = this.update(cx, |this, cx| this.end_session(&id, along, window, cx));

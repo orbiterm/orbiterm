@@ -23,7 +23,9 @@ const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDTASKALLINFO: c_int = 2;
 const PROC_PIDTBSDINFO: c_int = 3;
 const PROC_PIDVNODEPATHINFO: c_int = 9;
+const PROC_PIDFDVNODEPATHINFO: c_int = 2;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
+const PROX_FDTYPE_VNODE: u32 = 1;
 const PROX_FDTYPE_SOCKET: u32 = 2;
 /// `struct socket_fdinfo` (sys/proc_info.h): its size, and where the parts read here are.
 const SOCKET_FDINFO: usize = 792;
@@ -108,24 +110,55 @@ pub fn children(pid: Pid) -> Vec<Pid> {
     list(PROC_PPID_ONLY, pid as u32)
 }
 
-/// The TCP ports `pid` listens on.
-pub fn listening_ports(pid: Pid) -> Vec<u16> {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Fd {
-        fd: i32,
-        kind: u32,
-    }
-    let mut ports = Vec::new();
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Fd {
+    fd: i32,
+    kind: u32,
+}
+
+/// What `pid` has open.
+fn descriptors(pid: Pid) -> Vec<Fd> {
+    // SAFETY: the buffer is as long as the call is told, and it says how much of it it filled.
     unsafe {
         let bytes = libc::proc_pidinfo(pid, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0);
         if bytes <= 0 {
-            return ports;
+            return Vec::new();
         }
         let mut fds = vec![Fd { fd: 0, kind: 0 }; bytes as usize / size_of::<Fd>() + 16];
         let got = libc::proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.len() * size_of::<Fd>()) as c_int);
         fds.truncate(got.max(0) as usize / size_of::<Fd>());
-        for fd in fds.iter().filter(|f| f.kind == PROX_FDTYPE_SOCKET) {
+        fds
+    }
+}
+
+/// The paths of the files `pid` has open.
+pub fn open_files(pid: Pid) -> Vec<String> {
+    /// `struct vnode_fdinfowithpath` (sys/proc_info.h).
+    #[repr(C)]
+    struct File {
+        info: [u64; 3],
+        path: libc::vnode_info_path,
+    }
+    let path = |fd: &Fd| {
+        // SAFETY: plain data, filled by the call, which is told its size.
+        let file: File = unsafe {
+            let mut out: File = zeroed();
+            let size = size_of::<File>() as c_int;
+            (libc::proc_pidfdinfo(pid, fd.fd, PROC_PIDFDVNODEPATHINFO, (&raw mut out).cast(), size) == size).then_some(out)?
+        };
+        // SAFETY: the path's bytes, all of them inside the field.
+        let raw = unsafe { std::slice::from_raw_parts((&raw const file.path.vip_path).cast::<u8>(), size_of_val(&file.path.vip_path)) };
+        Some(String::from_utf8_lossy(raw.split(|b| *b == 0).next()?).into_owned()).filter(|p| !p.is_empty())
+    };
+    descriptors(pid).iter().filter(|f| f.kind == PROX_FDTYPE_VNODE).filter_map(path).collect()
+}
+
+/// The TCP ports `pid` listens on.
+pub fn listening_ports(pid: Pid) -> Vec<u16> {
+    let mut ports = Vec::new();
+    unsafe {
+        for fd in descriptors(pid).iter().filter(|f| f.kind == PROX_FDTYPE_SOCKET) {
             let mut buf = [0u64; SOCKET_FDINFO / 8];
             if libc::proc_pidfdinfo(pid, fd.fd, PROC_PIDFDSOCKETINFO, buf.as_mut_ptr().cast(), SOCKET_FDINFO as c_int) != SOCKET_FDINFO as c_int {
                 continue;

@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod document;
 pub mod editor;
 pub mod fractional;
+pub mod helpers;
 pub mod key;
 pub mod library;
 pub mod line;

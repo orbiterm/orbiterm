@@ -432,6 +432,8 @@ pub struct OtherAI {
     pub cursor_files: HashMap<String, String>,
     pub cursor_mcp_server: HashMap<String, String>,
     pub codex_token_total: Option<HashMap<String, i64>>,
+    /// A Codex that runs without the background service all the others share.
+    pub codex_alone: bool,
     pub turns: i64,
     pub model_mark: String,
     /// Its records already in its counts, and its calls whose result is (`id_key`s).
@@ -498,6 +500,7 @@ impl OtherAI {
             cursor_files: HashMap::new(),
             cursor_mcp_server: HashMap::new(),
             codex_token_total: None,
+            codex_alone: false,
             turns: 0,
             model_mark: String::new(),
             counted: IdSet::default(),

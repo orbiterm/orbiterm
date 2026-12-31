@@ -61,9 +61,9 @@ pub struct Snapshot {
 }
 
 /// What the chats add to a snapshot, one after the other.
-struct Rows {
-    list: Vec<SessionView>,
-    briefs: Vec<SessionBrief>,
+pub(crate) struct Rows {
+    pub list: Vec<SessionView>,
+    pub briefs: Vec<SessionBrief>,
     running_agents: i64,
     pending_by_cat: HashMap<String, i64>,
 }
@@ -156,6 +156,7 @@ impl State {
             }
             self.other_row(o, now, &mut rows);
         }
+        self.link_helpers(now, &mut rows);
         rows.list.sort_by(|a, b| status_order(&a.status).cmp(&status_order(&b.status)).then(b.last_ts.total_cmp(&a.last_ts)).then_with(|| a.id.cmp(&b.id)));
         // The sessions come out of a map in any order: the same ones are the same list.
         rows.briefs.sort_by(|a, b| a.id.cmp(&b.id));
@@ -283,6 +284,9 @@ impl State {
                 tab: o.host_tab.clone(),
                 last: running.clone(),
                 conv_id: Some(o.conv_id.clone()),
+                helper_of: None,
+                helper_start: false,
+                helping: false,
             });
         }
         // A Codex's conversation is its log's: the chats list shows a running one once, as that saved conversation.
@@ -304,6 +308,7 @@ impl State {
         brief.model = if o.t.model.is_empty() { o.tool.clone() } else { o.t.model.clone() };
         brief.effort = o.effort.clone();
         brief.fresh = o.prompt.is_empty() && o.title.is_empty() && o.turns == 0;
+        brief.guessed = o.turn_open.is_none();
         brief.ctx = o.ctx;
         brief.ctx_max = o.ctx_max;
         brief.tools = o.t.tools;

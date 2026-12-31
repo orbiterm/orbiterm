@@ -68,7 +68,7 @@ impl Folded {
         self.shut.iter().flat_map(|(_, s)| s.terminals()).chain(self.tabs.iter().flat_map(|t| t.0.ids())).collect()
     }
 
-    fn tab_of(&self, id: EntityId) -> Option<usize> {
+    pub(super) fn tab_of(&self, id: EntityId) -> Option<usize> {
         self.tabs.iter().position(|(root, _)| root.ids().contains(&id))
     }
 

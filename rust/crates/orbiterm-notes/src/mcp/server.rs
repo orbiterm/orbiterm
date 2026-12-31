@@ -3,6 +3,7 @@
 //! On Windows it is a named pipe that only this user can open ([`super::pipe`]).
 
 use super::{audit, dispatch, Context};
+use crate::helpers::{self, codex};
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
@@ -11,6 +12,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const LINE_MAX: u64 = 1 << 20;
+
+/// Who asks for a tool.
+pub struct Asker<'a> {
+    /// The bridge's process.
+    pub peer: i32,
+    /// The terminal session it runs in (any build's).
+    pub session: Option<String>,
+    /// Whether it still waits for the answer: one that gave up closes its end.
+    pub connected: &'a dyn Fn() -> bool,
+}
 
 pub struct Server {
     ctx: Arc<Context>,
@@ -158,7 +169,8 @@ impl Server {
                         let me = Arc::clone(&me);
                         serve_on_thread(move || {
                             let peer = c.client_pid();
-                            me.serve(&mut c, peer);
+                            let connected = c.watch();
+                            me.serve(&mut c, peer, &connected);
                             c.finish();
                         });
                     }
@@ -180,34 +192,56 @@ impl Server {
             return;
         }
         let fd = c.as_raw_fd();
+        let connected = move || {
+            let mut b = 0u8;
+            // SAFETY: the descriptor is open for as long as `c` is, which outlives this; one byte is looked at, into `b`.
+            unsafe { libc::recv(fd, (&raw mut b).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) != 0 }
+        };
         // Only this user's own processes.
         if !peer_is_me(fd) {
             return;
         }
         let peer = peer_pid(fd);
-        self.serve(&mut c, peer);
+        self.serve(&mut c, peer, &connected);
     }
 
-    fn serve(&self, c: &mut (impl Read + Write), peer: i32) {
+    fn serve(&self, c: &mut (impl Read + Write), peer: i32, connected: &dyn Fn() -> bool) {
         let Some(line) = read_line(c) else { return };
         let Some(req) = serde_json::from_slice::<Value>(&line).ok().and_then(|v| v.as_object().cloned()) else { return };
-        let fail = |c: &mut dyn Write, why: &str| reply(&mut *c, &json!({ "ok": false, "error": why }));
+        let mut here = false;
+        let fail = |c: &mut dyn Write, why: &str, here: bool| reply(&mut *c, &json!({ "ok": false, "error": why, "here": here }));
         let token = std::fs::read_to_string(self.ctx.config.token_file()).unwrap_or_default();
         if token.is_empty() || !same_token(req.get("token").and_then(Value::as_str).unwrap_or(""), token.trim()) {
-            return fail(c, "Orbiterm refused the request (wrong key).");
+            return fail(c, "Orbiterm refused the request (wrong key).", here);
         }
         let mode = super::SHARED.mode();
-        let scope = if req.get("scope").and_then(Value::as_str) == Some("notes") { "notes" } else { "full" };
-        // The socket serves the Claude access and the notes' tools, each with its own switch; a call is checked against its own.
-        if mode == "off" && crate::ai::mode() == crate::ai::Mode::Off {
-            return fail(c, "Claude access is turned off in Orbiterm.");
+        let scope = super::scope(req.get("scope").and_then(Value::as_str));
+        // The socket serves the Claude access, the notes' tools and the helpers', each with its own switch; a call is checked against
+        // its own.
+        if mode == "off" && crate::ai::mode() == crate::ai::Mode::Off && !helpers::on() {
+            return fail(c, "Claude access is turned off in Orbiterm.", here);
         }
         let tool = req.get("tool").and_then(Value::as_str).unwrap_or("");
         let args: Map<String, Value> = req.get("args").and_then(Value::as_object).cloned().unwrap_or_default();
-        let (ok, text) = dispatch::run(&self.ctx, tool, &args, peer, scope);
+        // A helpers' call from a background service of the AI's own names its chat instead of coming from a terminal.
+        let host = &*self.ctx.host;
+        let service = scope == "helpers" && codex::via_service(peer);
+        let session = if service {
+            req.get("thread").and_then(Value::as_str).and_then(|t| codex::session_of(host, t))
+        } else if peer > 0 {
+            host.session_hosting(peer)
+        } else {
+            None
+        };
+        here = session.as_deref().is_some_and(|s| host.is_own_session(s) && host.shell_pid(s).is_some());
+        let (ok, text) = if service && tool != "__tools" && !here {
+            (false, codex::NOT_HERE.to_owned())
+        } else {
+            dispatch::run(&self.ctx, tool, &args, &Asker { peer, session, connected }, scope)
+        };
         let note = if ok { String::new() } else { text.chars().take(60).collect() };
         audit(&self.ctx.config, tool, args.get("id").and_then(Value::as_str), ok, text.len(), &note);
-        if ok { reply(c, &json!({ "ok": true, "text": text })) } else { fail(c, &text) }
+        if ok { reply(c, &json!({ "ok": true, "text": text, "here": here })) } else { fail(c, &text, here) }
     }
 }
 

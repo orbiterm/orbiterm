@@ -14,6 +14,7 @@ use crate::model::{OtherAI, Pending, id_key};
 use crate::state::State;
 use crate::shellfiles::command_files;
 use crate::support::{clip, home_str, is_abs, standardize};
+use crate::whose::{own_rollout, resumed_rollout};
 use orbiterm_base::text::{clip as clips, fnv};
 use orbiterm_usage::support::int;
 use orbiterm_usage::support::parse_iso;
@@ -228,7 +229,10 @@ fn codex_log(cwd: &str, since: f64, excluding: &HashSet<String>, saved: &[String
         if !same_folder(c, cwd) {
             continue;
         }
-        let created = parse_iso(j.get("timestamp").and_then(Value::as_str));
+        // When the chat began. The line's own time is when the log was first written: with the first message, which may be long after,
+        // and then two Codex chats in one folder took each other's logs.
+        let began = j.get("payload").and_then(|p| p.get("timestamp")).or_else(|| j.get("timestamp"));
+        let created = parse_iso(began.and_then(Value::as_str));
         let score = if created > 0.0 { (created / 1000.0 - since).abs() } else { (mtime - since).abs() };
         if found.as_ref().is_none_or(|(_, s, m)| score < *s || (score == *s && mtime > *m)) {
             found = Some((path, score, mtime));
@@ -241,30 +245,62 @@ impl State {
     /// Codex's own log: its turn open or over, the tool call it's on, the prompt, the context and the model. Matched to
     /// the process by its folder and start, looked for again every 30 s until found; read on from where it was.
     pub(crate) fn read_codex_log(&mut self, o: &mut OtherAI, cwd: &str, since: f64, now: f64) {
-        if o.log.is_none() && now - o.log_checked > 30_000.0 {
+        if o.codex_alone {
+            self.follow_own_codex_log(o, since, now);
+        } else if o.log.is_none() && now - o.log_checked > 30_000.0 {
             o.log_checked = now;
             let claimed: HashSet<String> = self.others.values().filter(|x| x.id != o.id && x.ended_at == 0.0).filter_map(|x| x.log.clone()).collect();
             // A saved conversation resumed here keeps writing its old log, which may sit in a day older than a week.
             let folder = standardize(cwd);
             let saved: Vec<String> = self.history.values().filter(|h| h.tool == "codex" && h.cwd == folder).map(|h| h.path.clone()).collect();
-            if let Some(path) = codex_log(cwd, since, &claimed, &saved) {
+            if let Some(path) = resumed_rollout(o.pid).or_else(|| codex_log(cwd, since, &claimed, &saved)) {
                 o.log = Some(path);
                 o.log_offset = 0;
             }
         }
         let Some(path) = o.log.clone() else { return };
         // A long log: its last 2 MB tell enough.
-        let read = self.new_lines(&path, o.log_offset, |st, line| st.codex_log_line(o, &path, line));
+        let mut newest: f64 = 0.0;
+        let read = self.new_lines(&path, o.log_offset, |st, line| newest = newest.max(st.codex_log_line(o, &path, line)));
         let Some(offset) = read else { return };
         o.log_offset = offset;
+        // A turn cut off by the end of an earlier Codex (a restart) isn't running in this one, which only opened its conversation.
+        if o.turn_open == Some(true) && newest > 0.0 && newest < o.t.first_ts {
+            o.turn_open = Some(false);
+            o.call = None;
+        }
         self.state_dirty = true;
     }
 
-    /// One line of it.
-    fn codex_log_line(&mut self, o: &mut OtherAI, path: &str, line: &[u8]) {
-        let Ok(j) = serde_json::from_slice::<Value>(line) else { return };
-        let Some(p) = j.get("payload").filter(|p| p.is_object()) else { return };
+    /// One without the background service writes its log itself: no guess, and another conversation begun in it (/new) is followed.
+    fn follow_own_codex_log(&mut self, o: &mut OtherAI, since: f64, now: f64) {
+        if now - o.log_checked <= if o.log.is_none() { 900.0 } else { 5_000.0 } {
+            return;
+        }
+        o.log_checked = now;
+        let Some(path) = own_rollout(o.pid, since * 1000.0, o.log.as_deref()) else { return };
+        if o.log.as_ref() == Some(&path) {
+            return;
+        }
+        if o.log.is_some() {
+            (o.turn_open, o.call, o.codex_token_total) = (None, None, None);
+            o.prompt.clear();
+        }
+        o.log = Some(path);
+        o.log_offset = 0;
+        self.state_dirty = true;
+    }
+
+    /// One line of it, and when it was written (0: it doesn't say).
+    fn codex_log_line(&mut self, o: &mut OtherAI, path: &str, line: &[u8]) -> f64 {
+        let Ok(j) = serde_json::from_slice::<Value>(line) else { return 0.0 };
+        let Some(p) = j.get("payload").filter(|p| p.is_object()) else { return 0.0 };
         let ts = parse_iso(j.get("timestamp").and_then(Value::as_str));
+        self.codex_log_entry(o, path, &j, p, ts);
+        ts
+    }
+
+    fn codex_log_entry(&mut self, o: &mut OtherAI, path: &str, j: &Value, p: &Value, ts: f64) {
         // A line's own name for the day's counts: its log, and when in it. A turn's prompt and answers are named by
         // the turn and what they say: Codex writes each as an event, as an item, or (some versions) both.
         let at = format!("codex:{path}:{}", j.get("timestamp").and_then(Value::as_str).unwrap_or(""));

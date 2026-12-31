@@ -122,6 +122,10 @@ impl Cam {
     pub fn unproject(&self, x: f32, y: f32) -> Vec3 {
         self.view_proj.inverse().project_point3(Vec3::new(x, y, 0.5))
     }
+    /// Half the height of the default view, in world units at the core.
+    pub fn half_view(&self) -> f32 {
+        self.fit * (FOV / 2.0).to_radians().tan()
+    }
     /// The nearest default distance that holds the stations and the orbits in view.
     pub fn fit_distance(&self) -> f32 {
         let vf = (FOV / 2.0).to_radians();

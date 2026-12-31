@@ -20,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows_sys::Win32::System::Threading::{
@@ -145,6 +145,24 @@ impl Pipe {
         let mut pid = 0u32;
         // SAFETY: `pid` is valid for the call.
         if unsafe { GetNamedPipeClientProcessId(self.handle.as_raw_handle(), &mut pid) } == 0 { 0 } else { pid as i32 }
+    }
+
+    /// Whether the other end is still there, for while an answer is worked on.
+    pub fn watch(&self) -> impl Fn() -> bool + use<> {
+        let handle = self.handle.try_clone();
+        move || {
+            // SAFETY: only asks for the state: no buffer and no counter is passed.
+            handle.as_ref().is_ok_and(|h| unsafe { PeekNamedPipe(h.as_raw_handle(), null_mut(), 0, null_mut(), null_mut(), null_mut()) } != 0)
+        }
+    }
+
+    /// What ends the read or write that is under way.
+    pub fn hang_up(&self) -> Result<impl Fn() + Send + use<>> {
+        let handle = self.handle.try_clone()?;
+        Ok(move || {
+            // SAFETY: no OVERLAPPED is passed: every call under way on this pipe is meant, and `io` waits each out.
+            unsafe { CancelIoEx(handle.as_raw_handle(), null()) };
+        })
     }
 
     /// Waits until the other end has read the answer and gone (closing first would throw away what it hasn't read).

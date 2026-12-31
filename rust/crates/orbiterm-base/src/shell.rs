@@ -36,9 +36,11 @@ fn read_shell() -> PathBuf {
 /// another Claude. `account_dir`: another Claude account's folder; a key that would override its sign-in is left out.
 /// `extra`: a folder of the app's own programs, last on the PATH so one of the user's own comes first.
 pub fn environment(account_dir: Option<&Path>, extra: Option<&Path>) -> Vec<(String, String)> {
-    const DROP: [&str; 14] = [
+    const DROP: [&str; 18] = [
         "TERM_SESSION_ID", "LC_TERMINAL", "LC_TERMINAL_VERSION", "TERM_PROGRAM_VERSION", "OLDPWD", "NO_COLOR", "LC_ALL",
-        "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION", "CLAUDE_PID", "TERM", "TERM_PROGRAM",
+        "LC_CTYPE", "GIT_PAGER", "GH_PAGER", "ORBITERM_SESSION", "ORBITERM_GIVER", "CLAUDE_PID", "TERM", "TERM_PROGRAM",
+        // Herdr's: an AI in a terminal here is none of its terminals.
+        "HC_TERMINAL_ID", "HC_TERMINAL_SOCKET", "HC_SCOPE",
     ];
     const PREFIXES: [&str; 5] = ["ITERM_", "CLAUDECODE", "CLAUDE_CODE_", "CODEX_", "WT_"];
     const OVERRIDES: [&str; 3] = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CONFIG_DIR"];

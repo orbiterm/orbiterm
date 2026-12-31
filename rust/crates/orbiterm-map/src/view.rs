@@ -331,6 +331,7 @@ impl MapView {
         for s in &day.sessions {
             self.world.color_idx.insert(s.id.clone(), hub.number(&s.id));
         }
+        self.world.bridges.reduced = cx.reduce_motion();
         self.world.state(&day, now);
         if first {
             // The log the map starts with: the wires of the last ten minutes.
@@ -496,7 +497,7 @@ impl MapView {
             self.world.pal = pal_of(&theme);
             if let Ok(d) = &mut self.drawing {
                 if d.stage.theme.key != theme.key {
-                    d.stage.paint(theme);
+                    d.stage.paint(theme, &self.world);
                 }
             }
         }
