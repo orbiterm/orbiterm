@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+import { createKernel } from './kernel.js';
 
 (() => {
   const MODEL_URL = 'mascot/vrm/Mei.vrm';
@@ -242,6 +243,12 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   let rrIndex = 0;
   let nextActAt = 6;
   let pendingHide = null; // { id, line, until, at, stage } 0 title bar, 1 line said, 2 walking to the X, 3 pressing it
+  // With MATRIX on KERNEL stands in for her: a model of his own (kernel.vrm), her animations (kernel.js). Only where the
+  // app tells her page the theme (windows/src/preload.js, Mascot.swift).
+  const asKernel = window.__mascotTheme?.get() === 'matrix';
+  let kernel = null;
+  let shoot = null; // his burst: { x, y, left, next, until }
+  let nextShootAt = 8;
   let grab = null; // { x, y, until, at } sulking at the cursor so the theme is not switched
   let typingPending = null; // { id, at } the user typed into this terminal and she may close it
   let nextTypingAt = 0;
@@ -340,6 +347,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
   // already playing (events and clicks do, random fidgets and greetings never). then / thenP: the chance of a second
   // motion after this one ends by itself.
   function startMotion(key, { force = false, then = null, thenP = 0 } = {}) {
+    if (kernel && key !== 'hello' && key !== 'wave2') return false; // her dances aren't his
     const def = key ? motionDefs[key] : null;
     const name = motionAnimName(key);
     if (!def || def.loop || def.idle || !actions[name] || !canMotion() || (motion && !force)) return false;
@@ -1657,7 +1665,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
     if (phys.active) return phys.vy < -20 ? 'jump' : 'fall';
     if (landSquash > 0.35 && !phys.active && actions.land) return 'land';
     if (motion && !walking) return motion.name;
-    if (walking) return actions[motionAnimName('walk2')] ? motionAnimName('walk2') : 'walk';
+    if (walking) return !kernel && actions[motionAnimName('walk2')] ? motionAnimName('walk2') : 'walk';
     if (mode === 'sit') return 'sit';
     if (mode === 'point') return 'point';
     if (mode === 'tap') return 'press';
@@ -1713,6 +1721,51 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         fadingOut.splice(i, 1);
       }
     }
+  }
+
+  // KERNEL's light pistol: now and then, standing idle, a burst of three at one of the windows on her screen. All of it is
+  // drawn on this overlay (#fx): nothing happens to the window.
+  const SHOOT_EVERY = [14, 32];
+  function updateShoot(dt, walking) {
+    if (!kernel) return;
+    const free = mode === 'idle' && !walking && !dragging && !phys.active && !grab && !slide && !motion;
+    if (!free) shoot = null;
+    else if (!shoot && elapsed >= nextShootAt) {
+      const W = vw(), H = vh();
+      const seen = [...terminals, ...platforms].filter((r) => r.w > 120 && r.h > 90 && r.x < W - 60 && r.x + r.w > 60 && r.y < H - 60 && r.y + r.h > 60);
+      const r = seen.length ? seen[Math.floor(Math.random() * seen.length)] : { x: 0, y: 0, w: W, h: H * 0.6 };
+      const x = clamp(r.x + r.w * (0.2 + Math.random() * 0.6), 30, W - 30);
+      const y = clamp(r.y + r.h * (0.2 + Math.random() * 0.6), 30, H - 30);
+      if (Math.abs(x - pos.x) > 120) {
+        shoot = { x, y, left: 3, next: elapsed + 0.7, until: elapsed + 2.1 };
+        nextShootAt = elapsed + rnd(SHOOT_EVERY);
+      }
+    }
+    if (shoot && elapsed > shoot.until) shoot = null;
+    kernel.aim(dt, shoot && { x: shoot.x * metersPerPx, y: -shoot.y * metersPerPx });
+    if (shoot && shoot.left && elapsed >= shoot.next) {
+      shoot.left--;
+      shoot.next = elapsed + 0.28;
+      const m = kernel.muzzle(_corner);
+      fireAt(m.x / metersPerPx, -m.y / metersPerPx, shoot.x + (Math.random() - 0.5) * 60, shoot.y + (Math.random() - 0.5) * 60);
+      kernel.kick();
+    }
+  }
+  function fireAt(x0, y0, x1, y1) {
+    const add = (cls, x, y, ms) => {
+      const e = document.createElement('i');
+      e.className = cls;
+      e.style.left = `${x}px`;
+      e.style.top = `${y}px`;
+      fxEl.appendChild(e);
+      setTimeout(() => e.remove(), ms);
+      return e;
+    };
+    add('fx-muzzle', x0, y0, 160);
+    const beam = add('fx-beam', x0, y0, 190);
+    beam.style.width = `${Math.hypot(x1 - x0, y1 - y0)}px`;
+    beam.style.transform = `rotate(${Math.atan2(y1 - y0, x1 - x0)}rad)`;
+    add('fx-hit', x1, y1, 2600).style.setProperty('--turn', `${Math.random() * 90}deg`);
   }
 
   function applyProceduralPose(stateName) {
@@ -2234,6 +2287,8 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
       let targetYaw = 0;
       if (walking || phys.active) {
         targetYaw = pos.facingLeft ? -Math.PI * 0.44 : Math.PI * 0.44;
+      } else if (shoot) {
+        targetYaw = shoot.x < pos.x ? -0.6 : 0.6;
       } else if (mode === 'sit') {
         targetYaw = pos.facingLeft ? -0.55 : 0.55;
       } else if (mode === 'point') {
@@ -2262,6 +2317,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         needsSpringReset = false;
       }
       vrm.update(Math.min(dt, 1 / 30));
+      updateShoot(dt, walking);
     }
 
     placeBubble();
@@ -2454,7 +2510,7 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
         if (!(res.ok || res.status === 0)) throw new Error(`download http ${res.status}`);
         viktoriaPak = readPak(new Uint8Array(await res.arrayBuffer()));
         if (!viktoriaPak.model) throw new Error('no model in the download');
-        gltf = await gltfLoader.parseAsync(viktoriaPak.model, '');
+        gltf = asKernel ? await gltfLoader.loadAsync(window.__kernelModel || 'mascot/kernel.vrm') : await gltfLoader.parseAsync(viktoriaPak.model, '');
         delete viktoriaPak.model;
       } else {
         gltf = await gltfLoader.loadAsync(MODEL_URL);
@@ -2489,6 +2545,14 @@ import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-v
           }
         }
       }
+
+      if (asKernel) kernel = createKernel(vrm);
+      // Another theme kept (not only pointed at, in passing): the page starts again with whoever that theme has.
+      let change = 0;
+      window.__mascotTheme?.onChange((id) => {
+        clearTimeout(change);
+        if ((id === 'matrix') !== asKernel) change = setTimeout(() => location.reload(), 700);
+      });
 
       if (vrm.lookAt) vrm.lookAt.target = lookAtTarget;
 

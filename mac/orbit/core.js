@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { rgba } from './theme.js';
 import { TAU } from './util.js';
+import { buildSkull } from './skull.js';
+import { buildSkull3D } from './skull3d.js';
 
 // The activity core of the old 2D map (tools/min with tool-mix, ok-rate and cache rings), drawn
 // into canvas textures and shown face-on at the centre of the atom. A solid disc behind it writes
@@ -71,9 +73,17 @@ export function buildCore(R, glowTex, radius, theme) {
     }
   };
   let key = '', P;
+  let skull = null, head = null; // MATRIX's, made the first time that theme shows: its flat picture (snapshot) and the model
+  const skullOn = () => P.id === 'matrix';
   // The theme's colours (theme.js): the halo, the dark disc, the ticks, and the body on its next draw.
   function paint(theme) {
     P = theme;
+    if (skullOn() && !skull) {
+      skull = buildSkull(radius * 1.95);
+      head = buildSkull3D(radius * 1.02);
+      group.add(head.mesh);
+    }
+    if (head) head.mesh.visible = skullOn();
     halo.material.color.copy(P.accent).multiplyScalar(1.3);
     ox.clearRect(0, 0, 256, 256);
     ox.fillStyle = rgba(P.tint('#0d0805'));
@@ -107,7 +117,7 @@ export function buildCore(R, glowTex, radius, theme) {
     bx.fillStyle = g;
     bx.beginPath();
     bx.arc(C, C, RC - 16 * k, 0, TAU);
-    bx.fill();
+    if (!skullOn()) bx.fill();
 
     const total = R.CATS.reduce((a, c) => a + (byCat[c] || 0), 0);
     bx.lineWidth = 6 * k;
@@ -127,6 +137,11 @@ export function buildCore(R, glowTex, radius, theme) {
     ring(RC - 6 * k, T.okRate, '#3dffa8', 'rgba(255,77,77,0.55)', 3 * k);
     ring(RC - 13 * k, T.cacheHit, rgba(P.accent), 'rgba(255,255,255,0.08)', 3 * k);
 
+    // The skull stands where the numbers would (the top bar has them too); the rings round it stay.
+    if (skullOn()) {
+      bodyTex.needsUpdate = true;
+      return;
+    }
     const small = Math.round(RC * 0.13);
     bx.textAlign = 'center';
     bx.textBaseline = 'alphabetic';
@@ -172,11 +187,21 @@ export function buildCore(R, glowTex, radius, theme) {
       x.setTransform(1, 0, 0, 1, 0, 0);
       x.globalCompositeOperation = 'source-over';
       x.drawImage(bc, 0, 0);
+      if (skullOn()) {
+        skull.draw(now);
+        const w = (skull.sprite.scale.x / world) * S;
+        x.drawImage(skull.canvas, C - w / 2, C - w / 2, w, w);
+      }
     },
     update(now, heat) {
+      if (skullOn()) {
+        head.update(now);
+        head.mesh.rotation.y = now / 6000; // with the arcs
+      }
       ticks.material.rotation = -now / 14000;
       arcs.material.rotation = now / 6000;
       halo.material.opacity = 0.14 + 0.08 * (0.5 + 0.5 * Math.sin(now / 700)) + 0.12 * heat;
+      if (skullOn()) halo.material.opacity *= 0.45; // its hollows stay dark
     },
   };
 }

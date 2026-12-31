@@ -285,6 +285,7 @@ const themes = createThemes({
       const wc = webContents.fromId(id);
       if (wc && !wc.isDestroyed()) wc.send('atl:theme', css);
     }
+    for (const wc of webContents.getAllWebContents()) if (!wc.isDestroyed() && mascot.has(wc)) wc.send('atl:mascotTheme', themes.current().id);
     if (dash) { for (const w of [dash, dashView]) w.setBackgroundColor(themes.color('--bg')); noteWindows.setBackground(themes.color('--bg')); }
   },
   // Settings' text size: the dashboard zooms, as a browser does.
@@ -821,7 +822,7 @@ function showCleanup() {
 // Her model and motions: one pak, downloaded the first time the user asks for her (the Mac's MascotAsset). Plain http to
 // this PC only in a staging build or a run from the sources.
 const mascotAsset = createMascotAsset({
-  app, net, cloud, settings, staging: STAGING,
+  app, net, cloud, settings, staging: STAGING, web: WEB,
   localOk: STAGING || !RELEASE,
   enable: (on) => settings.set('mascotEnabled', on),
   onChange: (readinessChanged) => mascot.assetChanged(readinessChanged),
@@ -5775,8 +5776,8 @@ function notesOf(n) {
 
 // ---------- the pages' calls ----------
 ipcMain.on('atl:boot', (e) => {
-  // Viktoria's window asks for nothing: no theme, no fonts.
-  const boot = mascot.has(e.sender) ? { mascot: true, pak: mascotAsset.isReady() } : boots.get(e.sender.id) || { css: themes.css() };
+  // Viktoria's window asks for nothing but the theme's id (who she is with it): no colours, no fonts.
+  const boot = mascot.has(e.sender) ? { mascot: true, pak: mascotAsset.isReady(), themeId: themes.current().id } : boots.get(e.sender.id) || { css: themes.css() };
   // The dashboard's page loaded again by Ctrl+R opens the view it was on (preload.js).
   // The theme and the terminal font are the current ones, not those of the window's creation (a reloaded page asks again).
   const now = boot.mascot ? boot : { ...boot, css: themes.css(), ...(boot.look ? { look: { ...boot.look, font: termFont.current() } } : {}) };

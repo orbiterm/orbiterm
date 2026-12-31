@@ -22,8 +22,11 @@ export function readTheme() {
   const accent = col('accent');
   const a = accent.getHSL({}, SRGB);
   const turn = a.h - BASE.h, sat = BASE.s ? a.s / BASE.s : 1;
+  // The theme's own id, off the page's root (#mapwrap hides it from the themes' CSS): MATRIX has a skull for a core.
+  const id = getComputedStyle(document.documentElement).getPropertyValue('--theme-id').trim();
   return {
-    key: Object.keys(DEFAULT).map(tok).join('|'),
+    id,
+    key: [id, ...Object.keys(DEFAULT).map(tok)].join('|'),
     accent,
     soft: col('accent-soft'),
     txt: col('txt'),

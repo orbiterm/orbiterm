@@ -336,6 +336,7 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
         // Her downloaded pak reaches the page only as viktoria://pak (the page fetches it once); no other view gets this scheme.
         ucc.addUserScript(WKUserScript(source: "window.__viktoriaPak = 'viktoria://pak';", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         config.userContentController = ucc
+        installCast(in: ucc)
         config.setURLSchemeHandler(ViktoriaSchemeHandler(), forURLScheme: "viktoria")
 
         let wv = MascotWebView(frame: NSRect(origin: .zero, size: frame.size), configuration: config)
@@ -353,6 +354,36 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
         self.panel = p
         self.webView = wv
+    }
+
+    // MARK: - MATRIX's KERNEL
+
+    /// Whether the page was given KERNEL (mascot.js puts him in her place with MATRIX on).
+    private var castKernel = false
+    private static let castMarker = "/* mascot-cast */"
+
+    /// Tells her page who to load, before it loads: the theme's id and where KERNEL's model is. Replaces what it was told.
+    private func installCast(in ucc: WKUserContentController) {
+        castKernel = Matrix.on
+        let others = ucc.userScripts.filter { !$0.source.hasPrefix(Self.castMarker) }
+        ucc.removeAllUserScripts()
+        others.forEach(ucc.addUserScript)
+        // onChange does nothing here: the page is loaded again from this side (castChanged).
+        let source = "\(Self.castMarker)window.__kernelModel = 'viktoria://kernel'; window.__mascotTheme = { get: () => '\(castKernel ? Matrix.id : "")', onChange() {} };"
+        ucc.addUserScript(WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+    }
+
+    /// To or from MATRIX: her page starts again with whoever the theme has, once the theme stays (the theme screen shows
+    /// one after another as the pointer passes).
+    private func castChanged() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let webView = self.webView, Matrix.on != self.castKernel else { return }
+                self.releaseCursor()
+                self.installCast(in: webView.configuration.userContentController)
+                self.reloadPage()
+            }
+        }
     }
 
     private func installObservers() {
@@ -399,6 +430,9 @@ final class Mascot: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
                 self?.refresh()
                 self?.pushEnabledToPage()
             }
+        })
+        observers.append(nc.addObserver(forName: ThemeStore.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.castChanged() }
         })
         observers.append(nc.addObserver(forName: MascotAsset.changed, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.pushAssetToPage() }

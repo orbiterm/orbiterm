@@ -151,11 +151,25 @@
     term.focus();
   });
   document.addEventListener('visibilitychange', () => !document.hidden && refitSoon());
-  addEventListener('themechange', () => Object.assign(term.options, { theme: palette(), ...cursor() }));
+  // A theme's own terminal font (--term-font), unless one is picked in Settings; once it's loaded, or the cells would be
+  // measured with the fallback's.
+  let picked = window.__termFamily || '';
+  const themeFont = async () => {
+    const own = picked ? '' : token('--term-font', '');
+    if (own) await Promise.all(['', 'bold '].map((w) => document.fonts.load(`${w}14px "${own}"`))).catch(() => {});
+    if (own !== (picked ? '' : token('--term-font', ''))) return; // changed meanwhile
+    term.options.fontFamily = stack(picked || own);
+    refit();
+  };
+  themeFont();
+  addEventListener('themechange', () => {
+    Object.assign(term.options, { theme: palette(), ...cursor() });
+    themeFont();
+  });
   // The terminals' font family changed in Settings ("" is back to the usual stack).
   atl.on('term:family', (f) => {
-    term.options.fontFamily = stack(f);
-    refit();
+    picked = f || '';
+    themeFont();
   });
   // The terminals' text size changed (View's zoom with a terminal in front, or Settings sync): the grid follows.
   atl.on('term:font', (n) => {

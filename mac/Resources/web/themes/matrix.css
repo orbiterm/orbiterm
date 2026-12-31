@@ -1,0 +1,28 @@
+/* MATRIX (themes.json): a hacker's console. Black, saturated green, falling digits in the gutters either side of the
+   dashboard (matrix-rain.js) and a skull at the middle of the map (orbit/skull3d.js). Every rule applies
+   only while MATRIX is the theme. Font: JetBrains Mono, medium and extra bold (SIL Open Font License,
+   fonts/OFL-JetBrainsMono.txt). */
+
+@font-face { font-family: "Matrix Mono"; src: url("fonts/JetBrainsMono-Medium.ttf") format("truetype"); font-weight: 500; font-display: swap; }
+@font-face { font-family: "Matrix Mono"; src: url("fonts/JetBrainsMono-ExtraBold.ttf") format("truetype"); font-weight: 800; font-display: swap; }
+
+#matrix-rain { display: none; }
+:root[data-theme="matrix"] { container-name: matrix; }
+
+@container matrix style(--theme-id: matrix) {
+  body { background: #000; }
+
+  /* room for the digits, so they never run over text */
+  #app { padding-left: 76px; padding-right: 76px; }
+  #matrix-rain { display: block; position: fixed; inset: 0; z-index: 1; width: 100%; height: 100%; pointer-events: none; }
+  @media (max-width: 1300px) {
+    #app { padding-left: 34px; padding-right: 34px; }
+  }
+
+  #top { background: linear-gradient(180deg, #04200c, #000); box-shadow: inset 0 -2px 0 rgba(var(--accent-rgb), 0.7); }
+  .panel { box-shadow: inset 0 0 24px rgba(var(--accent-rgb), 0.06); }
+  .panel > header { background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.26), rgba(var(--accent-rgb), 0.03)); }
+  .tag { letter-spacing: 0.1em; text-transform: uppercase; }
+  .tag.np-name, .tag.npw-name { letter-spacing: normal; text-transform: none; }
+  .kpi b, .clock { text-shadow: 0 0 9px rgba(var(--accent-rgb), 0.6); }
+}
