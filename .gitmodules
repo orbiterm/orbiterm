@@ -1,0 +1,3 @@
+[submodule "rust/vendor/ghostty"]
+	path = rust/vendor/ghostty
+	url = https://github.com/ghostty-org/ghostty

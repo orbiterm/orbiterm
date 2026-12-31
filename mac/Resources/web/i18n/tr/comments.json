@@ -41,6 +41,8 @@
   "err.empty": "Önce bir şey yaz",
   "err.tooLong": "Çok uzun · en çok {max} karakter",
   "err.tooFrequent": "Çok sık yorum yazıyorsun · {time} sonra tekrar dene",
+  "err.seconds_one": "{count} saniye",
+  "err.seconds_other": "{count} saniye",
   "err.tooFrequentSoon": "Çok sık yorum yazıyorsun · birazdan tekrar dene",
   "err.duplicate": "Bunu zaten yazdın",
   "err.links": "Link eklemek için giriş yap · Ayarlar › Hesap",

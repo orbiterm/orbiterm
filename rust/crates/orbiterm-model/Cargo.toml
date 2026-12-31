@@ -1,0 +1,23 @@
+[package]
+name = "orbiterm-model"
+description = "What the app keeps about its chats and terminals: the chats list, the trash, the accounts, the sessions to bring back, the shortcuts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-engine.workspace = true
+orbiterm-usage.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+unicode-normalization = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
