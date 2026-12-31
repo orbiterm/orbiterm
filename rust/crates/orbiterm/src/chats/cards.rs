@@ -99,7 +99,7 @@ impl ChatsView {
             .items_center()
             .gap(cpx(6.0))
             .child(self.lights(s, cx))
-            .child(one_line(s.name.clone()).min_w(em(6.0 * digit(cx))).text_color(c("hi")).font_weight(FontWeight::BOLD))
+            .child(one_line(s.name.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD))
             .when(fav, |d| d.child(self.star()))
             .when(!kind.is_empty(), |d| {
                 let place = one_line(kind).ml(cpx(2.0)).px(cpx(4.0)).text_color(c("violet")).text_size(em(0.8));
@@ -214,7 +214,8 @@ impl ChatsView {
                     git::open_repo(&root, window, cx);
                 })
                 .child(icon(icons::SOURCE_CONTROL, 0.9, c("accent")))
-                .child(repo.name.clone())
+                // Not in the old apps: a long name gives way, or the counts run out of the card.
+                .child(one_line(repo.name.clone()))
                 .child(div().text_color(c("txt")).child(tp("git.chip.files", &[("count", &count.to_string())])))
                 .child(div().text_color(c("green")).child(format!("+{add}")))
                 .child(div().text_color(c("red")).child(format!("\u{2212}{del}")))
@@ -387,13 +388,6 @@ pub(super) fn stripe(status: &str) -> Hsla {
         "waiting" => "warn",
         _ => "dim2",
     })
-}
-
-/// css's `ch` in the interface's bold font: how wide a "0" is, in em.
-fn digit(cx: &App) -> f32 {
-    let system = cx.text_system();
-    let bold = Font { weight: FontWeight::BOLD, ..font(ui::mono()) };
-    system.ch_advance(system.resolve_font(&bold), px(100.0)).map_or(0.6, |w| f32::from(w) / 100.0)
 }
 
 /// A row of bars, one for each value, the tallest as high as the room.

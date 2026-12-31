@@ -68,12 +68,22 @@ impl NoticeStack {
             let mark = parts::drawing(icons::EXPAND, 13.0);
             rest.push(notice::button("expand", t("messages.openChat"), glow, mark).relative().on_click(cx.listener(|this, _, window, cx| this.open(window, cx))).into_any_element());
         }
-        let close = notice::close(t("messages.close"), glow).relative().when(alone, |d| d.ml_auto()).on_click(cx.listener(|this, _, window, cx| {
-            cx.stop_propagation();
-            this.close(window, cx);
-        }));
-        rest.push(close.into_any_element());
+        rest.push(self.shut(glow, cx).when(alone, |d| d.ml_auto()).into_any_element());
         notice::head(tag, rest)
+    }
+
+    /// The strip's ×.
+    pub(super) fn shut(&self, glow: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+        notice::close(t("messages.close"), glow)
+            .relative()
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.on_close = *on;
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close(window, cx);
+            }))
     }
 
     pub(super) fn words(&self, text: impl IntoElement) -> Stateful<Div> {

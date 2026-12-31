@@ -311,9 +311,9 @@ impl Render for FriendsPage {
                             .child(
                                 canvas(
                                     move |b, window, cx| {
-                                        // WebKit (the Mac app) compares a container query's px with the zoomed width, Chromium (Windows) with the css one.
-                                        // The themes in letters of one width have no room for the first at 140 %.
-                                        let width = if cfg!(target_os = "macos") && !hand::own() { f32::from(b.size.width) } else { b.size.width / window.rem_size() * ui::TEXT }.round();
+                                        // The css width on both systems. The old Mac app compared the zoomed one (WebKit's container queries): with
+                                        // large text the two cards at the top stayed side by side, and yours lost its name. Not kept on purpose.
+                                        let width = (b.size.width / window.rem_size() * ui::TEXT).round();
                                         if width != known {
                                             cx.defer(move |cx| {
                                                 let _ = this.update(cx, |p, cx| {

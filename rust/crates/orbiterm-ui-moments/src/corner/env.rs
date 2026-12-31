@@ -133,7 +133,7 @@ impl Corner {
             .child(icon(SHARE, 14.0 / orbiterm_ui::TEXT, soft))
             .child(orbiterm_ui::shape::spaced(&upper(&t("messages.envInvite.tag")), 0.1).font_weight(FontWeight::BOLD))
             .child(div().ml_auto().font_weight(FontWeight::MEDIUM).text_color(c("txt3")).child(passed(at as f64)))
-            .child(self.close(c("accent")).my(u(-4.0)).mr(u(-4.0)).font_weight(FontWeight::BOLD));
+            .child(self.close(c("accent"), cx).my(u(-4.0)).mr(u(-4.0)).font_weight(FontWeight::BOLD));
         let said = div()
             .flex_1()
             .min_w_0()
@@ -157,7 +157,7 @@ impl Corner {
             .on_click(self.act(move |m, cx| m.answer_env(open.clone(), true, cx)));
         if hand::own() {
             let tag = Tag::new(div().flex().items_center().gap(u(6.0)).child(icon(SHARE, 16.0 / orbiterm_ui::TEXT, if hand::characters() { c("accent") } else { c("ink") })).child(tag_words(&upper(&t("messages.envInvite.tag")))), c("accent"));
-            let strip = head(tag, end(Some(at), vec![self.close(c("accent"))]));
+            let strip = head(tag, end(Some(at), vec![self.close(c("accent"), cx)]));
             let no = notice::action("env-no", t("messages.envInvite.decline"), false, c("accent")).on_click(self.act(move |m, cx| m.answer_env(refuse.clone(), false, cx)));
             let yes = notice::action("env-open", t("messages.envInvite.open"), true, c("accent")).on_click(self.act(move |m, cx| m.answer_env(take.clone(), true, cx)));
             let body = div().flex().items_center().gap(u(20.0)).pt(u(10.0)).px(u(14.0)).child(pictures).child(said);

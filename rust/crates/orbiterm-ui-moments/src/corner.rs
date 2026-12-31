@@ -29,6 +29,8 @@ pub struct Corner {
     coming: Coming,
     /// The pointer is on it.
     over: bool,
+    /// The pointer is on its ×: the card's own label would lie over the strip there.
+    on_close: bool,
     _watch: Subscription,
 }
 
@@ -43,8 +45,14 @@ struct Face {
 
 impl Corner {
     pub fn new(moments: Entity<Moments>, cx: &mut Context<Self>) -> Self {
-        let watch = cx.observe(&moments, |_, _, cx| cx.notify());
-        Self { moments, focus: cx.focus_handle(), drawn: 0, coming: Coming::default(), over: false, _watch: watch }
+        let watch = cx.observe(&moments, |this, moments, cx| {
+            // The card may have gone from under the pointer, and nothing tells that the pointer left it.
+            if moments.read(cx).drawn().is_none() {
+                (this.over, this.on_close) = (false, false);
+            }
+            cx.notify();
+        });
+        Self { moments, focus: cx.focus_handle(), drawn: 0, coming: Coming::default(), over: false, on_close: false, _watch: watch }
     }
 
     /// What a press does with the moments.
@@ -56,8 +64,13 @@ impl Corner {
         }
     }
 
-    fn close(&self, glow: Hsla) -> Stateful<Div> {
-        notice::close(t("messages.close"), glow).on_click(self.act(|m, cx| m.close(cx)))
+    fn close(&self, glow: Hsla, cx: &Context<Self>) -> Stateful<Div> {
+        notice::close(t("messages.close"), glow)
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.on_close = *on;
+                cx.notify();
+            }))
+            .on_click(self.act(|m, cx| m.close(cx)))
     }
 
     /// `.mb-actions button`.
@@ -234,7 +247,7 @@ impl Render for Corner {
                 }))
             })
             // The card of a hit says itself what it is, and has a button that does the same.
-            .when_some(press, |d, (title, open)| d.cursor(pointer()).when(!fired, |d| d.aria_label(title.clone())).tooltip(tip(title)).on_click(self.act(move |m, cx| open(m, cx))))
+            .when_some(press, |d, (title, open)| d.cursor(pointer()).when(!fired, |d| d.aria_label(title.clone())).when(!self.on_close, |d| d.tooltip(tip(title))).on_click(self.act(move |m, cx| open(m, cx))))
             .when(fired, |d| {
                 d.on_key_down(move |ev, _, cx| {
                     if ev.keystroke.key == "escape" {
@@ -297,7 +310,7 @@ impl Corner {
                 let accent = c("accent");
                 let tag = Tag::new(tag_words(&t("messages.noteInvite.tag")), accent).light(light);
                 let body = div()
-                    .child(head(tag, row(from, end(Some(at), vec![self.close(accent)]))))
+                    .child(head(tag, row(from, end(Some(at), vec![self.close(accent, cx)]))))
                     .child(words(said.into_any_element()))
                     .child(div().flex().gap(u(8.0)).pt(u(6.0)).px(u(12.0)).pb(u(12.0)).child(yes).child(no));
                 Face { look: Look::new(accent), press: None, body }
@@ -314,7 +327,7 @@ impl Corner {
                 let said = whose().child(div().flex_none().child(k.file)).child(small(both, light));
                 let tag = Tag::new(tag_words(&t("messages.clash.tag")), red).light(light);
                 let path = words(div().child(k.path).into_any_element()).pb(u(11.0)).text_size(u(hand::either(10.8, 12.0))).text_color(c(hand::either("dim", "sky")));
-                let body = div().child(head(tag, row(said, end(None, vec![self.close(red)])))).child(path);
+                let body = div().child(head(tag, row(said, end(None, vec![self.close(red, cx)])))).child(path);
                 Face { look, press: opens("messages.clash.title", What::Clash), body }
             }
             Card::Fired => self.fired(light, moments, cx),
@@ -344,7 +357,7 @@ impl Corner {
             .pb(u(13.0))
             .child(picture.view(avatar.as_deref(), &name, level, icon(BUBBLE, 13.0 / orbiterm_ui::TEXT, accent), cx))
             .child(div().flex_1().min_w_0().child(line(tp("messages.comment.line", &[("name", &name)]), 14.0)).children(quote));
-        let head = head(Tag::new(tag, accent).light(light), row(place, end(Some(at), vec![self.close(accent)])));
+        let head = head(Tag::new(tag, accent).light(light), row(place, end(Some(at), vec![self.close(accent, cx)])));
         Face { look: Look::new(accent), press: opens("messages.comment.title", What::Comments), body: div().child(head).child(body) }
     }
 }
