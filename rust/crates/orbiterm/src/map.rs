@@ -9,6 +9,7 @@ use orbiterm_cloud::platform;
 use orbiterm_engine::runaways::Left;
 use orbiterm_base::folders::tildify;
 use orbiterm_map::map::{self, TermIn};
+use orbiterm_ui::front;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
@@ -39,15 +40,26 @@ impl map::Host for ForMap {
         let chats = desk.read(cx).terminal_windows();
         let (me, mine, screen) = (window.window_handle(), window.bounds(), window.display(cx).map(|d| d.id()));
         let area = |b: Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
-        stack.into_iter().take_while(|w| *w != me).filter(|w| chats.iter().any(|c| c.0 == *w)).any(|w| {
+        // Not in it, it isn't on the screen: nothing lies over it.
+        let Some(at) = stack.iter().position(|w| *w == me) else { return false };
+        stack.into_iter().take(at).filter(|w| chats.iter().any(|c| c.0 == *w)).any(|w| {
             w.update(cx, |_, w, cx| w.is_visible() && w.display(cx).map(|d| d.id()) == screen && area(w.bounds().intersect(&mine)) >= area(mine) * 0.95)
                 .unwrap_or(false)
         })
     }
 }
 
+/// The dashboard's decorations rest where the map draws less.
+impl front::Host for ForMap {
+    fn covered(&self, cx: &mut App) -> Option<AnyWindowHandle> {
+        let main = crate::window::main_window(cx)?;
+        main.update(cx, |_, window, cx| map::Host::covered(self, window, cx)).ok()?.then_some(main)
+    }
+}
+
 pub fn init(cx: &mut App) {
     map::set_host(Rc::new(ForMap), cx);
+    front::set_host(Rc::new(ForMap), cx);
     cleanup::on_runaways(map::set_runaways, cx);
 }
 

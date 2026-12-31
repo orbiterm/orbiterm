@@ -209,7 +209,7 @@ fn draw_in(wait: Duration, loop_: Duration, view: EntityId, cx: &mut App) {
 const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 40"><defs><linearGradient id="l"><stop offset="0" stop-opacity="0"/><stop offset=".5"/><stop offset="1" stop-opacity="0"/></linearGradient></defs><rect width="100" height="40" fill="url(#l)"/><rect x="200" width="100" height="40" fill="url(#l)"/></svg>"##;
 
 /// The light that crosses a panel's header every 7 s, over all that stands in it (`.panel > header::after`); the header must be
-/// `relative`. It stands still while another app is in front.
+/// `relative`. It stands still while another app is in front or a window lies over it.
 pub fn sweep() -> Sweep {
     Sweep
 }
@@ -225,13 +225,12 @@ impl RenderOnce for Sweep {
         }
         // It is drawn 300 x 40 and stretched to three headers' width and one's height, about its middle.
         let pose = |w: f32, h: f32, at: f32| Transformation::scale(size(w / 100.0, h / 40.0)).with_translation(point(px((2.0 * at - 0.5) * w - 150.0), px(h / 2.0 - 20.0)));
-        let moves = front::app(window, cx);
+        let rest = front::rest(PERIOD, window, cx);
         light(LIGHT, size(300.0, 40.0), ca("accent-soft", 0.18), move |b, light| {
             let (w, h) = (f32::from(b.width), f32::from(b.height));
-            if moves {
-                light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(w, h, 0.0)).to(pose(w, h, 1.0)).with_max_fps(30.0).always())
-            } else {
-                light.with_transformation(pose(w, h, phase(PERIOD)))
+            match rest {
+                None => light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(w, h, 0.0)).to(pose(w, h, 1.0)).with_max_fps(30.0).always()),
+                Some(at) => light.with_transformation(pose(w, h, at)),
             }
         })
         .into_any_element()

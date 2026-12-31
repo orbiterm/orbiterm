@@ -49,7 +49,7 @@ impl SettingsPage {
     pub(crate) fn read_savers(&mut self, cx: &mut Context<Self>) {
         let savers = savers(cx);
         cx.spawn(async move |this, cx| {
-            let state = cx.background_executor().spawn(async move { savers.state() }).await;
+            let state = cx.background_executor().spawn(async move { savers.state(true) }).await;
             let _ = this.update(cx, |p, cx| {
                 p.saver.state = Some(state);
                 cx.notify();
@@ -66,7 +66,7 @@ impl SettingsPage {
         cx.notify();
         let savers = savers(cx);
         cx.spawn(async move |this, cx| {
-            let (done, state) = cx.background_executor().spawn(async move { (savers.set(kind, on), savers.state()) }).await;
+            let (done, state) = cx.background_executor().spawn(async move { (savers.set(kind, on), savers.state(true)) }).await;
             let _ = this.update(cx, |p, cx| {
                 p.saver.busy.remove(kind.name());
                 p.saver.state = Some(state);

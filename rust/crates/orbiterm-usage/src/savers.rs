@@ -351,8 +351,8 @@ impl Savers {
 
     /// For Settings: each saver's state, and what rtk saved so far (its `gain`):
     /// `{rtk: {available, on, saved?, pct?, commands?, other?}, caveman: {available, on, other?}}`; `other`: another Orbiterm set
-    /// it up, and it is switched there.
-    pub fn state(&self) -> Value {
+    /// it up, and it is switched there. Without `savings` rtk isn't started: `gain` reads its whole history.
+    pub fn state(&self, savings: bool) -> Value {
         let _one = self.lock.lock();
         let mut out = Map::new();
         for kind in Kind::ALL {
@@ -363,7 +363,7 @@ impl Savers {
             if other.is_some() {
                 s["other"] = json!(true);
             }
-            if kind == Kind::Rtk && on {
+            if kind == Kind::Rtk && on && savings {
                 let bin = theirs.as_deref().and_then(|t| self.rtk_binary(t)).or_else(|| {
                     let rtk = other.as_ref().map_or_else(|| self.our_rtk(), |d| d.join("bin").join(RTK));
                     program::runs(&rtk).then_some(rtk)

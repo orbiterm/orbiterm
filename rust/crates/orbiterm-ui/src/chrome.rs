@@ -1,6 +1,6 @@
 //! Pieces of window chrome that several screens share.
 
-use crate::{ca, front, motion::phase};
+use crate::{ca, front};
 use gpui::prelude::*;
 use gpui::*;
 use std::sync::OnceLock;
@@ -8,7 +8,8 @@ use std::time::Duration;
 
 /// `repeating-linear-gradient(90deg, glow .07 0 1px, transparent 1px 18px)` of a title bar (`.pk-title`, `.cw-title`):
 /// a line every 18 px, moving right once in 3 s (`cw-grid`). The window moves it, without anything drawn again; it stands still
-/// while another app is in front. Put it as the first child of a `relative` bar. `unit`: one css pixel of that page.
+/// while another app is in front or a window lies over it. Put it as the first child of a `relative` bar. `unit`: one css
+/// pixel of that page.
 pub fn title_grid(unit: Pixels) -> TitleGrid {
     TitleGrid(unit)
 }
@@ -31,7 +32,7 @@ fn picture() -> &'static str {
 impl RenderOnce for TitleGrid {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const PERIOD: Duration = Duration::from_secs(3);
-        let moves = front::app(window, cx);
+        let rest = front::rest(PERIOD, window, cx);
         let scale = f32::from(self.0);
         let color = ca("accent", 0.07);
         canvas(
@@ -44,10 +45,9 @@ impl RenderOnce for TitleGrid {
                 let count = ((f32::from(b.size.width) + STEP * scale) / one).ceil() as usize;
                 let lines = (0..count).map(|i| {
                     let light = svg().data(picture().as_bytes()).absolute().top_0().left(px(i as f32 * one - STEP * scale)).w(px(one)).h(px(tall)).text_color(color);
-                    if moves {
-                        light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(0.0)).to(pose(1.0)).with_max_fps(30.0).always())
-                    } else {
-                        light.with_transformation(pose(phase(PERIOD)))
+                    match rest {
+                        None => light.with_timed_transformation(TimedTransformation::new(PERIOD).from(pose(0.0)).to(pose(1.0)).with_max_fps(30.0).always()),
+                        Some(at) => light.with_transformation(pose(at)),
                     }
                 });
                 let mut lines = div().relative().size_full().overflow_hidden().children(lines).into_any_element();

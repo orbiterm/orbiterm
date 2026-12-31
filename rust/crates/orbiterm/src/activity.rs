@@ -114,7 +114,8 @@ impl Render for Activity {
         // A server without a roadmap has no rocket.
         let gone = roadmap::store(cx).read(cx).missing;
         let (foot, top): (Vec<Place>, Vec<Place>) = places().into_iter().filter(|p| !(gone && p.key == roadmap::KEY)).partition(|p| p.foot);
-        let feedback: Vec<_> = foot.into_iter().map(|p| ring(place(p, cx))).collect();
+        let rest = ui::front::rest(BREATH, window, cx);
+        let feedback: Vec<_> = foot.into_iter().map(|p| ring(place(p, cx), rest)).collect();
         div()
             .size_full()
             .relative()
@@ -238,22 +239,28 @@ fn place(p: Place, front: Option<&str>, svg_em: f32, jumps: usize, cx: &mut Cont
         })
 }
 
+const BREATH: Duration = Duration::from_secs(3);
+
 /// The light round the ring that comes and goes every three seconds: `box-shadow: 0 0 20px`, moved by the window.
-fn beacon() -> Svg {
+/// `rest`: where in its breath it stands still, while another app is in front or a window lies over the dashboard.
+fn beacon(rest: Option<f32>) -> Svg {
     const LIGHT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-50 -50 100 100"><defs><filter id="b" x="-2" y="-2" width="5" height="5"><feGaussianBlur stdDeviation="10"/></filter><mask id="o" maskUnits="userSpaceOnUse" x="-50" y="-50" width="100" height="100"><rect x="-50" y="-50" width="100" height="100" fill="#fff"/><circle r="20"/></mask></defs><g mask="url(#o)"><circle r="20" filter="url(#b)"/></g></svg>"##;
-    let breath = TimedTransformation::new(Duration::from_millis(1500)).from(Transformation::alpha(0.0)).to(Transformation::alpha(1.0));
-    svg()
+    let breath = TimedTransformation::new(BREATH).from(Transformation::alpha(0.0)).to(Transformation::alpha(1.0));
+    let light = svg()
         .data(LIGHT.as_bytes())
         .absolute()
         .left(cpx(-30.0))
         .top(cpx(-30.0))
         .size(cpx(100.0))
-        .text_color(ca("accent", 0.6))
-        .with_timed_transformation(breath.with_alpha_easing(Easing::EaseInOut).alternate().always())
+        .text_color(ca("accent", 0.6));
+    match rest {
+        None => light.with_timed_transformation(breath.with_alpha_easing(Easing::EaseInOut).alternate().always()),
+        Some(at) => light.with_transformation(Transformation::alpha(ease_in_out(1.0 - (2.0 * at - 1.0).abs()))),
+    }
 }
 
 /// Feedback at the foot: the ring and its beacon, the name under it.
-fn ring(place: Stateful<Div>) -> Stateful<Div> {
+fn ring(place: Stateful<Div>, rest: Option<f32>) -> Stateful<Div> {
     div()
         .id("ring")
         .text_selectable(false)
@@ -270,7 +277,7 @@ fn ring(place: Stateful<Div>) -> Stateful<Div> {
         .shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.35)).blur_radius(cpx(12.0))])
         .transition(ui::motion::ms(180))
         .hover(|s| s.bg(c("accent")).shadow(vec![BoxShadow::new(px(0.0), px(0.0), ca("accent", 0.75)).blur_radius(cpx(22.0))]))
-        .child(div().absolute().inset(px(-1.0)).group_hover("ring", |s| s.invisible()).child(beacon()))
+        .child(div().absolute().inset(px(-1.0)).group_hover("ring", |s| s.invisible()).child(beacon(rest)))
         .child(div().absolute().inset(px(-1.0)).flex().items_center().justify_center().child(place))
         .child(
             div()

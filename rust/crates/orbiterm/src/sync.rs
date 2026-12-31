@@ -174,7 +174,7 @@ impl Here {
         Here { values: Mutex::new(v), brought: Mutex::default() }
     }
 
-    /// The rest, off the main thread: files, and the savers' own programs.
+    /// The rest, off the main thread: the AIs' own files.
     fn read_slow(&self) {
         // The AIs' settings (their colours, the savers) are the installed app's as long as this one is a trial beside it.
         if !TRIAL {
@@ -182,7 +182,7 @@ impl Here {
             let ai = *s.ai_colors.get_or_insert_with(aicolors::is_on);
             let mut v = self.values.lock();
             v.insert("aiColors".into(), json!(ai));
-            let state = s.savers.get_or_insert_with(|| joins::savers().state());
+            let state = s.savers.get_or_insert_with(|| joins::savers().state(false));
             for which in ["rtk", "caveman"] {
                 if state[which]["available"] == true && state[which]["other"].is_null() {
                     v.insert(which.into(), json!(state[which]["on"] == true));
@@ -432,7 +432,10 @@ async fn run(asked: async_channel::Receiver<Job>, cx: &mut AsyncApp) {
         let settles = matches!(job, Job::Settle(_) | Job::Stop);
         let (back, here, again) = cx
             .background_spawn(async move {
-                here.read_slow();
+                // Those two ask for none of the settings.
+                if !matches!(job, Job::Stop | Job::Guest) {
+                    here.read_slow();
+                }
                 let done = match job {
                     Job::Start(account) => sync.start(&client, &here, &account).map(|()| None),
                     Job::Stop => {

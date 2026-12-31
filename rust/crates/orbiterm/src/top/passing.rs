@@ -46,10 +46,10 @@ impl Passing {
         }
     }
 
-    /// It rests while another app is in front.
+    /// It rests while another app is in front or a window lies over the dashboard.
     pub(super) fn element(&mut self, hub: &Entity<Hub>, window: &mut Window, cx: &mut Context<TopBar>) -> Faded {
         self.take(last(hub.read(cx)), cx);
-        let moves = ui::front::app(window, cx);
+        let rest = ui::front::rest(TURN, window, cx);
         let text = self.text.clone();
         let strip = canvas(
             |_, _, _| (),
@@ -66,10 +66,9 @@ impl Passing {
                 let top = (f32::from(b.center().y - tall / 2.0) * scale).round() / scale;
                 let place = |x: Pixels| Transformation::translate(point(x, px(0.0)));
                 let (from, to) = (b.size.width, -line.width());
-                let way = if moves {
-                    TimedTransformation::new(TURN).from(place(from)).to(place(to)).with_max_fps(60.0)
-                } else {
-                    place(from + (to - from) * motion::phase(TURN)).into()
+                let way = match rest {
+                    None => TimedTransformation::new(TURN).from(place(from)).to(place(to)).with_max_fps(60.0),
+                    Some(at) => place(from + (to - from) * at).into(),
                 };
                 let at = point(b.left(), px(top));
                 let whole = Bounds::new(at, size(line.width(), tall)).dilate(tall);
