@@ -36,6 +36,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub use accounts_pop::AccountsPopover;
+pub use archive::open_archive;
 pub use cheatsheet::Cheatsheet;
 pub use page::SettingsPage;
 pub use privacy::{FRIENDS_BOARD, share_tokens_row};

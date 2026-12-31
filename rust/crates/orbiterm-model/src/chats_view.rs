@@ -168,6 +168,8 @@ pub struct ListView {
     pub empty: Empty,
     /// The saved chats the list shows (those with a live card not counted).
     pub saved: usize,
+    /// The chats in the archive, for the row under the list.
+    pub archived: usize,
     /// The bulk bar: how many are picked now (0: hidden), and its text.
     pub picked: usize,
     pub picked_text: String,
@@ -369,6 +371,7 @@ pub fn build(snap: &Snapshot, state: &PageState, now: f64) -> ListView {
         folders,
         empty,
         saved,
+        archived: snap.archived,
         picked: n,
         picked_text: tp("chats.bulk.picked", &[("n", &n.to_string())]),
     }

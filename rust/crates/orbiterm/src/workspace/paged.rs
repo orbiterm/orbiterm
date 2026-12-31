@@ -8,6 +8,11 @@ impl Workspace {
         self.tabs.get(self.active)?.page.as_ref().map(|p| p.key.clone())
     }
 
+    /// Whether the chats list is on the screen: a page in front takes its room, but for the home page.
+    pub fn shows_chats(&self) -> bool {
+        self.front_page().is_none_or(|p| p == HOME)
+    }
+
     pub fn page(&self, key: &str) -> Option<crate::pages::Handle> {
         self.tabs.iter().filter_map(|t| t.page.as_ref()).find(|p| p.key == key).cloned()
     }

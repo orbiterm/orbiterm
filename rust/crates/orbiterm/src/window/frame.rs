@@ -29,7 +29,7 @@ impl MainWindow {
         let chats_w = self.layout.read(cx).chats_width(window.viewport_size());
         // `#app.cloud-mode #chats`, `#app.git-mode #chats`: a page in front takes the chats list's room too.
         let front = self.workspace.read(cx).front_page();
-        let chats_on = front.as_deref().is_none_or(|p| p == crate::workspace::HOME);
+        let chats_on = self.workspace.read(cx).shows_chats();
         let room = self.room.clone();
         // In a narrow window the bar has as many lines as it needs, over a page and over the terminals too.
         let top = if ui::scope::one_column(window.viewport_size().width) {

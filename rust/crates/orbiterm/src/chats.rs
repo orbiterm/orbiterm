@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+mod archiving;
 mod cards;
 mod controls;
 mod moves;
@@ -50,6 +51,9 @@ enum Stop {
     Term(String),
     Row(String),
     More(String),
+    /// "Archived (n)" under the list, and "Undo" at the panel's foot.
+    Archived,
+    Undo,
 }
 
 /// Two chats that write one file: each one's own list of the files and the others, by its session.
@@ -91,6 +95,12 @@ pub struct ChatsView {
     /// What is done once it is there.
     after: Option<Box<dyn FnOnce(&mut Self, &mut Context<Self>)>>,
     turn: usize,
+    /// "Archived · Undo" is there, until this is over.
+    undo: Option<Task<()>>,
+    /// Where the arrow keys were when it came, and where the strip was drawn.
+    undo_from: Option<Stop>,
+    undo_place: Rc<Cell<Bounds<Pixels>>>,
+    window: AnyWindowHandle,
     /// How often the fold bar has dropped in.
     dropped: usize,
     /// The list's text size, for lights that are measured in it.
@@ -166,6 +176,10 @@ impl ChatsView {
             moving: None,
             after: None,
             turn: 0,
+            undo: None,
+            undo_from: None,
+            undo_place: Rc::default(),
+            window: window.window_handle(),
             dropped: 0,
             fs: px(13.0),
             _subs: subs,
@@ -191,6 +205,7 @@ impl ChatsView {
         self.page.picked_folders = hub.chats.selected_folders.clone();
         self.page.renaming = self.rename.as_ref().filter(|r| !r.card).map(|r| r.id.clone());
         self.list = view::build(&hub.list, &self.page, now_ms());
+        self.settle(cx);
         cx.notify();
     }
 
@@ -213,6 +228,7 @@ impl ChatsView {
             // The search folds away with the list: its words must not go on hiding live cards.
             self.clear_search(cx);
         }
+        self.settle(cx);
         prefs::set("sidebarHidden", folded);
         cx.notify();
     }
@@ -277,6 +293,8 @@ impl ChatsView {
                 all.extend((f.more > 0).then(|| Stop::More(f.key.clone())));
             }
         }
+        all.extend(self.shows_archived().then_some(Stop::Archived));
+        all.extend(self.undo.is_some().then_some(Stop::Undo));
         all
     }
 
@@ -288,6 +306,8 @@ impl ChatsView {
         }
         let to = match self.at.as_ref().and_then(|at| stops.iter().position(|s| s == at)) {
             Some(i) => i.saturating_add_signed(step).min(stops.len() - 1),
+            // Archived from under the keys: "Undo", the last stop, is next.
+            None if self.at.is_some() && self.undo.is_some() => stops.len() - 1,
             None => 0,
         };
         self.at = Some(stops[to].clone());
@@ -304,7 +324,7 @@ impl ChatsView {
         match ev.keystroke.key.as_str() {
             "down" => self.walk(1, window, cx),
             "up" => self.walk(-1, window, cx),
-            "enter" => self.go(cx),
+            "enter" => self.go(window, cx),
             "space" => self.menu_here(window, cx),
             "escape" if !self.page.query.is_empty() => self.clear_search(cx),
             _ => return,
@@ -313,8 +333,9 @@ impl ChatsView {
     }
 
     /// Enter on the stop does what a click does.
-    fn go(&mut self, cx: &mut Context<Self>) {
-        match self.at.clone() {
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not on what has gone from the list since.
+        match self.at.clone().filter(|at| self.stops(cx).contains(at)) {
             Some(Stop::Card(id)) => cx.emit(ChatsEvent::Open { id, fork: false }),
             Some(Stop::Row(id)) if self.list.picked > 0 => self.edit(cx, |m| m.pick(&id)),
             Some(Stop::Row(id)) => cx.emit(ChatsEvent::Open { id, fork: false }),
@@ -325,6 +346,8 @@ impl ChatsView {
                 self.rebuild(cx);
             }
             Some(Stop::Fold) => self.toggle_saved(cx),
+            Some(Stop::Archived) => orbiterm_ui_settings::open_archive(window, cx),
+            Some(Stop::Undo) => self.undo_archive(cx),
             None => {}
         }
     }
@@ -355,7 +378,7 @@ impl ChatsView {
                     self.folder_menu(key, cwd, pinned, at, window, cx);
                 }
             }
-            Some(Stop::Fold | Stop::More(_)) | None => {}
+            Some(Stop::Fold | Stop::More(_) | Stop::Archived | Stop::Undo) | None => {}
         }
     }
 
@@ -366,6 +389,9 @@ impl ChatsView {
             return None;
         }
         let (place, reach, scroll) = (self.place.clone(), self.reach.clone(), self.scroll.clone());
+        // "Undo" lies over the rows; the folded list's bar stands on it.
+        let on_top = *stop == Stop::Undo || (*stop == Stop::Fold && !self.saved_shown);
+        let covered = if self.undo.is_some() && !on_top { self.fs * (controls::FOOT + archiving::UNDO) } else { px(0.0) };
         let seen = canvas(
             move |own, window, cx| {
                 place.set(Some(own));
@@ -373,10 +399,11 @@ impl ChatsView {
                     return;
                 }
                 let (view, mut offset) = (scroll.bounds(), scroll.offset());
+                let bottom = view.bottom() - covered;
                 if own.top() < view.top() {
                     offset.y += view.top() - own.top() + cpx(6.0);
-                } else if own.bottom() > view.bottom() {
-                    offset.y -= own.bottom() - view.bottom() + cpx(6.0);
+                } else if own.bottom() > bottom {
+                    offset.y -= own.bottom() - bottom + cpx(6.0);
                 } else {
                     return;
                 }
@@ -487,7 +514,11 @@ impl ChatsView {
                     self.edit(cx, |m| m.toggle_favorite(&item));
                     self.arrive(&id, !row.fav, cx);
                 } else {
-                    self.leave([id], cx, move |this, cx| this.edit(cx, |m| m.toggle_archived(&item)));
+                    self.leave([id], cx, move |this, cx| this.archive(cx, |m| {
+                        if !m.is_archived(&item) {
+                            m.toggle_archived(&item);
+                        }
+                    }));
                 }
             }
             "select" => self.edit(cx, |m| m.pick(&id)),
@@ -518,14 +549,14 @@ impl ChatsView {
         let act = move |this: &mut Self, id: &str, window: &mut Window, cx: &mut Context<Self>| match id {
             "bulkOn" => {
                 let keys = this.hub.read(cx).chats.selected_folders.clone();
-                this.leave(keys, cx, |this, cx| this.edit(cx, |m| m.set_selected_folders(true)));
+                this.leave(keys, cx, |this, cx| this.archive(cx, |m| m.set_selected_folders(true)));
             }
             "bulkOff" => this.edit(cx, |m| m.set_selected_folders(false)),
             "fold" => this.turn_folder(&key, &cwd, cx),
             "select" => this.edit(cx, |m| m.select_folder(&cwd)),
             "archive" => {
                 let cwd = cwd.clone();
-                this.leave([key.clone()], cx, move |this, cx| this.edit(cx, |m| m.set_folder(&cwd, true)));
+                this.leave([key.clone()], cx, move |this, cx| this.archive(cx, |m| m.set_folder(&cwd, true)));
             }
             "unpin" => this.edit(cx, |m| m.unpin(&cwd)),
             "delete" => {
@@ -638,7 +669,9 @@ impl Render for ChatsView {
             .child(div().flex().flex_col().gap(cpx(7.0)).children(cards))
             .children(envs)
             .when(!self.list.fold_hidden, |d| d.child(self.fold_bar(cx)))
-            .children(self.saved_shown.then(|| self.saved(cx)));
+            .children(self.saved_shown.then(|| self.saved(cx)))
+            .children(self.shows_archived().then(|| self.archived_row(cx)))
+            .children(self.undo.is_some().then(|| self.undo_strip(cx)));
         let (tag, buttons) = self.title_bar(cx);
         ui::panel_with(tag, meta, buttons)
             .size_full()

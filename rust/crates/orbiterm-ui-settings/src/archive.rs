@@ -43,6 +43,11 @@ pub struct ArchiveSheet {
     _sub: Subscription,
 }
 
+/// The archived chats, for the chats list's own way to them.
+pub fn open_archive(window: &mut Window, cx: &mut App) {
+    open(Tab::Archived, window, cx);
+}
+
 pub fn open(tab: Tab, window: &mut Window, cx: &mut App) {
     let sheet = cx.new(|cx| ArchiveSheet::new(tab, cx));
     layer::sheet_bare(sheet, window, cx);

@@ -72,6 +72,8 @@ pub struct Snapshot {
     pub pinned: Vec<String>,
     pub order: Vec<String>,
     pub saved: usize,
+    /// The chats in the archive.
+    pub archived: usize,
     pub live: usize,
     pub folders: BTreeMap<String, FolderView>,
     pub folded: Vec<String>,
@@ -116,7 +118,9 @@ impl SidebarModel {
         let streamer_on = streamer::on();
         let unsaved = OnceCell::new();
         let query = search_query(&self.query);
-        let (favs, groups) = self.sections_of(self.all(&unsaved), &query);
+        let all = self.all(&unsaved);
+        let archived = all.iter().filter(|l| self.is_archived(l.item)).count();
+        let (favs, groups) = self.sections_of(all, &query);
         let cards = self.cards_of(source, groups, &query);
         let names = self.labels(&cards.iter().map(|c| c.cwd.clone()).collect::<Vec<_>>());
         let mut rows = Vec::with_capacity(favs.len() + cards.iter().map(FolderCard::total).sum::<usize>());
@@ -205,6 +209,7 @@ impl SidebarModel {
             pinned: pins,
             order,
             saved: self.saved_count(),
+            archived,
             live: self.briefs.values().filter(|b| b.live).count(),
             folders,
             folded,

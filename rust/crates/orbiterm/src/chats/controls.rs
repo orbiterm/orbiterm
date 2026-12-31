@@ -61,7 +61,9 @@ impl ChatsView {
         }
         // The way back is always on screen, over the cards that go on under it.
         let bar = bar.pb(em(0.1)).block_mouse_except_scroll().child(self.dropping_in(self.fold_shut(key), self.fs));
-        ui::pinned::at_foot(div().pt(em(0.8)).child(bar), em(FOOT)).into_any_element()
+        // "Undo" stands under it while it is there.
+        let foot = if self.undo.is_some() { FOOT + archiving::UNDO } else { FOOT };
+        ui::pinned::at_foot(div().pt(em(0.8)).child(bar), em(foot)).into_any_element()
     }
 
     fn fold_open(&self, key: String) -> Div {
@@ -186,7 +188,7 @@ impl ChatsView {
                 let model = &this.hub.read(cx).chats;
                 let folders = !model.selected_folders.is_empty();
                 let keys: Vec<String> = if folders { model.selected_folders.iter().cloned().collect() } else { model.selected_chats.iter().cloned().collect() };
-                this.leave(keys, cx, move |this, cx| this.edit(cx, |m| if folders { m.set_selected_folders(true) } else { m.archive_picked() }));
+                this.leave(keys, cx, move |this, cx| this.archive(cx, |m| if folders { m.set_selected_folders(true) } else { m.archive_picked() }));
             })))
             .child(button("bulk-delete", t("chats.bulk.delete")).tooltip(ui::tip(t("chats.bulk.delete.title"))).border_color(c("red")).text_color(c("red")).on_click(cx.listener(|this, _, _, cx| {
                 let model = &this.hub.read(cx).chats;

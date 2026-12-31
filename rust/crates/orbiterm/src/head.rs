@@ -195,6 +195,5 @@ pub fn copies_reply(b: &SessionBrief) -> bool {
 
 /// Whether the chat in a terminal is starred in the list.
 pub fn starred(b: Option<&SessionBrief>, hub: &Hub) -> bool {
-    let stars = hub.chats.favorites();
-    b.is_some_and(|b| b.conv_id.as_ref().is_some_and(|c| stars.contains(c)) || stars.contains(&b.id))
+    b.is_some_and(|b| hub.chats.is_starred(b))
 }

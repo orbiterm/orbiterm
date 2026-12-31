@@ -182,7 +182,7 @@ impl ChatsView {
                 cx.stop_propagation();
                 this.row_action(&star, false, "favorite", window, cx);
             })))
-            .child(act("archive", icons::ARCHIVE, 1.8, t("chats.archive.title"), c("txt3")).aria_label(t("chats.archive.aria")).on_click(cx.listener(move |this, _, window, cx| {
+            .child(act("archive", icons::ARCHIVE, 1.8, t("chats.archive.title.row"), c("txt3")).aria_label(t("chats.archive.aria")).on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.row_action(&archive, false, "archive", window, cx);
             })))
@@ -281,11 +281,11 @@ impl ChatsView {
                     .gap(em(0.15))
                     .opacity(if over { 1.0 } else { 0.45 })
                     .transition(ui::motion::ms(120).calm())
-                    .child(act("folder-archive", icons::ARCHIVE, 1.9, t("chats.folder.archive.title"), c("txt3")).aria_label(t("chats.folder.archive.aria")).when(!over, |d| d.opacity(0.0)).transition(ui::motion::ms(120).only(&[Fading::Opacity]).calm()).on_click(cx.listener(
+                    .child(act("folder-archive", icons::ARCHIVE, 1.9, t("chats.folder.archive.title.row"), c("txt3")).aria_label(t("chats.folder.archive.aria")).when(!over, |d| d.opacity(0.0)).transition(ui::motion::ms(120).only(&[Fading::Opacity]).calm()).on_click(cx.listener(
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             let (key, cwd) = archive.clone();
-                            this.leave([key], cx, move |this, cx| this.edit(cx, |m| m.set_folder(&cwd, true)));
+                            this.leave([key], cx, move |this, cx| this.archive(cx, |m| m.set_folder(&cwd, true)));
                         },
                     )))
                     .when(!f.gone, |d| {

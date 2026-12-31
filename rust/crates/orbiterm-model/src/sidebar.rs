@@ -52,6 +52,16 @@ fn save_set(key: &str, s: &HashSet<String>) {
     prefs::set(key, json!(v));
 }
 
+/// What the last archiving from the list changed, for its "Undo".
+struct LastArchive {
+    ids: HashSet<String>,
+    folders: HashSet<String>,
+    restored: HashSet<String>,
+    /// The folders it took off the ones opened from the list, and that list as it was.
+    unpinned: Vec<String>,
+    pinned: Vec<String>,
+}
+
 pub struct SidebarModel {
     pub items: Vec<ChatItem>,
     pub briefs: HashMap<String, SessionBrief>,
@@ -76,6 +86,7 @@ pub struct SidebarModel {
     pub selected_folders: HashSet<String>,
     last_picked: Option<String>,
     watching: HashSet<String>,
+    last_archive: Option<LastArchive>,
 }
 
 impl Default for SidebarModel {
@@ -118,6 +129,7 @@ impl SidebarModel {
             selected_folders: HashSet::new(),
             last_picked: None,
             watching: HashSet::new(),
+            last_archive: None,
         }
     }
 
@@ -150,9 +162,6 @@ impl SidebarModel {
         }
     }
 
-    pub fn favorites(&self) -> &HashSet<String> {
-        &self.favorites
-    }
     pub fn custom_titles(&self) -> &HashMap<String, String> {
         &self.custom_titles
     }
@@ -185,6 +194,10 @@ impl SidebarModel {
         self.pinned.retain(|p| folder_key(p) != key);
         self.pinned.insert(0, cwd.to_owned());
         self.keep_pinned();
+        // Opened by hand since it was archived: its place in the list is no longer that archiving's to undo.
+        if let Some(last) = &mut self.last_archive {
+            last.unpinned.retain(|p| folder_key(p) != key);
+        }
     }
 
     pub fn unpin(&mut self, cwd: &str) {
@@ -310,7 +323,21 @@ impl SidebarModel {
     // ---------- archive and stars ----------
 
     pub fn is_archived(&self, item: &ChatItem) -> bool {
-        (self.archived.contains(&item.id) || self.archived_folders.contains(&*archive_key(&item.cwd))) && !self.restored.contains(&item.id)
+        self.in_archive(&item.id, &item.cwd)
+    }
+
+    fn in_archive(&self, id: &str, cwd: &str) -> bool {
+        (self.archived.contains(id) || self.archived_folders.contains(&*archive_key(cwd))) && !self.restored.contains(id)
+    }
+
+    /// Whether the star over a terminal is on, for the chat of its AI: not while that is archived, though it keeps its star.
+    pub fn is_starred(&self, b: &SessionBrief) -> bool {
+        let ids = [b.conv_id.as_deref().unwrap_or(&b.id), &b.id];
+        ids.iter().any(|id| self.favorites.contains(*id))
+            && !match ids.iter().find_map(|id| self.items.iter().find(|i| i.id == *id)) {
+                Some(item) => self.is_archived(item),
+                None => self.in_archive(ids[0], &b.cwd),
+            }
     }
 
     pub fn toggle_favorite(&mut self, item: &ChatItem) {
@@ -329,6 +356,14 @@ impl SidebarModel {
     /// have yet, Windows only one it has: false if there is none.
     pub fn toggle_star(&mut self, id: &str, conv: Option<&str>) -> bool {
         let ids: Vec<&str> = conv.into_iter().chain([id]).collect();
+        // Archived with its star kept, the star brings it back instead of going.
+        let all = self.everything();
+        if ids.iter().any(|id| self.favorites.contains(*id))
+            && let Some(item) = ids.iter().find_map(|id| all.iter().find(|i| i.id == *id)).filter(|i| self.is_archived(i))
+        {
+            self.toggle_archived(item);
+            return true;
+        }
         let listed = |id: &str| self.items.iter().find(|i| i.id == id).cloned();
         let starred = ids.iter().copied().find(|id| self.favorites.contains(*id));
         if cfg!(windows) {
@@ -356,13 +391,12 @@ impl SidebarModel {
                 self.restored.insert(item.id.clone());
             }
         } else {
+            // The star stays: archived it shows nowhere (`sections_of`), back out it's starred again.
             self.archived.insert(item.id.clone());
             self.restored.remove(&item.id);
-            self.favorites.remove(&item.id);
         }
         self.keep_archived();
         self.keep_restored();
-        self.keep_favorites();
     }
 
     /// A whole folder in or out of the archive (by its path or its key). Out, everything in it comes back, chats archived one by one
@@ -391,7 +425,6 @@ impl SidebarModel {
         if on {
             for i in &ids {
                 self.restored.remove(i);
-                self.favorites.remove(i);
             }
             self.archived_folders.extend(keys);
             // Archived, a folder opened from the list leaves it too.
@@ -410,7 +443,56 @@ impl SidebarModel {
         self.keep_archived();
         self.keep_archived_folders();
         self.keep_restored();
-        self.keep_favorites();
+    }
+
+    /// Archives through `change`, and keeps what it changed for `undo_last_archive`. False when that was nothing: the one before can
+    /// still be undone then.
+    pub fn archiving(&mut self, change: impl FnOnce(&mut Self)) -> bool {
+        let (ids, folders, restored, pinned) = (self.archived.clone(), self.archived_folders.clone(), self.restored.clone(), self.pinned.clone());
+        change(self);
+        let last = LastArchive {
+            ids: self.archived.difference(&ids).cloned().collect(),
+            folders: self.archived_folders.difference(&folders).cloned().collect(),
+            restored: restored.difference(&self.restored).cloned().collect(),
+            unpinned: pinned.iter().filter(|p| !self.pinned.contains(p)).cloned().collect(),
+            pinned,
+        };
+        let any = !(last.ids.is_empty() && last.folders.is_empty() && last.restored.is_empty() && last.unpinned.is_empty());
+        if any {
+            self.last_archive = Some(last);
+        }
+        any
+    }
+
+    /// Puts back only what the last archiving changed, whatever else changed meanwhile.
+    pub fn undo_last_archive(&mut self) {
+        let Some(last) = self.last_archive.take() else { return };
+        self.archived.retain(|i| !last.ids.contains(i));
+        self.archived_folders.retain(|f| !last.folders.contains(f));
+        // A chat taken back by itself is kept only for a folder that is archived. The deleted ones too: they can be put back.
+        let deleted = self.trash.values().map(|c| (c.id.clone(), c.cwd.clone()));
+        for (id, cwd) in self.everything().into_iter().map(|i| (i.id, i.cwd)).chain(deleted) {
+            let folder = archive_key(&cwd);
+            if last.folders.contains(&*folder) {
+                self.restored.remove(&id);
+            } else if last.restored.contains(&id) && self.archived_folders.contains(&*folder) && !self.archived.contains(&id) {
+                self.restored.insert(id);
+            }
+        }
+        for cwd in &last.unpinned {
+            let place = |cwd: &String| {
+                let key = folder_key(cwd);
+                self.pinned.iter().position(|p| folder_key(p) == key)
+            };
+            // Behind the one it stood behind, or before the one it stood before: folders may have been opened or taken off since.
+            let (before, after) = last.pinned.split_at(last.pinned.iter().position(|p| p == cwd).unwrap_or(0));
+            let at = before.iter().rev().find_map(place).map(|i| i + 1).or_else(|| after.iter().find_map(place)).unwrap_or(self.pinned.len());
+            self.pinned.insert(at, cwd.clone());
+        }
+        self.keep_archived();
+        self.keep_archived_folders();
+        self.keep_restored();
+        self.keep_pinned();
     }
 
     pub fn restore(&mut self, id: &str) {
