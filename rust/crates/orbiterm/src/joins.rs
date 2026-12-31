@@ -136,9 +136,8 @@ impl env::Host for ForEnv {
         }
         let folder = folder.to_owned();
         window::with_main(window, cx, move |w, window, cx| {
-            if let Some(name) = w.start(&folder, None, &AccountPick::Rule, window, cx) {
-                desk::with(&name, window, cx, |w, id, window, cx| w.show_env(id, window, cx));
-            }
+            let env = |name: &str, window: &mut Window, cx: &mut Context<window::MainWindow>| _ = desk::with(name, window, cx, |w, id, window, cx| w.show_env(id, window, cx));
+            w.start(&folder, None, &AccountPick::Rule, window, cx, env).detach();
         });
     }
 }

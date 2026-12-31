@@ -161,7 +161,7 @@ fn switch(name: &str, to: &str, window: Option<&mut Window>, cx: &mut App) {
         // A Claude that has just started hasn't told of itself yet: the chat the shell was started for.
         let command = s.launch().command?;
         let id = command.iter().position(|w| w == "--resume").and_then(|at| command.get(at + 1))?.clone();
-        let runs = s.pid().is_some_and(|p| !proc::children(p).is_empty());
+        let runs = s.starting() || s.pid().is_some_and(|p| !proc::children(p).is_empty());
         (command[0] == "claude" && (runs || hud(name, cx, |h| h.switching.contains_key(&id)))).then(|| (id, folder.clone(), -1))
     });
     let Some((id, cwd, pid)) = chat else {

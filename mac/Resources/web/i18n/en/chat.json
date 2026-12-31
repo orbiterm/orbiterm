@@ -143,6 +143,7 @@
   "star.on": "Starred. Click to take it out of the chats list's favourites.",
   "star.off": "Star this chat in the chats list's favourites.",
   "ended.terminal": "[terminal ended · close this window to remove it]",
+  "startFailed": "The terminal didn't start: {error}",
   "help.endSeveral": "End this chat and stop the AI (a terminal: close it)",
   "help.endTerminalWin": "End this terminal",
   "rename.aria": "Name",

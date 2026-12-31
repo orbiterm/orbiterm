@@ -267,7 +267,7 @@ impl Workspace {
     }
 
     /// `half`: beside the one in front or under it, in half of its room; else as large as that one.
-    fn start(&mut self, launch: Launch, history: &str, half: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
+    fn start(&mut self, launch: Launch, history: &str, half: Option<Axis>, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
         let name = format!("{}{}", session::prefix(), uuid::Uuid::new_v4());
         let (cols, rows) = self.front().map_or_else(|| self.grid(window), |p| p.view.read(cx).session().size());
         let less = |cells: u16, cell: Pixels| (((f32::from(cells) - tree::GAP / f32::from(cell)) / 2.0) as u16).max(2);
@@ -277,13 +277,9 @@ impl Workspace {
             Some(Axis::Vertical) => (cols, less(rows, cell.height)),
             None => (cols, rows),
         };
-        match Session::start(&name, launch, cols, rows) {
-            Ok(session) => Some(self.adopt(session, history, window, cx)),
-            Err(e) => {
-                tracing::error!("cannot start a terminal: {e:#}");
-                None
-            }
-        }
+        let session = Session::open(&name, launch, cols, rows);
+        desk::tell_when_up(&session, cx);
+        self.adopt(session, history, window, cx)
     }
 
     fn adopt(&mut self, session: Arc<Session>, history: &str, window: &mut Window, cx: &mut Context<Self>) -> EntityId {
@@ -323,12 +319,16 @@ impl Workspace {
 
     /// Whether a terminal that ended stays: the Mac's window keeps the one it was opened for with "[chat ended]", in a split too, and the
     /// tabs and panes added to it go; Windows keeps a chat (one started with an AI) wherever it is, a plain terminal goes with its shell.
+    /// One that never started stays on both, for the reason it gives.
     fn stays_ended(&self, id: EntityId, cx: &App) -> bool {
         let Some(pane) = self.pane(id) else { return false };
-        if cfg!(target_os = "macos") {
+        let session = pane.view.read(cx).session();
+        if session.failed() {
+            true
+        } else if cfg!(target_os = "macos") {
             self.own == Some(id)
         } else {
-            pane.view.read(cx).session().launch().command.is_some()
+            session.launch().command.is_some()
         }
     }
 
@@ -349,7 +349,7 @@ impl Workspace {
     }
 
     pub fn open_with_history(&mut self, launch: Launch, history: &str, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
-        let id = self.start(launch, history, None, window, cx)?;
+        let id = self.start(launch, history, None, window, cx);
         let at = if next && !self.tabs.is_empty() { self.active + 1 } else { self.tabs.len() };
         self.insert_tab(at, Tab::terminal(id));
         self.select(at, window, cx);
@@ -377,7 +377,7 @@ impl Workspace {
     /// One more terminal beside the one in front.
     pub fn split_with(&mut self, launch: Launch, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
         let Some(front) = self.front().map(|p| p.view.entity_id()) else { return };
-        let Some(new) = self.start(launch, "", Some(axis), window, cx) else { return };
+        let new = self.start(launch, "", Some(axis), window, cx);
         let tab = &mut self.tabs[self.active];
         let _ = tab.root.join(front, if axis == Axis::Horizontal { Side::Right } else { Side::Down }, Node::Leaf(new));
         tab.maximized = false;

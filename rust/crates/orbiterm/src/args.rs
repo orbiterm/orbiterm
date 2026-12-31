@@ -143,7 +143,7 @@ fn act(wish: Wish, cx: &mut App) {
                 return;
             }
             quietly(cx, move |window, cx| {
-                window::with_main(window, cx, move |w, window, cx| _ = w.start(&dir, None, &orbiterm_model::launch::AccountPick::Rule, window, cx));
+                window::with_main(window, cx, move |w, window, cx| w.start(&dir, None, &orbiterm_model::launch::AccountPick::Rule, window, cx, |_, _, _| {}).detach());
             });
         }
         Wish::Session(id) => quietly(cx, move |window, cx| crate::pages::open_chat(&id, window, cx)),

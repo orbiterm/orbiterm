@@ -289,7 +289,12 @@ impl ChatsView {
                         },
                     )))
                     .when(!f.gone, |d| {
-                        d.child(act("folder-new", icons::PLUS, 1.9, t("chats.folder.new"), c("accent")).on_click(cx.listener(move |_, _, _, cx| {
+                        let plus = if self.opens(&f.cwd) {
+                            bare("folder-new", icons::PLUS, 1.9, t("worktree.step.openTerminal"), c("accent")).cursor_default().opacity(0.35)
+                        } else {
+                            act("folder-new", icons::PLUS, 1.9, t("chats.folder.new"), c("accent"))
+                        };
+                        d.child(plus.on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
                             cx.emit(ChatsEvent::NewTerminal(new.clone()));
                         })))

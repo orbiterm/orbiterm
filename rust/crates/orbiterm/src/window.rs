@@ -543,8 +543,11 @@ impl MainWindow {
                 desk::show(name, window, cx);
             }
             ChatsEvent::EndTerminal(name) => self.end_terminal(name.clone(), window, cx),
+            // One is on its way there already.
+            ChatsEvent::NewTerminal(cwd) if self.chats.read(cx).opens(cwd) => {}
             ChatsEvent::NewTerminal(cwd) => {
-                self.start(cwd, None, &AccountPick::Rule, window, cx);
+                let up = self.start(cwd, None, &AccountPick::Rule, window, cx, |_, _, _| {});
+                self.chats.update(cx, |chats, cx| chats.hold(cwd, up, cx));
             }
             ChatsEvent::OpenFolder => self.pick_folder(window, cx),
             ChatsEvent::EndSession(id) => self.ask_end(id.clone(), window, cx),
@@ -552,18 +555,45 @@ impl MainWindow {
         }
     }
 
-    /// A new terminal in a folder, with an AI's command line (Claude's as what follows `claude`): the name of the session it runs in.
-    pub fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
-        if let Some((title, text)) = launch::folder_problem(cwd) {
-            come_up(window, false, cx);
-            ask::system(Look::Warning).free().say(title, text, window, cx);
-            return None;
-        }
-        let account = launch::account_for(account, args.as_deref().unwrap_or_default(), cwd);
-        let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
-        let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
-        let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
-        desk::start(launch, cx)
+    /// A new terminal in a folder, with an AI's command line (Claude's as what follows `claude`). `then` gets the name of the session
+    /// it runs in, once its window is there; not when the folder is missing, which is said. The task ends once its shell runs, or
+    /// it is known that none will.
+    pub fn start(&mut self, cwd: &str, args: Option<Vec<String>>, account: &AccountPick, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&str, &mut Window, &mut Context<Self>) + 'static) -> Task<()> {
+        let (cwd, account) = (cwd.to_owned(), account.clone());
+        // A folder on a drive that is gone can take long to say so, and the account's rule looks into it too.
+        let looked = cx.background_spawn(async move {
+            if let Some(problem) = launch::folder_problem(&cwd) {
+                return Err(problem);
+            }
+            let account = launch::account_for(&account, args.as_deref().unwrap_or_default(), &cwd);
+            let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
+            let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
+            Ok(Launch { cwd: cwd.into(), command, account_dir: dir })
+        });
+        let desk = Desk::global(cx);
+        desk.update(cx, |d, _| d.coming += 1);
+        cx.spawn_in(window, async move |this, cx| {
+            let looked = looked.await;
+            desk.update(cx, |d, _| d.coming -= 1);
+            // Only the signal: a session held here would outlive its view.
+            let up = this.update_in(cx, |_, window, cx| match looked {
+                // The app went on its way out meanwhile.
+                Ok(_) if crate::quit::going() => None,
+                Ok(launch) => {
+                    let name = desk::start(launch, cx)?;
+                    then(&name, window, cx);
+                    session::named(&name).map(|s| s.up())
+                }
+                Err((title, text)) => {
+                    come_up(window, false, cx);
+                    ask::system(Look::Warning).free().say(title, text, window, cx);
+                    None
+                }
+            });
+            if let Ok(Some(up)) = up {
+                let _ = up.recv().await;
+            }
+        })
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -574,7 +604,7 @@ impl MainWindow {
             let cwd = path.to_string_lossy().into_owned();
             let _ = this.update_in(cx, |this, window, cx| {
                 this.hub.update(cx, |hub, cx| hub.edit(cx, |m| m.pin(&cwd)));
-                this.start(&cwd, None, &AccountPick::Rule, window, cx);
+                this.start(&cwd, None, &AccountPick::Rule, window, cx, |_, _, _| {}).detach();
             });
         })
         .detach();

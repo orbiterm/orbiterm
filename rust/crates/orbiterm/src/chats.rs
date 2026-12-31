@@ -86,6 +86,8 @@ pub struct ChatsView {
     came: HashMap<String, Instant>,
     /// The live cards whose sessions were told to end.
     ending: HashSet<String>,
+    /// The folders a terminal is on its way in: their "+" waits.
+    opening: HashSet<String>,
     /// What moves right now, and how many such moves there were: each is an animation of its own.
     moving: Option<moves::Moving>,
     /// What is done once it is there.
@@ -163,6 +165,7 @@ impl ChatsView {
             over: None,
             came: HashMap::new(),
             ending: HashSet::new(),
+            opening: HashSet::new(),
             moving: None,
             after: None,
             turn: 0,
@@ -411,6 +414,28 @@ impl ChatsView {
             }
         }
         all
+    }
+
+    /// A terminal is on its way in this folder.
+    pub fn opens(&self, cwd: &str) -> bool {
+        self.opening.contains(cwd)
+    }
+
+    /// The folder's "+" waits until `up` is over, and for as long as the second press of a double click can come.
+    pub fn hold(&mut self, cwd: &str, up: Task<()>, cx: &mut Context<Self>) {
+        let cwd = cwd.to_owned();
+        self.opening.insert(cwd.clone());
+        let least = cx.background_executor().timer(Duration::from_millis(500));
+        cx.spawn(async move |this, cx| {
+            up.await;
+            least.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening.remove(&cwd);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// What the menus of a chat, a terminal and a folder share.

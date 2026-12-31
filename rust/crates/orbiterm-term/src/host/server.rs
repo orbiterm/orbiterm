@@ -99,8 +99,8 @@ struct HostSession {
     /// Milliseconds since 1970.
     started: u64,
     process: OnceLock<Box<dyn Process>>,
-    /// An end was asked for, maybe before there was a process to end.
-    ending: AtomicBool,
+    /// What it was told while its program is still being started, in order; None from then on.
+    early: Mutex<Option<Vec<Told>>>,
     /// What it printed, and who gets the rest. One lock, so no output falls between a replay and the next data.
     state: Mutex<Printed>,
     size: Mutex<(u16, u16)>,
@@ -109,6 +109,8 @@ struct HostSession {
     clock: Clock,
     last_io: AtomicU64,
 }
+
+type Told = Box<dyn FnOnce(&HostSession) + Send>;
 
 struct Printed {
     ring: Ring,
@@ -219,44 +221,45 @@ impl Host {
             }
             Request::Spawn { rid, id, name, program, args, cwd, env, cols, rows, meta } => {
                 let spec = Spawn { program, args, cwd: PathBuf::from(cwd), env, cols, rows };
-                match self.start(c, id.clone(), name, spec, meta) {
-                    Ok(pid) => c.reply(&Response::Spawned { rid, id, pid }, &[]),
-                    Err(message) => c.reply(&Response::Error { rid, id: Some(id), message }, &[]),
+                if let Err(message) = self.start(c, rid, id.clone(), name, spec, meta) {
+                    c.reply(&Response::Error { rid, id: Some(id), message }, &[]);
                 }
             }
             Request::Attach { rid, id } => match self.find(&id) {
                 None => c.reply(&Response::Error { rid, id: Some(id), message: "no such session".into() }, &[]),
                 Some(s) => {
-                    let mut printed = s.state.lock();
-                    let replay = printed.ring.replay(s.heard.load(Ordering::Relaxed));
-                    c.reply(&Response::Replay { rid, id, pid: s.pid(), n: replay.len() }, &replay);
-                    if !printed.attached.iter().any(|a| Arc::ptr_eq(a, c)) {
-                        printed.attached.push(c.clone());
-                    }
+                    let c = c.clone();
+                    s.once_up(move |s| {
+                        if s.process.get().is_none() {
+                            return c.reply(&Response::Error { rid, id: Some(id), message: "no such session".into() }, &[]);
+                        }
+                        let mut printed = s.state.lock();
+                        let replay = printed.ring.replay(s.heard.load(Ordering::Relaxed));
+                        c.reply(&Response::Replay { rid, id, pid: s.pid(), n: replay.len() }, &replay);
+                        // One that went meanwhile would have it for good (`let_go` comes after `closed`).
+                        if !c.closed.load(Ordering::SeqCst) && !printed.attached.iter().any(|a| Arc::ptr_eq(a, &c)) {
+                            printed.attached.push(c.clone());
+                        }
+                    });
                 }
             },
             Request::Input { id, .. } => {
                 if let Some(s) = self.find(&id) {
                     s.touch();
                     s.heard.store(true, Ordering::Relaxed);
-                    if let Some(p) = s.process.get() {
-                        p.input(&bytes);
-                    }
+                    s.tell(move |p| p.input(&bytes));
                 }
             }
             Request::Resize { id, cols, rows } => {
                 if let Some(s) = self.find(&id)
                     && std::mem::replace(&mut *s.size.lock(), (cols, rows)) != (cols, rows)
-                    && let Some(p) = s.process.get()
                 {
-                    p.resize(cols, rows);
+                    s.tell(move |p| p.resize(cols, rows));
                 }
             }
             Request::Kill { id } => {
-                if let Some(s) = self.find(&id)
-                    && let Some(p) = s.process.get()
-                {
-                    p.kill();
+                if let Some(s) = self.find(&id) {
+                    s.tell(|p| p.kill());
                 }
             }
             Request::End { id } => {
@@ -280,14 +283,16 @@ impl Host {
     }
 
     /// The session exists, with the app that asked for it attached, before the program does: nothing it prints at once is lost.
-    fn start(self: &Arc<Self>, c: &Arc<Client>, id: String, name: String, spec: Spawn, meta: String) -> Result<u32, String> {
+    /// The program is started in a thread of its own (a scanner, a slow disk), which also answers: the app's other sessions go
+    /// on meanwhile, and what is asked of this one waits for it.
+    fn start(self: &Arc<Self>, c: &Arc<Client>, rid: Option<u64>, id: String, name: String, spec: Spawn, meta: String) -> Result<(), String> {
         let session = Arc::new(HostSession {
             id: id.clone(),
             name: Mutex::new(name),
             meta,
             started: orbiterm_base::now_ms() as u64,
             process: OnceLock::new(),
-            ending: AtomicBool::new(false),
+            early: Mutex::new(Some(Vec::new())),
             state: Mutex::new(Printed { ring: Ring::default(), attached: vec![c.clone()] }),
             size: Mutex::new((spec.cols, spec.rows)),
             heard: AtomicBool::new(false),
@@ -306,33 +311,38 @@ impl Host {
             Arc::new(move |event| match event {
                 Event::Output(bytes) => session.printed(&bytes),
                 Event::Exit(code) => {
-                    if let Some(host) = host.upgrade() {
-                        host.ended(&session, code);
-                    }
+                    // Never before the answer that it started.
+                    let host = host.clone();
+                    session.once_up(move |s| _ = host.upgrade().map(|host| host.ended(s, code)));
                 }
             })
         };
-        match self.backend.spawn(spec, sink) {
-            Ok(process) => {
-                let pid = process.pid();
-                let _ = session.process.set(process);
-                // Asked for while it was being started, by another app or one that went.
-                if session.ending.load(Ordering::SeqCst) {
-                    session.end();
+        let starting = std::thread::Builder::new().name("session start".into()).spawn({
+            let (host, c, id) = (self.clone(), c.clone(), id.clone());
+            move || {
+                match host.backend.spawn(spec, sink) {
+                    Ok(process) => {
+                        c.reply(&Response::Spawned { rid, id, pid: process.pid() }, &[]);
+                        let _ = session.process.set(process);
+                    }
+                    Err(e) => {
+                        host.sessions.lock().remove(&id);
+                        c.reply(&Response::Error { rid, id: Some(id), message: format!("{e:#}") }, &[]);
+                    }
                 }
-                Ok(pid)
+                session.is_up();
             }
-            Err(e) => {
-                self.sessions.lock().remove(&id);
-                Err(format!("{e:#}"))
-            }
-        }
+        });
+        starting.map(drop).map_err(|e| {
+            self.sessions.lock().remove(&id);
+            format!("no thread to start it in: {e}")
+        })
     }
 
-    fn ended(&self, s: &Arc<HostSession>, code: Option<u32>) {
+    fn ended(&self, s: &HostSession, code: Option<u32>) {
         {
             let mut all = self.sessions.lock();
-            if all.get(&s.id).is_some_and(|x| Arc::ptr_eq(x, s)) {
+            if all.get(&s.id).is_some_and(|x| std::ptr::eq(Arc::as_ptr(x), s)) {
                 all.remove(&s.id);
             }
         }
@@ -419,11 +429,28 @@ impl HostSession {
         self.last_io.store(self.clock.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
-    fn end(&self) {
-        self.ending.store(true, Ordering::SeqCst);
-        if let Some(p) = self.process.get() {
-            p.end();
+    /// Does it now; while the program is being started, as soon as that is over (without a `process` when it came to nothing).
+    fn once_up(&self, act: impl FnOnce(&HostSession) + Send + 'static) {
+        if let Some(early) = &mut *self.early.lock() {
+            return early.push(Box::new(act));
         }
+        act(self);
+    }
+
+    fn tell(&self, act: impl FnOnce(&dyn Process) + Send + 'static) {
+        self.once_up(move |s| _ = s.process.get().map(|p| act(&**p)));
+    }
+
+    /// What waited goes first: whoever comes now waits for the lock. Nothing in there takes long.
+    fn is_up(&self) {
+        let mut early = self.early.lock();
+        for act in early.take().into_iter().flatten() {
+            act(self);
+        }
+    }
+
+    fn end(&self) {
+        self.tell(|p| p.end());
     }
 
     fn printed(&self, bytes: &[u8]) {

@@ -279,7 +279,7 @@ pub fn start_in(dir: &str, ai: Option<&str>, account: Option<&str>, window: &mut
     let account = account.map_or(AccountPick::Rule, |a| AccountPick::Id(a.to_owned()));
     let dir = dir.to_owned();
     window::with_main(window, cx, move |w, window, cx| {
-        w.start(&dir, args, &account, window, cx);
+        w.start(&dir, args, &account, window, cx, |_, _, _| {}).detach();
     });
 }
 
@@ -288,9 +288,7 @@ pub fn start_told(dir: &str, account: Option<&str>, window: &mut Window, cx: &mu
     let account = account.map_or(AccountPick::Rule, |a| AccountPick::Id(a.to_owned()));
     let dir = dir.to_owned();
     window::with_main(window, cx, move |w, window, cx| {
-        if let Some(name) = w.start(&dir, None, &account, window, cx) {
-            state(cx).told.insert(name);
-        }
+        w.start(&dir, None, &account, window, cx, |name, _, cx| _ = state(cx).told.insert(name.to_owned())).detach();
     });
 }
 

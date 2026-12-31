@@ -143,6 +143,7 @@
   "star.on": "Favorilerde. Sohbet listesindeki favorilerden çıkarmak için tıkla.",
   "star.off": "Bu sohbeti sohbet listesindeki favorilere ekle.",
   "ended.terminal": "[terminal bitti · kaldırmak için bu pencereyi kapat]",
+  "startFailed": "Terminal başlatılamadı: {error}",
   "help.endSeveral": "Bu sohbeti sonlandır ve AI'ı durdur (terminal ise kapat)",
   "help.endTerminalWin": "Bu terminali sonlandır",
   "rename.aria": "Ad",

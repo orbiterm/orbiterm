@@ -268,11 +268,19 @@ pub fn end_all() {
     let Some(link) = current() else { return };
     DETACHED.store(true, Ordering::SeqCst);
     let _ = link.look();
-    for id in link.owned().into_iter().chain(link.survivors().into_iter().map(|s| s.id)) {
-        link.send(wire::Request::End { id });
+    for s in link.survivors() {
+        link.send(wire::Request::End { id: s.id });
     }
     let until = Instant::now() + Duration::from_secs(5);
-    while !link.owned().is_empty() && !link.closed() && Instant::now() < until {
+    loop {
+        let owned = link.owned();
+        // Told again each time: one that was just being asked for may have come up after the first.
+        for id in &owned {
+            link.send(wire::Request::End { id: id.clone() });
+        }
+        if owned.is_empty() || link.closed() || Instant::now() >= until {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(50));
     }
     detach();

@@ -68,6 +68,8 @@ struct Open {
 struct Terminal {
     name: String,
     shell: Option<Pid>,
+    /// Its shell is still to come: it is written down all the same.
+    starting: bool,
     start: Launch,
     /// The nearest AI's, its folder and its title.
     brief: Option<(NearestBrief, String, String)>,
@@ -81,7 +83,7 @@ fn open(reason: &'static str, desk: &Entity<Desk>, hub: &Entity<Hub>, cx: &App) 
         .map(|s| {
             let name = s.name();
             let brief = hub.brief_in(&name).map(|b| (NearestBrief { id: b.id.clone(), name: b.name.clone(), conv_id: b.conv_id.clone() }, b.cwd.clone(), b.title.clone()));
-            Terminal { shell: s.pid(), start: s.launch(), brief, name }
+            Terminal { shell: s.pid(), starting: s.starting(), start: s.launch(), brief, name }
         })
         .collect();
     Open { reason, terminals, tabs: desk.layout(cx) }
@@ -114,19 +116,25 @@ impl Known {
         self.last = Some(now);
     }
 
-    fn look(&mut self, Terminal { name, shell, start, brief }: Terminal) -> Option<LiveSession> {
-        let shell = shell?;
+    fn look(&mut self, Terminal { name, shell, starting, start, brief }: Terminal) -> Option<LiveSession> {
+        if shell.is_none() && !starting {
+            return None;
+        }
         let state = self.states.entry(name.clone()).or_insert_with(|| {
             let args = start.command.as_ref().map(|c| if c.first().is_some_and(|p| p == "claude") { &c[1..] } else { &c[..] });
             SessionState { ai: launch::resuming(args), ai_seen: false, started: now_ms() }
         });
+        if starting {
+            // Its AI's time to show runs from when the shell is there.
+            state.started = now_ms();
+        }
         let nearest = brief.as_ref().map(|b| &b.0);
         let known = nearest.and_then(|b| if b.id.starts_with("ai:") { tool_named(&b.name) } else { Some(Tool::Claude) });
-        session::inspect(state, nearest, |tool| known == Some(tool) || runs(shell, tool), now_ms());
+        session::inspect(state, nearest, |tool| known == Some(tool) || shell.is_some_and(|s| runs(s, tool)), now_ms());
         Some(LiveSession {
             name,
             cwd: start.cwd.to_string_lossy().into_owned(),
-            shell_cwd: proc::cwd(shell).map(|p| p.to_string_lossy().into_owned()),
+            shell_cwd: shell.and_then(proc::cwd).map(|p| p.to_string_lossy().into_owned()),
             account: start.account_dir.and_then(|d| account_in(&d)),
             ai: state.ai.clone(),
             brief_cwd: brief.as_ref().map(|b| b.1.clone()),

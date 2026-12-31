@@ -2,18 +2,21 @@
 //! after an update's restart or a crash the app starts it again from its snapshot. On Windows it lives in the session host
 //! instead (`host`): then it goes on without the app, and the app attaches to it again at the next start.
 
-use crate::host::{self, Events, Link, Pump, wire::{Request, Response}};
+mod remote;
+
+use crate::host::{self, wire::Request};
 use orbiterm_base::shell::{self, quote};
-use orbiterm_base::{paths, proc};
+use orbiterm_base::{paths, proc, tp};
 use parking_lot::{Condvar, Mutex};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use remote::Remote;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock, Weak, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What a session sends its view.
 pub enum Output {
@@ -44,31 +47,31 @@ pub struct Session {
     ending: AtomicBool,
     /// When the user last typed or pasted here (ms since 1970); 0: never.
     typed: AtomicU64,
-    /// Set when the shell lives in the session host.
-    remote: Option<Remote>,
+    /// Set once the shell lives in the session host.
+    remote: OnceLock<Remote>,
+    /// Closed once its shell runs, or once it is known that none will.
+    up: async_channel::Receiver<()>,
+    /// It never started: the terminal says why.
+    failed: AtomicBool,
 }
 
-/// A session that lives in the session host: its output comes over the line, what is typed goes back over it.
-struct Remote {
-    link: Arc<Link>,
-    /// What the host knows it by, for as long as it runs: a rename changes only the name.
-    id: String,
-    pump: Arc<Pump>,
-    /// It was kept by the host through a restart: its output starts with a replay of what it showed.
-    replayed: AtomicBool,
-    /// The first resize after an attach goes a row short first, so the program draws itself again.
-    nudge: AtomicBool,
-    /// How often it was restarted: the watch over one restart leaves the next alone.
-    restarts: AtomicU64,
-    /// The app left on purpose: the line's end says nothing to the view.
-    quiet: AtomicBool,
+/// What a session that starts is given: what is typed meanwhile, where its output goes, and what says that it has started, by
+/// being dropped.
+struct Ends {
+    typed: mpsc::Receiver<Vec<u8>>,
+    tx: async_channel::Sender<Output>,
+    up: async_channel::Sender<()>,
 }
+
+type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
 
 struct State {
     name: String,
     size: PtySize,
     master: Option<Box<dyn MasterPty + Send>>,
     pid: Option<proc::Pid>,
+    /// Its pty is being made, with no lock held: `end_local` waits for it.
+    spawning: bool,
     relaunch: Option<Launch>,
     finished: bool,
 }
@@ -80,31 +83,74 @@ static LIVE: LazyLock<Mutex<HashMap<String, Weak<Session>>>> = LazyLock::new(Def
 const OUTPUT_AHEAD: usize = 64;
 
 impl Session {
+    /// Starts a session and waits until its shell runs: only for what needs to know at once whether it was attached to
+    /// (`replayed`). It can take as long as the session host does.
     pub fn start(name: &str, launch: Launch, cols: u16, rows: u16) -> anyhow::Result<Arc<Session>> {
-        // In the session host when there is one (Windows): the terminal then goes on without the app. A host that cannot be
-        // reached means it runs here, as before.
-        if let Some(link) = host::link() {
-            match Self::start_remote(&link, name, launch.clone(), cols, rows) {
-                Ok(session) => return Ok(session),
-                Err(e) if link.closed() => tracing::warn!("the session host went away while a terminal started, it runs in the app itself: {e:#}"),
-                Err(e) => return Err(e),
-            }
+        let (session, ends) = Self::new(name, launch, cols, rows);
+        if let Err(e) = session.begin(ends.typed, ends.tx) {
+            session.end();
+            forget(name, &session);
+            return Err(e);
         }
+        Ok(session)
+    }
+
+    /// A session at once, whose shell starts in the background: what is typed, a resize, a restart or an end meanwhile reaches
+    /// it when it is there. What went wrong is said in the terminal.
+    pub fn open(name: &str, launch: Launch, cols: u16, rows: u16) -> Arc<Session> {
+        let (session, Ends { typed, tx, up }) = Self::new(name, launch, cols, rows);
+        let starting = std::thread::Builder::new().name(format!("{name} start")).spawn({
+            let (session, tx) = (session.clone(), tx.clone());
+            move || {
+                match session.begin(typed, tx.clone()) {
+                    Err(e) => session.fail(&e, &tx),
+                    // Only this thread and the one that reads the shell know it: its view went before it was there.
+                    Ok(()) if Arc::strong_count(&session) <= 2 => session.end(),
+                    Ok(()) => {}
+                }
+                drop(up);
+            }
+        });
+        if let Err(e) = starting {
+            session.fail(&e.into(), &tx);
+        }
+        session
+    }
+
+    fn new(name: &str, launch: Launch, cols: u16, rows: u16) -> (Arc<Session>, Ends) {
         let (input, typed) = mpsc::channel::<Vec<u8>>();
         let (tx, output) = async_channel::bounded(OUTPUT_AHEAD);
+        let (up, started) = async_channel::bounded(1);
         let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
         let session = Arc::new(Session {
-            state: Mutex::new(State { name: name.to_owned(), size, master: None, pid: None, relaunch: None, finished: false }),
+            state: Mutex::new(State { name: name.to_owned(), size, master: None, pid: None, spawning: false, relaunch: None, finished: false }),
             launch: Mutex::new(launch),
             input,
             output,
             ending: AtomicBool::new(false),
             typed: AtomicU64::new(0),
-            remote: None,
+            remote: OnceLock::new(),
+            up: started,
+            failed: AtomicBool::new(false),
         });
-        let writer: Arc<Mutex<Option<Box<dyn Write + Send>>>> = Arc::default();
-        let first = session.spawn(&writer)?;
         LIVE.lock().insert(name.to_owned(), Arc::downgrade(&session));
+        (session, Ends { typed, tx, up })
+    }
+
+    /// Reaches the host and starts the shell. Blocks for as long as that takes.
+    fn begin(self: &Arc<Self>, typed: mpsc::Receiver<Vec<u8>>, tx: async_channel::Sender<Output>) -> anyhow::Result<()> {
+        // In the session host when there is one (Windows): the terminal then goes on without the app. A host that cannot be
+        // reached means it runs here, as before.
+        if let Some(link) = host::link() {
+            match self.begin_remote(&link) {
+                Ok(()) => return self.serve_remote(typed, tx),
+                Err(e) if link.closed() && !host::detached() => tracing::warn!("the session host went away while a terminal started, it runs in the app itself: {e:#}"),
+                Err(e) => return Err(e),
+            }
+        }
+        let name = self.name();
+        let writer = Writer::default();
+        let first = self.spawn(&writer)?;
         std::thread::Builder::new().name(format!("{name} in")).spawn({
             let writer = writer.clone();
             move || {
@@ -119,34 +165,61 @@ impl Session {
             }
         })?;
         std::thread::Builder::new().name(format!("{name} out")).spawn({
-            let session = session.clone();
+            let session = self.clone();
             move || session.run(first, &tx, &writer)
         })?;
-        Ok(session)
+        Ok(())
     }
 
-    /// Opens a pty and starts the shell in it.
+    /// No shell came up: the terminal says why and counts as ended.
+    fn fail(self: &Arc<Self>, e: &anyhow::Error, tx: &async_channel::Sender<Output>) {
+        if !self.ending.load(Ordering::SeqCst) {
+            tracing::error!("cannot start a terminal: {e:#}");
+            self.failed.store(true, Ordering::Relaxed);
+            let _ = tx.send_blocking(Output::Data(tp("chat.startFailed", &[("error", &format!("{e:#}"))]).replace('\n', "\r\n").into_bytes()));
+        }
+        // Whatever did come up of it goes.
+        self.end();
+        let name = {
+            let mut s = self.state.lock();
+            s.finished = true;
+            s.name.clone()
+        };
+        forget(&name, self);
+        let _ = tx.send_blocking(Output::Ended(None));
+    }
+
+    /// Starts the shell in a pty of its own, and gives it what changed while that took.
     fn spawn(&self, writer: &Mutex<Option<Box<dyn Write + Send>>>) -> anyhow::Result<Running> {
         let launch = self.launch.lock().clone();
-        let mut state = self.state.lock();
-        let pair = native_pty_system().openpty(state.size)?;
-        let (shell, args) = shell_command(&launch);
-        let mut cmd = CommandBuilder::new(&shell);
-        cmd.args(&args);
-        cmd.env_clear();
-        for (k, v) in shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path)) {
-            cmd.env(k, v);
+        let (name, size) = {
+            let mut s = self.state.lock();
+            // Looked at with the lock: `end_local` sees either that it is being made or that it never will be.
+            anyhow::ensure!(!self.ending.load(Ordering::SeqCst), "it was ended before it started");
+            s.spawning = true;
+            (s.name.clone(), s.size)
+        };
+        let made = open_pty(&launch, &name, size, writer);
+        let (running, pid, ended, relaunch) = {
+            let mut s = self.state.lock();
+            s.spawning = false;
+            let (running, master) = made?;
+            s.pid = running.child.process_id().map(|p| p as proc::Pid);
+            if s.size != size
+                && let Err(e) = master.resize(s.size)
+            {
+                tracing::warn!("cannot resize a terminal: {e:#}");
+            }
+            s.master = Some(master);
+            (running, s.pid, self.ending.load(Ordering::SeqCst), s.relaunch.is_some())
+        };
+        // Asked for while there was nothing to end.
+        if ended {
+            self.hang(pid);
+        } else if let Some(pid) = pid.filter(|_| relaunch) {
+            hang_up(pid);
         }
-        cmd.env("ORBITERM_SESSION", &state.name);
-        cmd.cwd(if launch.cwd.is_dir() { launch.cwd.as_path() } else { paths::home() });
-        let child = pair.slave.spawn_command(cmd)?;
-        // Ours must go, or reading never ends.
-        drop(pair.slave);
-        let reader = pair.master.try_clone_reader()?;
-        *writer.lock() = Some(pair.master.take_writer()?);
-        state.pid = child.process_id().map(|p| p as proc::Pid);
-        state.master = Some(pair.master);
-        Ok(Running { child, reader })
+        Ok(running)
     }
 
     /// Reads what the shell prints until it ends, and starts the next one when a restart was asked for.
@@ -220,7 +293,7 @@ impl Session {
     /// A tab moved into a split (or out of one) is named for its new kind, for the next launch.
     pub fn rename(self: &Arc<Self>, new: &str) {
         let old = std::mem::replace(&mut self.state.lock().name, new.to_owned());
-        if let Some(r) = &self.remote {
+        if let Some(r) = self.remote.get() {
             // The host lists it under the new name, for the next start's attach.
             r.link.send(Request::Rename { id: r.id.clone(), name: new.to_owned() });
         }
@@ -260,12 +333,27 @@ impl Session {
     /// It was kept by the session host through the app's restart and attached again: what it showed comes as its first
     /// output, so the view must not start from a saved text of its own.
     pub fn replayed(&self) -> bool {
-        self.remote.as_ref().is_some_and(|r| r.replayed.load(Ordering::Relaxed))
+        self.remote.get().is_some_and(|r| r.replayed.load(Ordering::Relaxed))
     }
 
     /// Whether it lives in the session host (and so outlives the app).
     pub fn in_host(&self) -> bool {
-        self.remote.is_some()
+        self.remote.get().is_some()
+    }
+
+    /// Its shell isn't there yet, but is on its way: no pid is no end then.
+    pub fn starting(&self) -> bool {
+        !self.up.is_closed()
+    }
+
+    /// Never gives anything, and closes once the shell runs or is known not to.
+    pub fn up(&self) -> async_channel::Receiver<()> {
+        self.up.clone()
+    }
+
+    /// It never started, and its terminal says why.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
     pub fn output(&self) -> async_channel::Receiver<Output> {
@@ -296,7 +384,7 @@ impl Session {
         {
             tracing::warn!("cannot resize a terminal: {e:#}");
         }
-        if let Some(r) = &self.remote {
+        if let Some(r) = self.remote.get() {
             let id = r.id.clone();
             if r.nudge.swap(false, Ordering::Relaxed) && rows > 1 {
                 r.link.send(Request::Resize { id: id.clone(), cols, rows: rows - 1 });
@@ -318,15 +406,22 @@ impl Session {
     /// Goes on in the same terminal with another launch (another Claude account): the shell and what runs in it get a
     /// hangup, and once it has ended a new one starts in the same view, which never hears of an end.
     pub fn restart(&self, launch: Launch) -> bool {
-        let pid = {
+        let (remote, pid) = {
             let mut s = self.state.lock();
             if s.finished || s.relaunch.is_some() {
                 return false;
             }
             s.relaunch = Some(launch);
-            s.pid
+            (self.remote.get(), s.pid)
         };
-        if let Some(r) = &self.remote {
+        // Neither: it is still starting, and makes way once it is there.
+        self.make_way(remote, pid);
+        true
+    }
+
+    /// The shell ends, for the launch that waits in `relaunch`.
+    fn make_way(&self, remote: Option<&Remote>, pid: Option<proc::Pid>) {
+        if let Some(r) = remote {
             // The host ends it, and its end brings the new one (`RemoteEvents::exit`). One that doesn't end is ended hard,
             // then given a little more; still there, the view hears an end.
             let (link, id, pump) = (r.link.clone(), r.id.clone(), r.pump.clone());
@@ -335,7 +430,7 @@ impl Session {
             let nth = r.restarts.fetch_add(1, Ordering::Relaxed) + 1;
             link.send(Request::End { id: id.clone() });
             std::thread::spawn(move || {
-                let me = || me.as_ref().and_then(Weak::upgrade).filter(|s| s.remote.as_ref().is_some_and(|r| r.restarts.load(Ordering::Relaxed) == nth));
+                let me = || me.as_ref().and_then(Weak::upgrade).filter(|s| s.remote.get().is_some_and(|r| r.restarts.load(Ordering::Relaxed) == nth));
                 std::thread::sleep(Duration::from_secs(10));
                 if me().is_none_or(|s| s.state.lock().relaunch.is_none()) {
                     return;
@@ -351,20 +446,30 @@ impl Session {
         } else if let Some(pid) = pid {
             hang_up(pid);
         }
-        true
     }
 
     /// End Session: the shell and everything in it get a hangup (deepest first), TERM three seconds later and KILL two
     /// after that: it leaves nothing behind.
     pub fn end(&self) {
-        if self.ending.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        if let Some(r) = &self.remote {
+        let (remote, pid) = {
+            let s = self.state.lock();
+            if self.ending.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            (self.remote.get(), s.pid)
+        };
+        // One that is still starting ends as soon as it is there; nobody waits for it any more.
+        self.up.close();
+        if let Some(r) = remote {
             r.link.send(Request::End { id: r.id.clone() });
             return;
         }
-        if let Some(pid) = self.pid() {
+        self.hang(pid);
+    }
+
+    /// The hangup of a shell in the app itself.
+    fn hang(&self, pid: Option<proc::Pid>) {
+        if let Some(pid) = pid {
             hang_up(pid);
         }
         // Closing the pseudo console is Windows' hangup.
@@ -378,6 +483,26 @@ impl Session {
 struct Running {
     child: Box<dyn portable_pty::Child + Send + Sync>,
     reader: Box<dyn Read + Send>,
+}
+
+/// Opens a pty and starts the shell in it.
+fn open_pty(launch: &Launch, name: &str, size: PtySize, writer: &Mutex<Option<Box<dyn Write + Send>>>) -> anyhow::Result<(Running, Box<dyn MasterPty + Send>)> {
+    let pair = native_pty_system().openpty(size)?;
+    let (shell, args) = shell_command(launch);
+    let mut cmd = CommandBuilder::new(&shell);
+    cmd.args(&args);
+    cmd.env_clear();
+    for (k, v) in shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path)) {
+        cmd.env(k, v);
+    }
+    cmd.env("ORBITERM_SESSION", name);
+    cmd.cwd(if launch.cwd.is_dir() { launch.cwd.as_path() } else { paths::home() });
+    let child = pair.slave.spawn_command(cmd)?;
+    // Ours must go, or reading never ends.
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader()?;
+    *writer.lock() = Some(pair.master.take_writer()?);
+    Ok((Running { child, reader }, pair.master))
 }
 
 fn forget(name: &str, session: &Arc<Session>) {
@@ -412,6 +537,10 @@ pub fn hosting(pid: proc::Pid) -> Option<Arc<Session>> {
 /// The app quits: every session ends with everything in it. Blocks up to about three seconds (five with the session host):
 /// call it off the main thread.
 pub fn end_all() {
+    // First: one that is still starting must not come up behind the quit.
+    for s in live() {
+        s.ending.store(true, Ordering::SeqCst);
+    }
     host::end_all();
     end_local();
 }
@@ -424,12 +553,27 @@ pub fn detach_all() {
 }
 
 fn end_local() {
+    let until = Instant::now() + Duration::from_secs(3);
     let all = live();
     for s in &all {
-        s.ending.store(true, Ordering::Relaxed);
+        s.ending.store(true, Ordering::SeqCst);
     }
-    let shells: Vec<proc::Pid> = all.iter().filter(|s| s.remote.is_none()).filter_map(|s| s.pid()).collect();
+    let (mut shells, mut late) = (Vec::new(), Vec::new());
+    for session in all.iter().filter(|s| !s.in_host()) {
+        let s = session.state.lock();
+        shells.extend(s.pid);
+        late.extend(s.spawning.then_some(session));
+    }
     proc::end_sessions(&shells);
+    // One whose pty was being made: nobody has seen its shell, it goes at once.
+    for session in late {
+        while session.state.lock().spawning && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for t in session.pid().map(proc::tree).unwrap_or_default() {
+            proc::end_one(t.pid, true);
+        }
+    }
 }
 
 pub(crate) fn hang_up(shell: proc::Pid) {
@@ -484,193 +628,4 @@ fn shell_command(launch: &Launch) -> (PathBuf, Vec<String>) {
         args.extend(["-NoExit".to_owned(), "-Command".to_owned(), run]);
     }
     (shell, args)
-}
-
-// ---------- in the session host ----------
-
-impl Session {
-    /// A session in the host: attached to the one of that name the host kept, else a new one.
-    fn start_remote(link: &Arc<Link>, name: &str, launch: Launch, cols: u16, rows: u16) -> anyhow::Result<Arc<Session>> {
-        let (input, typed) = mpsc::channel::<Vec<u8>>();
-        let (tx, output) = async_channel::bounded(OUTPUT_AHEAD);
-        let survivor = link.take_survivor(name);
-        let (cols, rows) = survivor.as_ref().map_or((cols, rows), |s| (s.cols, s.rows));
-        let size = PtySize { rows: rows.max(2), cols: cols.max(2), pixel_width: 0, pixel_height: 0 };
-        let pump = Arc::new(Pump::default());
-        // Of this app's own: two sessions never share one, whatever they are named.
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = survivor.as_ref().map_or_else(
-            || format!("{}-{}-{}", std::process::id(), orbiterm_base::now_ms() as u64, NEXT.fetch_add(1, Ordering::Relaxed)),
-            |s| s.id.clone(),
-        );
-        let session = Arc::new(Session {
-            state: Mutex::new(State { name: name.to_owned(), size, master: None, pid: None, relaunch: None, finished: false }),
-            launch: Mutex::new(survivor.as_ref().and_then(|s| serde_json::from_str(&s.meta).ok()).unwrap_or(launch)),
-            input,
-            output,
-            ending: AtomicBool::new(false),
-            typed: AtomicU64::new(0),
-            remote: Some(Remote {
-                link: link.clone(),
-                id: id.clone(),
-                pump: pump.clone(),
-                replayed: AtomicBool::new(false),
-                nudge: AtomicBool::new(false),
-                restarts: AtomicU64::new(0),
-                quiet: AtomicBool::new(false),
-            }),
-        });
-        let remote = session.remote.as_ref().expect("just made");
-        // Heard from before it is asked for: its first output can come with the answer.
-        link.subscribe(&id, Arc::new(RemoteEvents { session: Arc::downgrade(&session), pump: pump.clone() }));
-        let mut attached = false;
-        if survivor.is_some() {
-            match link.start(|rid| Request::Attach { rid, id: id.clone() }) {
-                Ok(Response::Replay { pid, .. }) => {
-                    session.state.lock().pid = Some(pid as proc::Pid);
-                    remote.replayed.store(true, Ordering::Relaxed);
-                    remote.nudge.store(true, Ordering::Relaxed);
-                    attached = true;
-                }
-                Ok(_) => tracing::info!("the session host no longer has {name}: it starts again"),
-                // It may well be there: left as it is, for the next start to find.
-                Err(e) => {
-                    link.unsubscribe(&id);
-                    return Err(e.context(format!("cannot attach to {name}")));
-                }
-            }
-        }
-        if !attached && let Err(e) = session.spawn_remote() {
-            link.unsubscribe(&id);
-            // Should it come up after all: nothing shows it.
-            link.send(Request::End { id });
-            return Err(e);
-        }
-        LIVE.lock().insert(name.to_owned(), Arc::downgrade(&session));
-        std::thread::Builder::new().name(format!("{name} in")).spawn({
-            let link = link.clone();
-            move || {
-                // In pieces: the host takes no message without end.
-                for bytes in typed {
-                    for part in bytes.chunks(1 << 20) {
-                        link.send_with(Request::Input { id: id.clone(), n: part.len() }, part);
-                    }
-                }
-            }
-        })?;
-        std::thread::Builder::new().name(format!("{name} out")).spawn({
-            let session = session.clone();
-            move || session.run_remote(pump, &tx)
-        })?;
-        Ok(session)
-    }
-
-    /// Asks the host for a shell under this session's name (a restart asks again, under the same one).
-    fn spawn_remote(&self) -> anyhow::Result<()> {
-        let Some(r) = &self.remote else { anyhow::bail!("not a session of the host") };
-        let launch = self.launch.lock().clone();
-        let (program, args) = shell_command(&launch);
-        let mut env = shell::environment(launch.account_dir.as_deref(), EXTRA_PATH.get().map(PathBuf::as_path));
-        let (name, size) = { let s = self.state.lock(); (s.name.clone(), s.size) };
-        env.retain(|(k, _)| k != "ORBITERM_SESSION");
-        env.push(("ORBITERM_SESSION".into(), name.clone()));
-        let cwd = if launch.cwd.is_dir() { launch.cwd.clone() } else { paths::home().to_path_buf() };
-        let meta = serde_json::to_string(&launch).unwrap_or_default();
-        let answer = r.link.start(|rid| Request::Spawn {
-            rid,
-            id: r.id.clone(),
-            name,
-            program: program.to_string_lossy().into_owned(),
-            args,
-            cwd: cwd.to_string_lossy().into_owned(),
-            env,
-            cols: size.cols,
-            rows: size.rows,
-            meta,
-        })?;
-        match answer {
-            Response::Spawned { pid, .. } => {
-                self.state.lock().pid = Some(pid as proc::Pid);
-                Ok(())
-            }
-            Response::Error { message, .. } => anyhow::bail!("the session host cannot start it: {message}"),
-            _ => anyhow::bail!("the session host answered something else"),
-        }
-    }
-
-    /// Hands the host's output to the view until the session ends.
-    fn run_remote(self: Arc<Session>, pump: Arc<Pump>, tx: &async_channel::Sender<Output>) {
-        let code = loop {
-            match pump.next() {
-                // In pieces, as a pty gives them: the view does one at a time between two frames.
-                Ok(bytes) => {
-                    for part in bytes.chunks(64 * 1024) {
-                        if tx.send_blocking(Output::Data(part.to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                }
-                Err(code) => break code,
-            }
-        };
-        let name = {
-            let mut s = self.state.lock();
-            (s.finished, s.pid) = (true, None);
-            s.name.clone()
-        };
-        forget(&name, &self);
-        if !self.remote.as_ref().is_some_and(|r| r.quiet.load(Ordering::Relaxed)) {
-            let _ = tx.send_blocking(Output::Ended(code));
-        }
-    }
-}
-
-/// What the line says about one session of the host.
-struct RemoteEvents {
-    session: Weak<Session>,
-    pump: Arc<Pump>,
-}
-
-impl Events for RemoteEvents {
-    fn data(&self, bytes: Vec<u8>) {
-        self.pump.push(bytes);
-    }
-
-    fn exit(&self, code: Option<u32>) {
-        // A restart asked for it: the same terminal goes on with another launch, and the view never hears of an end.
-        if let Some(session) = self.session.upgrade() {
-            let next = {
-                let mut s = session.state.lock();
-                s.pid = None;
-                s.relaunch.take().filter(|_| !session.ending.load(Ordering::Relaxed))
-            };
-            if let Some(next) = next {
-                let pump = self.pump.clone();
-                // Not here: the answer to its request comes on this very thread.
-                std::thread::spawn(move || {
-                    *session.launch.lock() = next;
-                    let Some(r) = &session.remote else { return };
-                    r.link.subscribe(&r.id, Arc::new(RemoteEvents { session: Arc::downgrade(&session), pump: pump.clone() }));
-                    if let Err(e) = session.spawn_remote() {
-                        r.link.unsubscribe(&r.id);
-                        tracing::warn!("cannot restart a terminal: {e:#}");
-                        pump.end(code);
-                    } else if session.ending.load(Ordering::Relaxed) {
-                        // Ended while there was nothing to end.
-                        r.link.send(Request::End { id: r.id.clone() });
-                    }
-                });
-                return;
-            }
-        }
-        self.pump.end(code);
-    }
-
-    fn lost(&self) {
-        let session = self.session.upgrade();
-        if let Some(r) = session.as_ref().and_then(|s| s.remote.as_ref()) {
-            r.quiet.store(host::detached(), Ordering::Relaxed);
-        }
-        self.pump.end(Some(1));
-    }
 }

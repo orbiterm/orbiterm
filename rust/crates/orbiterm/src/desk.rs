@@ -32,6 +32,8 @@ pub struct Desk {
     keys: Option<AnyWindowHandle>,
     /// How many windows had no place of their own so far: the next one goes a step further.
     cascade: usize,
+    /// Terminals asked for whose folder is still being looked at: they have no window yet.
+    pub coming: usize,
 }
 
 pub enum DeskEvent {
@@ -202,11 +204,11 @@ pub fn view_of(name: &str, cx: &mut App) -> Option<Entity<TerminalView>> {
     })
 }
 
-/// No window of terminals is open and nothing runs in a closed one.
+/// No window of terminals is open or on its way, and nothing runs in a closed one.
 pub fn idle(cx: &mut App) -> bool {
     let desk = Desk::global(cx);
-    let places = &desk.read(cx).places;
-    places.len() < 2 && places.iter().all(|p| p.workspace.read(cx).parked.iter().all(|p| p.view.read(cx).session().finished()))
+    let Desk { places, coming, .. } = desk.read(cx);
+    *coming == 0 && places.len() < 2 && places.iter().all(|p| p.workspace.read(cx).parked.iter().all(|p| p.view.read(cx).session().finished()))
 }
 
 /// Brings the terminal of this session to the front, from wherever it is.
@@ -458,6 +460,16 @@ pub fn start(launch: orbiterm_term::session::Launch, cx: &mut App) -> Option<Str
         given.set(id.and_then(|id| Some(w.pane(id)?.view.read(cx).session().name())));
     });
     name.take()
+}
+
+/// The engine and the snapshot of the open terminals learn its shell once there is one, whichever window it is in by then.
+pub fn tell_when_up(session: &orbiterm_term::Session, cx: &mut App) {
+    let up = session.up();
+    cx.spawn(async move |cx| {
+        let _ = up.recv().await;
+        cx.update(|cx| Desk::global(cx).update(cx, |_, cx| cx.emit(DeskEvent::Changed)));
+    })
+    .detach();
 }
 
 /// Names a terminal that was just opened, until a chat in it has a name of its own.

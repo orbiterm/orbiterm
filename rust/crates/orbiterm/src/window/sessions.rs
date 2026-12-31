@@ -56,15 +56,15 @@ impl MainWindow {
             }
             OpenPlan::Start { cwd, args, title, account, origin_pid, .. } => {
                 let from = origin_pid.and_then(outside::original);
-                let started = self.start(&cwd, Some(args), &account, window, cx);
-                if let Some(name) = &started {
+                let started = self.start(&cwd, Some(args), &account, window, cx, move |name, _, cx| {
                     desk::call(name, title, cx);
-                }
-                if let (Some(name), Some(from)) = (started, from)
-                    && let Some(view) = desk::view_of(&name, cx)
-                {
-                    outside::copied(view.entity_id(), from, cx);
-                }
+                    if let Some(from) = from
+                        && let Some(view) = desk::view_of(name, cx)
+                    {
+                        outside::copied(view.entity_id(), from, cx);
+                    }
+                });
+                started.detach();
             }
             OpenPlan::FolderMissing { text, .. } => {
                 come_up(window, false, cx);
