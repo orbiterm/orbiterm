@@ -1,6 +1,6 @@
 //! What lies over a terminal: the note in its corner, the speed reader, the env files of its folder.
 
-use super::{EnvOver, Workspace};
+use super::{EnvOver, Workspace, selected};
 use crate::{head, native};
 use crate::reader::{self, Reader};
 use orbiterm_base::{t, tp};
@@ -39,6 +39,7 @@ impl Workspace {
     /// Text landed on the clipboard: the Mac counts its lines, Windows its characters. After a while what is selected is told again.
     pub(super) fn copied(&mut self, id: EntityId, text: &str, cx: &mut Context<Self>) {
         let (key, count, millis) = if cfg!(windows) { ("chat.copied.chars", shape::letters(text), 2200) } else { ("chat.copied.lines", lines(text), 2600) };
+        selected::users_copy(text);
         self.badge = Some((id, counted(key, "count", count, None)));
         self.badge_gone = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(millis)).await;
@@ -70,17 +71,54 @@ impl Workspace {
 
     /// Opens the speed reader over a terminal, or closes it.
     pub fn speed_read(&mut self, id: EntityId, window: &mut Window, cx: &mut Context<Self>) {
+        // A second press while Claude is asked opens no second one.
+        if self.asking.is_some() {
+            return;
+        }
         let same = self.reader.as_ref().is_some_and(|r| r.0 == id);
         self.drop_reader(|_| true, cx);
         if same {
             return self.focus_front(window, cx);
         }
-        if cfg!(target_os = "macos") && self.front().is_some_and(|p| p.env_shown().is_some()) {
+        if self.under_env(id) {
             return native::beep();
         }
+        let Some(view) = self.pane(id).map(|p| p.view.clone()) else { return };
+        // On Windows what the find bar found is selected too.
+        let own = view.read(cx).selected_text().filter(|s| !(cfg!(windows) && view.read(cx).finding()) && reader::readable(s));
+        if own.is_some() || !view.read(cx).picked() {
+            return self.open_reader(id, own, window, cx);
+        }
+        let answer = selected::in_ai(&view, cx);
+        let opens = cx.spawn_in(window, async move |this, cx| {
+            let selected = answer.recv().await;
+            let _ = this.update_in(cx, |w, window, cx| {
+                w.asking = None;
+                // Meanwhile something else may be in front, or the env files came over it. No answer: the user went on in the terminal.
+                let tab = w.tabs.get(w.active).filter(|t| t.page.is_none());
+                let seen = tab.is_some_and(|t| if t.maximized { t.active == id } else { t.panes().contains(&id) });
+                if let Ok(selected) = selected
+                    && seen
+                    && !w.under_env(id)
+                {
+                    w.open_reader(id, selected.filter(|s| reader::readable(s)), window, cx);
+                }
+            });
+        });
+        self.asking = Some((id, opens));
+    }
+
+    /// Whether env files are over this terminal: the Mac's fill the whole tab.
+    fn under_env(&self, id: EntityId) -> bool {
+        let pane = if cfg!(target_os = "macos") { self.front() } else { self.pane(id) };
+        pane.is_some_and(|p| p.env_shown().is_some())
+    }
+
+    /// The reader over a terminal: of what is selected there, else of the AI's last reply.
+    fn open_reader(&mut self, id: EntityId, selected: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // Without an AI in it, it says that there is no reply.
         let session = self.brief(id).map(|b| b.id.clone()).unwrap_or_default();
-        let reader = cx.new(|cx| Reader::new(session, cx));
+        let reader = cx.new(|cx| Reader::new(session, selected, cx));
         reader.focus_handle(cx).focus(window, cx);
         let closed = cx.subscribe_in(&reader, window, |this, reader, _: &reader::Closed, window, cx| {
             this.reader = None;
@@ -99,8 +137,9 @@ impl Workspace {
         }
     }
 
-    /// Closes the speed reader when it is over one of these terminals.
-    pub(super) fn drop_reader(&mut self, over: impl FnOnce(EntityId) -> bool, cx: &mut Context<Self>) {
+    /// Closes the speed reader when it is over one of these terminals, or about to open there.
+    pub(super) fn drop_reader(&mut self, over: impl Fn(EntityId) -> bool, cx: &mut Context<Self>) {
+        self.asking.take_if(|a| over(a.0));
         if let Some((_, reader, _)) = self.reader.take_if(|r| over(r.0)) {
             reader.update(cx, |r, cx| r.close(cx));
             cx.notify();

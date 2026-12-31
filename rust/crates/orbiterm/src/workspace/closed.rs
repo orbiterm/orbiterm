@@ -239,7 +239,7 @@ impl Workspace {
 
     /// All of a window that closes, to bring it back with. What has ended in it goes.
     pub fn fold(&mut self, place: Option<WindowBounds>, pinned: bool, cx: &mut App) -> Contents {
-        (self.reader, self.rename) = (None, None);
+        (self.reader, self.asking, self.rename) = (None, None, None);
         let front = self.tabs.iter().take(self.active).filter(|t| t.page.is_none()).count();
         let tabs = std::mem::take(&mut self.tabs).into_iter().filter(|t| t.page.is_none()).map(|t| (t.root, t.active)).collect();
         let mut folded = Folded { tabs, front, own: self.own, number: self.number, place, pinned, shut: std::mem::take(&mut self.shut) };

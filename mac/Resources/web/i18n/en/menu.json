@@ -33,7 +33,7 @@
   "selectAll": "Select All",
   "envFiles": "Env Files",
   "copyReply": "Copy Claude's Last Reply",
-  "speedRead": "Speed-Read Last Reply",
+  "speedRead": "Speed-Read Selection or Last Reply",
   "copyReplyTool": "Copy {tool}'s Last Reply",
   "find": "Find…",
   "findNext": "Find Next",

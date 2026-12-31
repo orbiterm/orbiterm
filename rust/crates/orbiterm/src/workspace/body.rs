@@ -142,7 +142,7 @@ impl Workspace {
         if selected || (cfg!(windows) && ai) {
             let copy = on("chat.menu.copy", |v, _, cx| {
                 if !v.copy(cx) {
-                    v.copy_ai_selection();
+                    v.copy_ai_selection(cx);
                 }
             });
             items.push(fixed(copy, "Ctrl+C"));

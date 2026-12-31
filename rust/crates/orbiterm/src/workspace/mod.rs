@@ -10,6 +10,7 @@ mod moving;
 mod over;
 mod paged;
 mod saved;
+mod selected;
 mod strip;
 mod tree;
 
@@ -165,6 +166,10 @@ pub struct Workspace {
     hub: Entity<Hub>,
     /// The speed reader, over the terminal it reads the reply of.
     reader: Option<(EntityId, Entity<Reader>, Subscription)>,
+    /// Claude is being asked what is selected in this terminal, before the reader opens.
+    asking: Option<(EntityId, Task<()>)>,
+    /// How often the clipboard had changed when the button last went down in a program's view.
+    clipboard_at: isize,
     /// A name being typed: the terminal it is kept with, whether on its tab (else on its bar), the field.
     rename: Option<(EntityId, bool, Entity<InputState>, Subscription)>,
     /// The note in a terminal's corner: how much is selected, or was just copied.
@@ -221,6 +226,8 @@ impl Workspace {
             strip: ScrollHandle::new(),
             hub: Hub::global(cx),
             reader: None,
+            asking: None,
+            clipboard_at: 0,
             rename: None,
             badge: None,
             badge_gone: None,
@@ -315,6 +322,8 @@ impl Workspace {
             TerminalEvent::OpenLink(target) => crate::openlink::open(target, window, cx),
             TerminalEvent::SelectionChanged => self.show_selection(id, view.read(cx).selected_text(), cx),
             TerminalEvent::Copied(text) => self.copied(id, text, cx),
+            TerminalEvent::Picking => self.clipboard_at = native::clipboard::changes(),
+            TerminalEvent::Picked(at) => self.watch_picked(view, *at, cx),
             TerminalEvent::Bell => crate::window::bell(window),
             TerminalEvent::Dropped => self.clicked(id, cx),
             TerminalEvent::Typed => {}
@@ -568,7 +577,8 @@ impl Workspace {
                 p.called = Some(chat_name(b));
             }
             let agy = p.brief.as_ref().is_some_and(|b| worktrees::ai_name(b) == "Antigravity");
-            p.view.update(cx, |v, _| v.agy = agy);
+            let ai = p.brief.is_some();
+            p.view.update(cx, |v, _| (v.agy, v.ai) = (agy, ai));
             cx.notify();
         }
     }

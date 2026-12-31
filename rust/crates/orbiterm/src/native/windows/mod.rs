@@ -1,6 +1,7 @@
 //! Windows' side.
 
 mod badge;
+pub mod clipboard;
 mod ride;
 mod screen;
 

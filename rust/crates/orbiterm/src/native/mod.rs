@@ -5,6 +5,7 @@ use gpui::*;
 use orbiterm_base::paths::hidden;
 pub use orbiterm_ui::display::{place, screens};
 
+pub mod clipboard;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]

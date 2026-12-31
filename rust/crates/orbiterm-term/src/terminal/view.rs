@@ -60,7 +60,7 @@ impl TerminalView {
     /// The commands of the menus and the keys, which the find field has first.
     fn commands(d: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         d.on_action(cx.listener(|this, _: &Copy, window, cx| {
-            if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection()) {
+            if this.find_field_focused(window, cx) || !(this.copy(cx) || this.copy_ai_selection(cx)) {
                 cx.propagate();
             }
         }))
@@ -197,9 +197,13 @@ impl TerminalView {
         cx.notify();
         if self.press_bar(ev, cx) { return cx.stop_propagation(); }
         if link_mods(&ev.modifiers) && self.click_link(ev.position, cx) { return; }
+        (self.picking, self.picked) = (None, None);
+        self.asked.take();
         if self.mouse(GHOSTTY_MOUSE_ACTION_PRESS, Some(ev.button), ev.position, ev.modifiers) {
             // The program took the click: the old selection ends, so a copy can't repeat it.
             self.clear_selection(cx);
+            self.picking = Some((ev.position, ev.click_count > 1));
+            cx.emit(TerminalEvent::Picking);
         } else {
             self.start_selection(ev.position, ev.modifiers.shift && ev.click_count <= 1, cx);
         }
@@ -235,6 +239,10 @@ impl TerminalView {
         if !self.selecting && ev.pressed_button.is_some() && !self.grid.borrow().buttons_down.is_empty() {
             self.mouse(GHOSTTY_MOUSE_ACTION_MOTION, ev.pressed_button, ev.position, ev.modifiers);
             if ev.pressed_button == Some(MouseButton::Left) {
+                // Past a hand's shake: a click selects nothing.
+                if let Some((from, moved)) = &mut self.picking {
+                    *moved |= (ev.position - *from).magnitude() > 4.0;
+                }
                 self.edge_drag_to(ev.position, cx);
             }
         }
@@ -259,6 +267,11 @@ impl TerminalView {
         }
         if (!self.selecting || ev.button != MouseButton::Left) && self.grid.borrow().buttons_down.contains(&ev.button) {
             self.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, Some(ev.button), ev.position, ev.modifiers);
+        }
+        if ev.button == MouseButton::Left && self.picking.take().is_some_and(|(_, moved)| moved) && self.ai_front() {
+            let at = orbiterm_base::now_ms();
+            self.picked = Some(Picked { at, text: None });
+            cx.emit(TerminalEvent::Picked(at));
         }
         if self.selecting && ev.button == MouseButton::Left {
             self.selection_scroll = None;

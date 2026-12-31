@@ -1,5 +1,6 @@
 //! The Mac's side.
 
+pub mod clipboard;
 mod crt;
 mod edge;
 mod panel;

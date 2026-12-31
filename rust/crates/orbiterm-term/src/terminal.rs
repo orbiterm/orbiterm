@@ -39,6 +39,7 @@ use std::time::{Duration, Instant};
 use std::collections::HashMap;
 use std::task::Poll;
 use crate::links;
+use orbiterm_base::{ais, proc};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -105,6 +106,10 @@ pub enum TerminalEvent {
     OpenLink(links::Target),
     /// Text landed on the clipboard from here: a copy of the selection, or a program's own (OSC 52).
     Copied(String),
+    /// The left button went down in a program's own view: a drag may select something there.
+    Picking,
+    /// It came up after a drag or a double click there: an AI may put what that selected on the clipboard by itself now. When it did.
+    Picked(f64),
 }
 
 /// Whether the program in front of the shell with this pid is an AI (Claude, Codex, Antigravity...). The app knows which they
@@ -113,6 +118,14 @@ static AI_IN_FRONT: std::sync::OnceLock<fn(i32) -> bool> = std::sync::OnceLock::
 
 pub fn set_ai_probe(probe: fn(i32) -> bool) {
     let _ = AI_IN_FRONT.set(probe);
+}
+
+/// What the last drag or double click selected in an AI's own view: the terminal can't see it.
+struct Picked {
+    /// When, in ms since 1970.
+    at: f64,
+    /// What the AI copied by itself as the button came up (Codex does).
+    text: Option<String>,
 }
 
 /// What the canvas closures need, shared outside the entity so prepaint can resize.
@@ -167,8 +180,16 @@ pub struct TerminalView {
     /// A drag that an AI's full-screen view has, held past the top or bottom edge: where the pointer is, and what turns the
     /// view under it meanwhile.
     edge_drag: Option<(Point<Pixels>, Task<()>)>,
+    /// The left button is down in a program's own view: where, and whether that selects by now (a drag, a double click).
+    picking: Option<(Point<Pixels>, bool)>,
+    picked: Option<Picked>,
+    /// Claude was asked for what is selected in its view: its answer goes there, not onto the clipboard, while somebody waits for it and
+    /// the user does nothing here.
+    asked: RefCell<Option<async_channel::Sender<String>>>,
     /// Antigravity is the AI running here (the app knows): its own keys then win over the app's (Ctrl+K).
     pub agy: bool,
+    /// An AI is running here, as far as the app knows: on Windows which program is in front is a guess.
+    pub ai: bool,
     /// The link under the pointer while the link modifier is held.
     link: Option<links::Target>,
     /// Its address, when the program marked it and may show another text.
@@ -308,7 +329,11 @@ impl TerminalView {
             selection_pointer: Point::default(),
             selection_scroll: None,
             edge_drag: None,
+            picking: None,
+            picked: None,
+            asked: RefCell::default(),
             agy: false,
+            ai: false,
             link: None,
             address: None,
             right_click_to_program: false,
@@ -373,8 +398,10 @@ impl TerminalView {
                     Output::Data(bytes) => {
                         g.vt.write(&bytes);
                         if let Some(text) = g.vt.take_clipboard() {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            copied = Some(text);
+                            if !self.asked.take().is_some_and(|answer| answer.try_send(text.clone()).is_ok()) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                copied = Some(text);
+                            }
                         }
                         // What the program asked the terminal itself (colours, sizes, kitty graphics).
                         let replies = g.vt.take_replies();
@@ -502,6 +529,7 @@ impl TerminalView {
         if bytes.is_empty() {
             return;
         }
+        self.asked.take();
         self.typed_at.set(Some(Instant::now()));
         if bytes[0] != 0x1b || bytes.starts_with(b"\x1b[200~") {
             self.text_at.set(Some(Instant::now()));
@@ -565,6 +593,12 @@ impl TerminalView {
     pub fn ai_front(&self) -> bool {
         let pid = self.grid.borrow().session.pid();
         pid.zip(AI_IN_FRONT.get()).is_some_and(|(pid, probe)| probe(pid))
+    }
+
+    /// Claude, and no other AI, is the program in front here.
+    pub fn claude_front(&self) -> bool {
+        let pid = self.grid.borrow().session.pid();
+        pid.and_then(|pid| proc::foreground_group(pid).filter(|g| *g != pid)).is_some_and(ais::is_claude)
     }
 
     /// An AI's full-screen view is in front: it follows the mouse, and its history is its own, not the terminal's.

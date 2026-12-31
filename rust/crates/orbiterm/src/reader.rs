@@ -1,4 +1,4 @@
-//! Speed reading (RSVP): the AI's last reply one word, or a few, at a time over one terminal. The rules are SwiftRead's legacy
+//! Speed reading (RSVP): what is selected, or the AI's last reply, one word, or a few, at a time over one terminal. The rules are SwiftRead's legacy
 //! reader's: the focus letter sits on the middle, the pace is words per minute and saved at once, the keys are the reader's
 //! while it is open.
 
@@ -10,6 +10,7 @@ use crate::ui::{self, c, icon, icons, online};
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::{prefs, t, tp};
+use orbiterm_engine::view::SessionBrief;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -24,9 +25,11 @@ pub struct Closed;
 
 pub struct Reader {
     hub: Entity<Hub>,
-    /// The session whose reply is read, and its AI.
+    /// The session whose reply is read, and its AI as the reading statistics name it; none they know: nothing is told.
     session: String,
-    ai: String,
+    ai: Option<&'static str>,
+    /// What was selected in the terminal: read instead of the reply.
+    selected: Option<String>,
     focus: FocusHandle,
     words: Vec<Word>,
     units: Vec<Unit>,
@@ -69,8 +72,25 @@ fn kept(key: &str, default: i64, least: i64, most: i64) -> i64 {
     prefs::number(key).map(|n| n as i64).filter(|n| *n != 0).map_or(default, |n| n.clamp(least, most))
 }
 
+/// Whether a selection has words to read.
+pub fn readable(selected: &str) -> bool {
+    !text::selection(selected).is_empty()
+}
+
+fn ai_of(brief: &SessionBrief) -> Option<&'static str> {
+    if !brief.id.starts_with("ai:") {
+        return Some("claude");
+    }
+    match brief.name.as_str() {
+        "Codex" => Some("codex"),
+        "Antigravity" => Some("agy"),
+        "Cursor" => Some("cursor"),
+        _ => None,
+    }
+}
+
 impl Reader {
-    pub fn new(session: String, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: String, selected: Option<String>, cx: &mut Context<Self>) -> Self {
         let look = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -89,11 +109,11 @@ impl Reader {
                 }
             }
         });
-        let ai = session.strip_prefix("ai:").and_then(|s| s.split(':').next()).unwrap_or("claude").to_owned();
         let mut reader = Reader {
             hub: Hub::global(cx),
             session,
-            ai,
+            ai: None,
+            selected,
             focus: cx.focus_handle(),
             words: Vec::new(),
             units: Vec::new(),
@@ -130,10 +150,12 @@ impl Reader {
             return;
         }
         let hub = self.hub.read(cx);
-        let Some(brief) = hub.chats.briefs.get(&self.session) else { return self.take(None, false, cx) };
-        if let Some(name) = self.session.starts_with("ai:").then(|| brief.name.to_lowercase()) {
-            self.ai = name;
+        let brief = hub.chats.briefs.get(&self.session);
+        self.ai = brief.and_then(ai_of).or(self.ai);
+        if let Some(selected) = &self.selected {
+            return self.take(Some(text::selection(selected)), false, cx);
         }
+        let Some(brief) = brief else { return self.take(None, false, cx) };
         let (busy, reply) = (brief.status == "busy", head::last_reply(hub, brief));
         self.reading = Some(cx.spawn(async move |this, cx| {
             let words = cx.background_spawn(async move { reply().map(|t| words(&t)) }).await;
@@ -190,8 +212,8 @@ impl Reader {
     // ---------- time ----------
 
     /// How much longer than the plain pace a unit stays: +1.1 after . ! ?, +0.9 after , ; : ) or before a "(", +0.5 for a
-    /// number of three figures or more (then nothing else for the word), +0.5 for each 8 letters of a long one, +1.1 when a new
-    /// paragraph comes. Nothing at a very slow pace.
+    /// number of three figures or more (then nothing else for the word), +0.5 for each 8 letters of a long one but 4 at most (an address,
+    /// a path), +1.1 when a new paragraph comes. Nothing at a very slow pace.
     fn stays(&self, u: &Unit) -> f64 {
         if self.chunk * self.wpm <= 100 {
             return 1.0;
@@ -200,9 +222,6 @@ impl Reader {
         let last = &self.words[u.end - 1];
         if last.ends {
             m += 1.1;
-        }
-        if u.style == Style::Card {
-            return m;
         }
         let figures: usize = self.words[u.start..u.end].iter().filter(|w| NUMBER.is_match(w.text.as_ref()).unwrap_or(false)).map(|w| w.text.chars().count()).sum();
         if figures > 0 {
@@ -217,7 +236,7 @@ impl Reader {
         }
         let (length, usual) = (u.text.chars().count() as f64 + 1.0, 8.0 * self.chunk as f64);
         if length > usual {
-            m += 0.5 * (length / usual).ceil();
+            m += (0.5 * (length / usual).ceil()).min(4.0);
         }
         m
     }
@@ -261,11 +280,11 @@ impl Reader {
     /// Leaves; how much was read goes to the reading statistics, once.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.next = None;
-        if !self.told && !self.words.is_empty() {
+        if let Some(ai) = self.ai.filter(|_| !self.told && !self.words.is_empty()) {
             self.told = true;
             let words = self.words.len().min(100_000);
             let body = json!({
-                "ai": self.ai, "words": words, "wordsRead": words.min(self.furthest + 1), "wpm": self.wpm,
+                "ai": ai, "words": words, "wordsRead": words.min(self.furthest + 1), "wpm": self.wpm,
                 "ms": self.opened.elapsed().as_millis().min(86_400_000) as u64, "finished": self.furthest + 1 >= self.words.len(),
             });
             online::ask(cx, move |api| api.post::<Value>("v1/reader/sessions", &body)).detach();
@@ -561,7 +580,8 @@ impl Reader {
     fn flow(&self, words: std::ops::Range<usize>, cx: &mut Context<Self>) -> Div {
         let mut out = div().flex().flex_wrap().w_full().gap_x(px(5.0));
         for i in words {
-            out = out.child(self.around(i, px(16.0), cx).line_height(px(24.0)));
+            // One longer than the line (an address) goes on in the next.
+            out = out.child(self.around(i, px(16.0), cx).line_height(px(24.0)).whitespace_normal().max_w_full());
             if self.words[i].ends {
                 out = out.child(div().w_full().h(px(0.0)));
             }
@@ -621,7 +641,7 @@ impl Reader {
         &self,
         mut out: Stateful<Div>,
         words: (usize, usize),
-        (left, total, size): (f32, f32, f32),
+        (left, total, size, high): (f32, f32, f32, f32),
         face: Style,
         (top, middle, bottom, w): (f32, f32, f32, f32),
         window: &mut Window,
@@ -653,7 +673,7 @@ impl Reader {
         for (i, x) in near {
             out = out.child(at(middle, px(x), size).child(self.around(i, size, cx)));
         }
-        let half = f32::from(size) * 0.6 + 25.0;
+        let half = high / 2.0 + 25.0;
         let (above, below) = (middle - half - top, bottom - middle - half);
         let column = |y: f32, h: f32| div().absolute().left(px(30.0)).right(px(30.0)).top(px(y)).h(px(h)).overflow_hidden().flex().flex_col();
         if above > 24.0 && first > 0 {
@@ -690,31 +710,48 @@ impl Render for Reader {
         };
 
         // The word: its focus letter on the middle, smaller when it wouldn't fit.
-        let card = u.style == Style::Card;
-        let face = if card { Style::Normal } else { u.style };
-        let (pre, mid, post) = if card { (u.text.as_str(), "", "") } else { focus(&u.text) };
+        let face = u.style;
+        let (pre, mid, post) = focus(&u.text);
         let measured = |s: &str, size: f32| f32::from(Self::width(s, px(size), face, window));
-        let mut size = if card { (base * 0.6).max(14.0) } else { base };
-        if !card {
-            let over = (measured(pre, size) + measured(mid, size) / 2.0).max(measured(mid, size) / 2.0 + measured(post, size));
-            if over > w * 0.46 {
-                size = (base * w * 0.46 / over).max(10.0);
-            }
+        let mut size = base;
+        let over = (measured(pre, size) + measured(mid, size) / 2.0).max(measured(mid, size) / 2.0 + measured(post, size));
+        if over > w * 0.46 {
+            size = (base * w * 0.46 / over).max(10.0);
         }
-        let total = measured(&u.text, size);
-        let left = if card { w / 2.0 - total / 2.0 } else { w / 2.0 - measured(pre, size) - measured(mid, size) / 2.0 };
-        let ink = if card || u.style == Style::Code { c("accent") } else { c("txt") };
-        let word = at(px(left), px(size))
-            .font(Self::face(face))
-            .text_color(ink)
-            .flex()
-            .child(pre.to_owned())
-            .child(div().text_color(c("accent")).child(mid.to_owned()))
-            .child(post.to_owned())
-            .when(self.at_end && self.busy, |d| d.child(" \u{2026}"));
+        let mut total = measured(&u.text, size);
+        let mut left = w / 2.0 - measured(pre, size) - measured(mid, size) / 2.0;
+        let mut high = size * 1.2;
+        let ink = if u.style == Style::Code { c("accent") } else { c("txt") };
+        let word = if size == 10.0 && total > w - 60.0 {
+            // An address or a path too long for one line even so: as many lines as there is room for.
+            let line = size * 1.4;
+            let lines = (total / (w - 60.0).max(1.0) * 1.1).ceil().min(((bottom - top) / line).floor()).max(1.0);
+            (left, total, high) = (30.0, w - 60.0, lines * line);
+            div()
+                .absolute()
+                .left(px(left))
+                .w(px(total))
+                .top(px(middle - high / 2.0))
+                .text_size(px(size))
+                .line_height(px(line))
+                .text_center()
+                .line_clamp(lines as usize)
+                .font(Self::face(face))
+                .text_color(ink)
+                .child(u.text.clone())
+        } else {
+            at(px(left), px(size))
+                .font(Self::face(face))
+                .text_color(ink)
+                .flex()
+                .child(pre.to_owned())
+                .child(div().text_color(c("accent")).child(mid.to_owned()))
+                .child(post.to_owned())
+                .when(self.at_end && self.busy, |d| d.child(" \u{2026}"))
+        };
 
         if !self.playing {
-            out = self.beside(out, (u.start, u.end), (left, total, size), face, (top, middle, bottom, w), window, cx);
+            out = self.beside(out, (u.start, u.end), (left, total, size, high), face, (top, middle, bottom, w), window, cx);
         }
         out.child(word)
             .when(show_top && (!self.playing || self.over_top), |d| d.child(self.top_bar(w, cx)))

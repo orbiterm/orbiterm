@@ -1,6 +1,9 @@
 //! What goes between the terminal and the clipboard: text, files, pictures, and what an AI has selected itself.
 use super::*;
 
+/// Claude's own key for copying what is selected in its view: Ctrl+Shift+C in the kitty keyboard protocol.
+const COPY_KEY: &[u8] = b"\x1b[99;6u";
+
 /// A live macOS screenshot thumbnail, dropped before it saved.
 ///
 /// macOS writes such an image into a private `NSIRD_*` directory under
@@ -151,22 +154,67 @@ impl TerminalView {
         let Some(text) = self.grid.borrow().vt.selection_text() else {
             return false;
         };
+        self.asked.take();
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         cx.emit(TerminalEvent::Copied(text));
         true
     }
 
-    /// Copy with nothing selected here while an AI is in front: the selection is the AI's (a drag goes to it), so it is asked
-    /// to copy it with its own key (Ctrl+Shift+C in the kitty keyboard protocol). It answers with OSC 52, which lands on the
-    /// clipboard. Whether it was asked.
-    pub fn copy_ai_selection(&mut self) -> bool {
-        // Windows asks only an AI whose full-screen view follows the mouse: the others would take the key as text.
-        let its_own = if cfg!(windows) { self.ai_view() } else { self.ai_front() };
-        if self.selected_text().is_some() || !its_own {
+    /// Copy with nothing selected here while an AI is in front: the selection is the AI's (a drag goes to it). Claude is asked to copy
+    /// it with its own key; it answers with OSC 52, which lands on the clipboard. To Codex and Cursor that key is Ctrl+C, which quits
+    /// them: no other AI gets it. What it copied by itself is copied again, else the clipboard stays as it is. False: no AI is here, or
+    /// something is selected.
+    pub fn copy_ai_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.selected_text().is_some() || !(self.ai_front() || cfg!(windows) && self.ai) {
             return false;
         }
-        self.send(b"\x1b[99;6u");
+        if self.claude_front() {
+            // Windows asks only a full-screen view that follows the mouse: without one the key would be taken as text.
+            if !cfg!(windows) || self.ai_view() {
+                self.send(COPY_KEY);
+            }
+        } else if let Some(text) = self.copied_by_ai() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            cx.emit(TerminalEvent::Copied(text));
+        }
         true
     }
 
+    /// Whether something may be selected in the AI's own view: only one that follows the mouse selects.
+    pub fn picked(&self) -> bool {
+        self.picked.is_some() && self.ai_view()
+    }
+
+    /// Nothing is selected there any more.
+    pub fn drop_picked(&mut self) {
+        self.picked = None;
+    }
+
+    /// The AI copied this by itself for what was selected at `at`.
+    pub fn picked_text(&mut self, at: f64, text: String) {
+        if let Some(picked) = self.picked.as_mut().filter(|p| p.at == at) {
+            picked.text = Some(text);
+        }
+    }
+
+    /// What the AI in front copied by itself as a selection in its view ended, until something is typed.
+    pub fn copied_by_ai(&self) -> Option<String> {
+        let typed = self.grid.borrow().session.typed_at();
+        self.picked.as_ref().filter(|p| typed <= p.at)?.text.clone()
+    }
+
+    /// Asks Claude for what is selected in its view with its copy key. Its answer comes here, not onto the clipboard.
+    pub fn ask_selection(&mut self) -> async_channel::Receiver<String> {
+        let (answer, answers) = async_channel::bounded(1);
+        // What is sent ends a question: this one begins after.
+        self.send(COPY_KEY);
+        self.asked.replace(Some(answer));
+        answers
+    }
+
+    /// What the screen shows, without the ends of its lines.
+    pub fn screen_text(&self) -> String {
+        let g = self.grid.borrow();
+        (0..g.vt.rows).filter_map(|y| g.vt.viewport_row(y)).flatten().map(|c| c.text).collect()
+    }
 }
