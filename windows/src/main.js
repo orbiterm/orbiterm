@@ -127,6 +127,7 @@ const { createCursorHooks } = require('./cursorhooks');
 const { createMcp } = require('./mcp');
 const { createNotesStore } = require('./notesstore');
 const { createAttachments } = require('./attachments');
+const { createFeedbackFiles } = require('./feedbackfiles');
 const { createNotesSync } = require('./notessync');
 const notesProjects = require('./notesprojects');
 const { createStreamer } = require('./streamer');
@@ -147,7 +148,9 @@ const tr = require('./i18n').t;
 const tabdrag = require('./tabdrag');
 const { createLoopBreaker } = require('./windowloop');
 const { createEnvBridge } = require('./envbridge');
+const envview = require('./envview');
 const { createEnvNative } = require('./envnative');
+const envSync = require('./envsync');
 const { createGitShip } = require('./gitship');
 const { createWorktreeShip, menuLabel } = require('./worktreeship');
 const vendor = require('./vendor');
@@ -192,6 +195,8 @@ if (!app.requestSingleInstanceLock({ argv: process.argv.slice(1), cwd: process.c
 protocol.registerSchemesAsPrivileged([
   { scheme: 'viktoria', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } },
   { scheme: 'orbited', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  // orbiterm-fbk:// (a photo or video picked for feedback, shown large in the feedback window, with Range: feedbackfiles.js).
+  { scheme: 'orbiterm-fbk', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 // Sounds (the turn-finished chime when sound is on, the notices' pings) play without a click on the page first, as on the Mac.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -342,6 +347,10 @@ const terminals = createTerminals({
         }
       : null,
 });
+// Settings' "end the background sessions when the app closes" (off unless turned on): the host is told it, so an End Task
+// or a crash ends them too (terminals.endOnDrop), and a quit ends them (leave).
+const END_ON_QUIT = 'endSessionsOnQuit';
+terminals.endOnDrop(settings.get(END_ON_QUIT) === true);
 
 // "" for the app's usual profile, else a short mark of the one it was given (--user-data-dir).
 function profileSuffix() {
@@ -394,6 +403,8 @@ accounts = createClaudeAccounts({
   signIn: (id) => openSignInTerminal(id),
   runningChats: (id) => accountChatCount(id),
   onChange: () => accountsChanged(),
+  // Where the account picks for new terminals are kept (without it none would be).
+  settings,
 });
 const acctWin = createAcctWindow({ accounts, settings });
 setAccountDirs(() => accounts.all().filter((a) => a.dir).map((a) => a.dir));
@@ -428,8 +439,12 @@ const discord = createDiscord({ settings, xp: () => cloud.json().xp, onChange: (
 // Each AI's whole tree as Clean Up's round last measured it (cleanup.js, the Mac's MemoryWatch.trees): pid -> { bytes,
 // top: [[name, bytes]] }, the card's `mem` and its tooltip.
 let memTrees = new Map();
+// The folders the AI chats ran in, newest first (what the shared env offers as places to add a project: envsync.js).
+let historyFolders = [];
 const engine = createEngine({
-  claudeDir: path.join(os.homedir(), '.claude'),
+  // Where Claude Code keeps its sessions (sessions/<pid>.json) and transcripts: CLAUDE_CONFIG_DIR when it's set, as for
+  // Claude itself and the other parts here (limits, accounts, savers); else no chat of such a PC was ever seen live.
+  claudeDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
   limitsFile,
   limitsDir: path.dirname(limits.file),
   accounts,
@@ -491,6 +506,7 @@ const engine = createEngine({
   // The saved conversations, for the chats list.
   onHistory(items) {
     chatlist.setItems(items);
+    historyFolders = [...new Set(items.map((i) => i.cwd).filter(Boolean))];
     pushChats();
     // A name typed in the list may have given way to Claude's own /rename (chatlist.js).
     engine.namesChanged();
@@ -532,6 +548,7 @@ const chatlist = createChatList({
 const git = createGit({
   folders: () => [...engine.gitSessions(), ...engine.gitSources(), ...terminals.cwds()],
   written: () => engine.written(),
+  shellWritten: () => engine.shellWritten(),
   async confirm({ message, detail, buttons, destructive }) {
     const r = await dialog.showMessageBox(dash || undefined, {
       type: destructive ? 'warning' : 'question', message, detail, buttons: buttons || [tr('common.ok'), tr('common.cancel')], defaultId: 0, cancelId: (buttons || []).length - 1, noLink: true,
@@ -624,7 +641,10 @@ const cloud = createCloud({
     },
   },
   onUpdateRequired: () => updates?.on426?.(),
-  onNetBack: () => notesNetBack(),
+  onNetBack: () => {
+    notesNetBack();
+    envSync.kick();
+  },
   onChange(state) {
     pushCloud();
     if (state && state.xp) toNotices(`xp(${JSON.stringify(state.xp)})`);
@@ -635,6 +655,8 @@ const cloud = createCloud({
     toNotices(`event(${text})`);
     mascot.onSocial(text);
     for (const p of panels.chats.values()) runPanel(p, `window.__messages && __messages.event(${text})`);
+    // Shared env (envsync.js): its own events, and the line's hello, which makes it look at everything again.
+    envSync.handle(text);
   },
 });
 
@@ -687,6 +709,28 @@ const notesSync = createNotesSync({
     // The file picker opens over the window of the page that asked (the dashboard, or a note's window).
     parent: (wc) => (wc && !wc.isDestroyed() ? BrowserWindow.fromWebContents(wc) || dash : dash),
   }),
+});
+// Photos and videos sent with feedback (feedbackfiles.js; the Mac's FeedbackFiles.swift): picked, checked and uploaded here, the
+// dashboard's feedback window only sees what each file is.
+// What it shows of each file (a small picture, the drop overlay, each upload's progress) goes to the dashboard's page as
+// window.__radar.<fn>(value), as the Mac's radar.push.
+const feedbackFiles = createFeedbackFiles({
+  cloud, request: (o) => net.request(o), dialog, parent: () => dash, nativeImage, clipboard,
+  push: (fn, value) => toDash(`${fn}(${JSON.stringify(value === undefined ? null : value)})`),
+});
+// Pasted pictures (written in the temp folder) go with the app.
+app.on('will-quit', () => feedbackFiles.cleanUp());
+// Files dragged over the dashboard while the feedback window is open (preload.js, the dashboard's page only): their types
+// first, for the overlay and whether they're taken (answered at once, the drag's cursor depends on it), then the paths of
+// the dropped ones, which never reach the page.
+ipcMain.on('atl:fbkDrag', (e, mimes) => {
+  e.returnValue = e.sender === pageOf(dashView) ? feedbackFiles.drag(mimes) : null;
+});
+ipcMain.on('atl:fbkDragEnd', (e) => {
+  if (e.sender === pageOf(dashView)) feedbackFiles.dragEnd();
+});
+ipcMain.on('atl:fbkDropped', (e, paths) => {
+  if (e.sender === pageOf(dashView)) feedbackFiles.dropped(paths);
 });
 // The folder each of the app's terminals is in: the AI's own when one runs there (the engine reads it from its records), else
 // the folder the terminal opened in (Windows doesn't tell another process's current folder, the Mac's Proc.cwd). For the
@@ -966,6 +1010,8 @@ const mcp = createMcp({
   },
   parentWindow: () => dash,
   push: (json) => toDash(`mcp(${json})`),
+  // Its tray sign's menu offers Quit and End All Sessions too, as File does.
+  quitEndingAll: () => quitEndingAll(),
   // Asked only once the app runs (start, refresh), after notesAI is made.
   notesAccess: () => notesAI.access(),
 });
@@ -1229,6 +1275,11 @@ function pushPower(force = false) {
     toDash(`power(${mapSaves})`);
   }
   toDash(`powerSave(${power.json()})`);
+}
+
+// Settings · SESSIONS shows its switch (only this app sends it: the Mac's sessions are screen's).
+function pushHostSessions() {
+  toDash(`hostSessions(${JSON.stringify({ endOnQuit: settings.get(END_ON_QUIT) === true })})`);
 }
 
 // Settings · DISCORD shows its switches and whether Discord answers (discord.js). It starts here, after toDash, as it
@@ -1561,6 +1612,8 @@ function createDashboard() {
     // it stays the shell's). While Settings › Shortcuts records new keys, every key goes to it, not the page or the menu.
     v.webContents.on('before-input-event', (e, input) => {
       if (v === dashView && shortcuts.recordInput(input)) return e.preventDefault();
+      // Ctrl+V with files or a picture on the clipboard while the feedback window is open: its attachments (feedbackfiles.js).
+      if (v === dashView && feedbackFiles.pasteKey(input, v.webContents)) return e.preventDefault();
       const chatsKeys = shortcuts.combo('chatsList');
       if (input.type === 'keyDown' && chatsKeys && shortcuts.comboOf(input) === chatsKeys) {
         e.preventDefault();
@@ -2145,6 +2198,12 @@ async function dashExposed() {
   return seen / (N * N) > 0.4;
 }
 
+/** The shared env hub (envwindows.js), on an invite's id when a page asks for it: the id comes from a page, so it must be a UUID. */
+function openEnvHub(raw) {
+  const id = raw ? raw.toLowerCase() : null;
+  require('./envwindows').showHub({ select: id && envSync.isUUID(id) ? id : null, tab: 'people', invite: id && envSync.isUUID(id) ? id : null });
+}
+
 function handleRadar(msg) {
   switch (msg.type) {
     case 'attackSeen':
@@ -2163,6 +2222,7 @@ function handleRadar(msg) {
       pushActiveSession(true);
       pushPower(true);
       pushDiscord();
+      pushHostSessions();
       mcp.push();
       // The socket stays open through a reload, so the `hello` it sent at connect is replayed: the modules that load their
       // data on it (attack, community, notes, social) refresh.
@@ -2175,7 +2235,16 @@ function handleRadar(msg) {
       cleanup.viewChanged(false);
       cleanup.pushPrefs();
       cleanup.pushMemory(true);
+      // The sidebar's "Ortak env'ler" row (chats.js), drawn from names and counts only.
+      envSync.feed.push(true);
       return true;
+    // A shared env's invite (inbox.js, the bell): Open accepts it and asks where the files go; decline says no (envsync.js invite).
+    case 'envInvite':
+      if (typeof msg.id === 'string' && ['open', 'decline'].includes(msg.act)) envSync.invite(msg.id, msg.act).catch(() => {});
+      return true;
+    // The sidebar's "Ortak env'ler" row, and an invite's "Open" that opens the hub on it (envwindows.js, the Mac's EnvHubWindow).
+    case 'envHub':
+      return openEnvHub(typeof msg.invite === 'string' ? msg.invite : null), true;
     // Clean Up (cleanup.js, web/cleanup.js): the view opened or closed, the list asked for, the run and what goes with
     // it, the line's ×, the settings, the log and Task Manager.
     case 'cleanupOpen':
@@ -2219,6 +2288,11 @@ function handleRadar(msg) {
       return power.choose(msg.on === true), true;
     case 'powerSaveAuto':
       return power.setAuto(msg.on === true), true;
+    // Settings · SESSIONS: the background sessions end when the app closes (leave, terminals.endOnDrop).
+    case 'endSessionsOnQuit':
+      settings.set(END_ON_QUIT, msg.on === true);
+      terminals.endOnDrop(msg.on === true);
+      return pushHostSessions(), true;
     // Settings · DISCORD: what you're doing on your Discord profile, the project's name and today's active time in it.
     case 'discordPresence':
       return discord.setEnabled(msg.on === true), true;
@@ -2282,6 +2356,7 @@ function handleRadar(msg) {
     case 'streamer':
       if (streamer.set(msg.on === true)) {
         noteWindows.setStreamer(streamer.on);
+        envSync.streamerChanged();
         pushChats(true);
         pushChatInfos();
       }
@@ -2468,6 +2543,8 @@ function chatInfo(id, c) {
     acct: acctWin.view(id, c, s, tool),
     // Copy Claude's Last Reply has a reply to copy: Claude, Codex or Antigravity runs here (mcp.js reads their records).
     canCopyReply: !!s || (!!tool && ['Codex', 'Antigravity'].includes(tool.name)),
+    // The speed reader's button (pages/reader.js): any AI runs here, Cursor too (its reply is read from its own records).
+    canRead: !!ai,
   };
 }
 
@@ -2565,9 +2642,10 @@ function switchAccount(id, toId) {
   if (s) {
     acctWin.pending.delete(s.sessionId);
     acctWin.setWent(id, acctWin.wentNote(to, from.label, fills));
-    // The repo's next default in the pickers, as the Mac's acctPerform.
-    overlay.top(s.cwd || c.cwd).then((top) => top && accounts.remember(to.id, top), () => {});
   }
+  // Every switch is the user's own click: new terminals in this repo or folder, and anywhere without a pick of their own,
+  // start with it from now on (as the Mac's acctPerform).
+  accounts.picked(to.id, (s && s.cwd) || c.cwd);
   sendInfo(id, c);
   return true;
 }
@@ -2699,7 +2777,11 @@ const WINDOW_OPACITY = 0.9;
 // The Windows build (10.0.26100 is 26100): the terminals' ConPTY is the system's (host.cs, node-pty), and xterm.js needs to
 // know which it is (pages/terminal.js's windowsPty), as VS Code tells it.
 const WIN_BUILD = process.platform === 'win32' ? Number(os.release().split('.')[2]) || 0 : 0;
-function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account = null }) {
+function openChatWindow({ id = crypto.randomUUID(), cwd, claudeArgs, claude = !!claudeArgs, sessionId, title, show = true, into = null, account }) {
+  // `account` not given (a new window, tab or split, the chats list, a shortcut, a chat opened again): the Claude account last
+  // picked in that repo or folder, else the one picked last anywhere (accounts.newTerminalAccount). A restored terminal passes
+  // its own (null: the default one). Another AI's chat (Codex, Antigravity, Cursor) has no Claude account.
+  if (account === undefined) account = ['agy', 'codex', 'cursor-agent'].includes((claudeArgs || [])[0]) ? null : accounts.newTerminalAccount(cwd);
   // The terminal's own page, in a view: it moves between tabs, panes and windows with its session running on.
   const view = new WebContentsView({ webPreferences: webPrefs() });
   view.setBackgroundColor(themes.color('--code-bg'));
@@ -2862,9 +2944,17 @@ function newFrame(place) {
     // Windows leaves the keys with the hidden window (unpinned first, nothing under it takes them): Ctrl+Shift+N, the
     // Ring's keys, anything typed next went nowhere. The dashboard takes them, as the window under a closed one does
     // on the Mac, when the one hidden had them and the dashboard shows.
-    if (hadKeys && dash && !dash.isDestroyed() && dash.isVisible() && !dash.isMinimized()) {
+    // With nothing of the app left on screen (the dashboard minimized or closed, no other terminal or chat window showing),
+    // the dashboard comes back and takes them: the app went out of sight and ran on in the background, as a hidden window
+    // has no taskbar button, and with the dashboard closed nothing was left to bring the window back from (the Mac keeps
+    // its Dock icon and menu bar). Only when the one hidden had the keys: Viktoria's close (mascotHideTerminal) parks them
+    // first and pulls nothing up.
+    const onScreen = (w) => !!w && !w.isDestroyed() && w.isVisible() && !w.isMinimized();
+    if (hadKeys && onScreen(dash)) {
       dash.focus();
       dashView.webContents.focus();
+    } else if (hadKeys && ![...frames].some((x) => x !== f && onScreen(x.win)) && ![...panels.chats.values()].some(onScreen)) {
+      showDashboard();
     }
     if (activeTerminalId && f.views.has(activeTerminalId)) {
       activeTerminalId = null;
@@ -3004,7 +3094,7 @@ function hudOf(f) {
     info: f.last.get(id) || {}, tabs: f.tabs.length, split: true, pinned: !!f.pinned,
     env: { open: !!c.envOpen, dirty: !!c.envDirty },
     ship: ship && ship.sent ? JSON.parse(ship.sent) : null,
-    keys: { copyReply: shortcuts.label(shortcuts.combo('copyReply')), envFiles: shortcuts.label(shortcuts.combo('envFiles')) },
+    keys: { copyReply: shortcuts.label(shortcuts.combo('copyReply')), speedRead: shortcuts.label(shortcuts.combo('speedRead')), envFiles: shortcuts.label(shortcuts.combo('envFiles')) },
   };
 }
 
@@ -3134,6 +3224,7 @@ ipcMain.on('term:tabs', (e, q) => {
         case 'star': return void (toggleFavoriteOf(id, c) || shell.beep());
         case 'end': return void endAsked(id);
         case 'copy': return send(c.page, 'term:do', { action: 'copyReply' });
+        case 'read': return readerToggle(id, c, false);
         case 'env': return send(c.page, 'term:env');
         case 'acct': return acctMenuAt(id, c, f.win, at, menuShown('acct'));
         case 'shipChip': return shipChip(shipWinOfChat(c));
@@ -4079,13 +4170,50 @@ const chatOf = (e) => !mascot.has(e.sender) && [...chats.entries()].find(([, c])
 // shell is when the view opens, termCwd), read and written by the app, named by the page only by their path below it.
 // Copies stay out of Clipboard History and saves keep a file's permissions through the env helper (envnative.js), built
 // in the app's own folder as Cursor's hook program is.
+const envNative = process.platform === 'win32' ? createEnvNative({ ownDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'atalay-terminal') }) : null;
 createEnvBridge({
   ipcMain, chatOf, clipboard, streamer, tildify, home: os.homedir(),
   rootOf: ([id, c]) => termCwd(id, c),
   // The view opened or closed, or holds changes not saved: the window's bar over a split shows it on its env button.
   onState: ([, c]) => c.frame && c.frame.views.size > 1 && pushBar(c.frame),
-  native: process.platform === 'win32' ? createEnvNative({ ownDir: path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'atalay-terminal') }) : null,
+  native: envNative,
+  // The editor's page (web/env-editor.js, Monaco) is loaded from the web folder; the Share button (envview.js).
+  web: WEB,
+  onShare: (root) => envview.openShare(root),
 });
+// The shared env (envsync.js, the Mac's EnvSync.swift): the engine that keeps a project's env files the same for the friends it is
+// shared with. Its calls to the API go through cloud.js envCall; its pages (the hub, the share sheet, the env view) read its snapshot
+// over IPC. Only the app's own pages may (not Viktoria, a note window or the community feed).
+envSync.init({
+  call: (method, p, body) => cloud.envCall(method, p, body),
+  apiBase: API_BASE,
+  dataDir: app.getPath('userData'),
+  native: envNative,
+  streamer,
+  broad: notesProjects.broad,
+  // Every terminal's folder (the Mac's openFolders), and the folders the AI chats ran in, newest first (recentFolders).
+  openFolders: () => [...chats.entries()].map(([id, c]) => termCwd(id, c)).filter(Boolean),
+  recentFolders: (limit) => historyFolders.slice(0, limit),
+  pushDash: (js) => toDash(js),
+  alert: (text) => dialog.showMessageBox({ type: 'info', message: String(text), buttons: [tr('common.ok')] }).catch(() => {}),
+});
+// Only the pages that draw it: a terminal's page (its env view) and the shared env's own windows. Not the dashboard, the notices or
+// the chat panels, which show what other people wrote.
+const ENV_PAGES = new Set(['terminal.html', 'envhub.html', 'envshare.html', 'envinvite.html'].map((f) => path.join(__dirname, '..', 'pages', f).toLowerCase()));
+const envPage = (url) => {
+  try {
+    return ENV_PAGES.has(fileURLToPath(url).toLowerCase());
+  } catch {
+    return false;
+  }
+};
+envSync.registerIpc(ipcMain, {
+  allow: (e) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && ownPage(e.senderFrame.url) && envPage(e.senderFrame.url) && !mascot.has(e.sender) && !noteWindows.has(e.sender) && !feedPanel.has(e.sender),
+});
+// openEnv(folder), the Mac's MainWindowController.openEnv: the shared env's windows open a project's env screen through it.
+envview.init({ chats, termCwd, showChat, openChatWindow, send, dialog, tr });
+// The shared env's own windows (hub, share sheet, invite): the empty hub offers the folders worked in last.
+require('./envwindows').init({ recentFolders: (limit) => historyFolders.slice(0, limit) });
 
 // ---------- env changes not saved ----------
 // A terminal whose env view holds changes not saved asks first (Save, Don't Save, Cancel, in its window) before anything
@@ -4281,6 +4409,91 @@ ipcMain.handle('term:copyReply', async (e) => {
   }
   clipboard.writeText(text);
   return { ok: true, chars: text.length };
+});
+
+// The speed reader (pages/reader.js, the Mac's SpeedReader.swift): the reply it reads, whether the AI is still writing it
+// and which AI it is ({ text, busy, ai }; text null with no reply yet), from the same records Copy Last Reply reads.
+ipcMain.handle('term:readerText', async (e) => {
+  const found = chatOf(e);
+  if (!found) return { text: null, busy: false, ai: 'claude' };
+  const [id, c] = found;
+  let r = null;
+  try {
+    r = typeof mcp.replyOfTab === 'function' ? await mcp.replyOfTab(id, c.sessionId || null) : null;
+  } catch {}
+  let busy = !!(r && r.busy);
+  try {
+    const info = chatInfo(id, c);
+    if (!busy && info.chat) busy = info.status === 'busy' || (!!info.tool && info.toolStatus === 'busy');
+  } catch {}
+  return { text: r && typeof r.text === 'string' ? r.text : null, busy, ai: r && ['claude', 'codex', 'agy', 'cursor'].includes(r.ai) ? r.ai : 'claude' };
+});
+// Its settings, the Mac's UserDefaults keys: the pace (25-2000, 275 until set; synced, below), the word's size (10-200, 0 =
+// automatic) and the words at a time (1-6), both of this PC only. `q.set` changes some; the answer is all three.
+const READER = { wpm: ['readerWpm', 25, 2000, 275], font: ['readerFontSize', 10, 200, 0], chunk: ['readerChunk', 1, 6, 1] };
+const readerPrefs = () => {
+  const out = {};
+  for (const [name, [key, lo, hi, def]] of Object.entries(READER)) {
+    const v = Math.trunc(Number(settings.get(key)));
+    out[name] = !v ? def : Math.min(hi, Math.max(lo, v));
+  }
+  return out;
+};
+ipcMain.handle('term:readerPrefs', (e, q) => {
+  if (!chatOf(e)) return readerPrefs();
+  const want = q && typeof q.set === 'object' && q.set ? q.set : {};
+  for (const [name, [key, lo, hi]] of Object.entries(READER)) {
+    const v = want[name];
+    if (Number.isInteger(v) && v >= lo && v <= hi) settings.set(key, v);
+  }
+  return readerPrefs();
+});
+// The pace set from outside (Settings sync, account.js's reader.wpm): the terminals with a reader open take it at once.
+function readerWpm(body) {
+  if (typeof body.wpm === 'number') {
+    const v = body.wpm;
+    if (!Number.isInteger(v) || v < 25 || v > 2000) return { ok: false };
+    settings.set('readerWpm', v);
+    for (const c of chats.values()) send(c.page, 'term:readerWpm', v);
+    return { ok: true };
+  }
+  const v = Math.trunc(Number(settings.get('readerWpm')));
+  // None while never set here, so the default isn't pushed as a change.
+  return v ? { wpm: v } : {};
+}
+// One speed reader to a window (the Mac's toggleSpeedRead): the pane that has one open tells (term:readerState). Opening on
+// another pane (its button) closes the first; the key or menu item from another pane only closes the open one.
+function readerToggle(id, c, button) {
+  const f = c.frame;
+  if (!f) return;
+  const open = f.reader && chats.has(f.reader) ? f.reader : null;
+  if (open) {
+    send(chats.get(open).page, 'term:do', { action: 'speedReadClose' });
+    f.reader = null;
+    if (open === id || !button) return;
+  }
+  send(c.page, 'term:do', { action: 'speedReadOpen' });
+}
+ipcMain.on('term:readerToggle', (e, q) => {
+  const found = chatOf(e);
+  if (found) readerToggle(found[0], found[1], !!(q && q.button));
+});
+ipcMain.on('term:readerState', (e, q) => {
+  const found = chatOf(e);
+  if (!found || !found[1].frame) return;
+  const f = found[1].frame;
+  if (q && q.open === true) f.reader = found[0];
+  else if (f.reader === found[0]) f.reader = null;
+});
+// When it closes and showed a word: the reading stats, once, fire and forget (POST v1/reader/sessions, the Mac's report()).
+ipcMain.on('term:readerReport', (e, b) => {
+  if (!chatOf(e) || !b || typeof b !== 'object') return;
+  const int = (v, lo, hi) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, Math.trunc(v))) : lo);
+  const body = {
+    ai: ['claude', 'codex', 'agy', 'cursor'].includes(b.ai) ? b.ai : 'claude', words: int(b.words, 0, 100_000), wordsRead: int(b.wordsRead, 0, 100_000),
+    wpm: int(b.wpm, 25, 2000), ms: int(b.ms, 0, 86_400_000), finished: b.finished === true,
+  };
+  Promise.resolve(cloud.appCall('POST', 'v1/reader/sessions', body)).catch(() => {});
 });
 
 // What a paste would bring (pages/terminal.js decides what to type): the files copied in Explorer, or a picture with no
@@ -5127,6 +5340,16 @@ function handleMessages(win, body) {
       showDashboard();
       toDash('openProfile()');
       return true;
+    // A profile comment's notice (or its line under the bell) was clicked: the dashboard in front, on your profile's
+    // comments (the Mac's MessagePanel.onOpenComments).
+    case 'openComments':
+      showDashboard();
+      toDash('openComments()');
+      return true;
+    // A shared env's invite in the corner notice: the app answers the API and shows where the files go (envsync.js invite).
+    case 'envInvite':
+      if (typeof body.id === 'string' && ['open', 'decline'].includes(body.act)) envSync.invite(body.id, body.act).catch(() => {});
+      return true;
     // A shared note's invite was accepted in a notice: the dashboard in front, and that note opened in its window once it is
     // in (the Mac's MessagePanel.onOpenShared).
     case 'openShared':
@@ -5635,7 +5858,7 @@ ipcMain.handle('atl:post', async (e, name, body) => {
       // it never switches one, and no token passes it.
       case 'claudeAccounts':
         if (e.sender !== pageOf(dashView)) throw new Error('not this page');
-        return accounts.handle(body);
+        return await accounts.handle(body);
       // A note's own window and the feed's corner window: each only its own page (a note window never gets `notes` or
       // `cloud`: the dashboard writes the notes).
       case 'noteWindow':
@@ -5671,11 +5894,12 @@ ipcMain.handle('atl:post', async (e, name, body) => {
           if (!asked) return true;
           // A shortcut's folder renamed since the page read it: the slot follows it, and the terminal opens there.
           const dir = await overlay.locate(asked);
-          // The Claude account picked in the picker's chip (two or more accounts): the shell starts with it, and the repo
-          // remembers it as the next default.
+          // The Claude account of the picker's chip (two or more accounts): the shell starts with it. The chip starts on the
+          // account this folder would get anyway, so leaving it is no pick; another one chosen there is, for this repo or
+          // folder and for new terminals anywhere without a pick of their own.
           const acct = typeof body.account === 'string' && accounts.account(body.account) ? body.account : null;
-          if (dir && acct) overlay.top(dir).then((top) => top && accounts.remember(acct, top), () => {});
-          if (dir) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir), account: acct });
+          if (dir && acct && acct !== accounts.forNewTerminal(dir).id) accounts.picked(acct, dir);
+          if (dir) openChatWindow({ cwd: dir, claudeArgs: null, title: path.basename(dir), account: acct || undefined });
           // Gone (deleted, moved elsewhere): the user is told, as the Mac's "Folder not found" does, and the shortcut stays.
           // No parent window: the dashboard may be minimized while the Ring opened over a chat.
           else dialog.showMessageBox({ type: 'warning', message: tr('dialog.folderNotFound'), detail: tr('dialog.folderMoved', { path: tildify(asked) }), noLink: true });
@@ -5700,6 +5924,11 @@ ipcMain.handle('atl:post', async (e, name, body) => {
         if (shareCard.handles(body.type)) {
           if (e.sender !== pageOf(dashView)) throw new Error('not this page');
           return await shareCard.handle(body);
+        }
+        if (body.type === 'readerWpm') return readerWpm(body);
+        if (feedbackFiles.handles(body.type)) {
+          if (e.sender !== pageOf(dashView)) throw new Error('not this page');
+          return await feedbackFiles.handle(body, e.sender);
         }
         if (body.type === 'terminalFont') return await terminalFont(body.size, body.family);
         if (body.type === 'terminalFonts') return { families: await termFont.families() };
@@ -5743,13 +5972,14 @@ const focusedChat = () => {
 // The menu's items that act on the terminal in front (the Mac's Edit and View items for it): its page does them
 // (term:do). Their keys are Settings › Shortcuts' (shortcuts.js), kept out of the shell by the page (window.__keys).
 const TERMINAL_ITEMS = [
-  'copyReply', 'find', 'findNext', 'findPrevious', 'findSelection', 'clearBuffer',
+  'copyReply', 'speedRead', 'find', 'findNext', 'findPrevious', 'findSelection', 'clearBuffer',
   'scrollLineUp', 'scrollLineDown', 'scrollPageUp', 'scrollPageDown', 'scrollTop', 'scrollBottom',
 ];
 // The page's names for them where they differ (term:do's actions; copyReply asks back for the reply, term:copyReply).
 const TERM_DO = { findSelection: 'useSelectionForFind' };
 function terminalDo(id) {
   const f = focusedChat();
+  if (f && id === 'speedRead') return readerToggle(f[0], f[1], false);
   if (f) send(f[1].page, 'term:do', { action: TERM_DO[id] || id });
 }
 // On only while a terminal window has the keys: a disabled item's keys go on to the page (the dashboard's editor keeps
@@ -5992,6 +6222,9 @@ function buildMenu() {
         { label: tr('menu.undoClose'), accelerator: shortcuts.accel('undoClose'), click: () => undoClose() },
         { type: 'separator' },
         { role: 'quit', label: tr('menu.quit.win'), accelerator: 'CmdOrCtrl+Q' },
+        // Quit as usual leaves the chats and terminals running in the background (the session host) for the next launch;
+        // this one ends them all too, and the host with them (quitEndingAll). No key: it ends running work.
+        { label: tr('menu.quitEndAll'), click: () => quitEndingAll() },
       ],
     },
     {
@@ -6002,6 +6235,8 @@ function buildMenu() {
         // (syncTerminalItems).
         { type: 'separator' },
         terminalItem('copyReply', tr('menu.copyReply')),
+        // The speed reader over the pane in front (the Mac's Edit › Speed-Read Last Reply, ⇧⌘R); again, it closes.
+        terminalItem('speedRead', tr('menu.speedRead')),
         { type: 'separator' },
         terminalItem('find', tr('menu.find')),
         terminalItem('findNext', tr('menu.findNext')),
@@ -6216,6 +6451,7 @@ app.whenReady().then(() => {
   if (PROBE && app.dock) app.dock.hide();
   orbited.attach(session.defaultSession);
   orbited.init();
+  feedbackFiles.attach(session.defaultSession);
   mascotAsset.init(); // the pak from an earlier run is hashed (off the main thread) before she may come up
   // Help › About Orbiterm: the name and the version (a staging build's says so, as the dashboard does).
   app.setAboutPanelOptions({ applicationName: 'Orbiterm', applicationVersion: cloudVersion() });
@@ -6242,11 +6478,14 @@ app.whenReady().then(() => {
   // Another account's Claude config gets Orbiterm's MCP servers as the default's has them, and the status line script is
   // this build's (an older app sharing the folder may have swapped it).
   accounts.syncMcp();
+  // The account new terminals start with: still signed in? (Otherwise they start with the default one.)
+  accounts.checkPicked();
   ensureStatusLine();
   engine.start();
   // What was on stays on: the pipe opens again and the tray shows it (the Mac's McpHub.start).
   if (!PROBE) mcp.start();
   cloud.start();
+  if (!PROBE) envSync.start();
   runaways.start();
   // The corner's notices can cover the screen (a level-up): never during a development check.
   if (!PROBE) {
@@ -6284,10 +6523,13 @@ app.whenReady().then(() => {
   // NotesAI.autoStart).
   notesAI.autoStart();
   if (!PROBE) aiColors.autoStart();
-  // The PC woke up: the live line comes back at once, and so does every shared note's (the Mac's Social.kick, notesNetBack).
+  // Asleep is away from the keyboard: friends can't fire at it (cloud.js holds it after the wake until input comes).
+  powerMonitor.on('suspend', () => cloud.sleeping());
+  // The PC woke up: the live line comes back at once, and so does every shared note's (the Mac's Social.woke, notesNetBack).
   powerMonitor.on('resume', () => {
-    cloud.kick();
+    cloud.woke();
     notesNetBack();
+    envSync.kick();
   });
   // Viktoria rests while the PC is locked or asleep (the Mac's display sleep), and lets go of the cursor at once.
   powerMonitor.on('lock-screen', () => mascot.setAsleep('lock', true));
@@ -6323,7 +6565,7 @@ app.on('before-quit', (e) => {
     envAsking = true;
     settleAllEnv().then((ok) => {
       envAsking = false;
-      if (!ok) return;
+      if (!ok) return void (endingAll = false);
       envSettled = true;
       app.quit();
     });
@@ -6350,7 +6592,9 @@ app.on('before-quit', (e) => {
   shipWaited = false;
   // Only chats running in the app itself stop: the session host's go on, and come back at the next launch. A forced
   // update's restart, told of 5 minutes before in the corner, doesn't ask, as on the Mac.
-  const running = [...chats.entries()].filter(([id, c]) => c.claude && terminals.local(id)).length;
+  // Quit and End All Sessions, or Settings' switch for it: the session host's chats stop too, and are counted.
+  const ends = endsAll();
+  const running = [...chats.entries()].filter(([id, c]) => c.claude && (ends || terminals.local(id))).length;
   if (running && !PROBE && !updates.overdue()) {
     const r = dialog.showMessageBoxSync(dash || undefined, {
       type: 'warning', buttons: [tr('dialog.quit.quit'), tr('common.cancel')], defaultId: 1, cancelId: 1, noLink: true,
@@ -6358,8 +6602,9 @@ app.on('before-quit', (e) => {
       detail: tr('dialog.quit.chatsRunning.body'),
     });
     if (r !== 0) {
-      // The app stays: a later quit asks about env changes again.
+      // The app stays: a later quit asks about env changes again, and is a plain quit unless asked again.
       envSettled = false;
+      endingAll = false;
       return e.preventDefault();
     }
   }
@@ -6372,13 +6617,34 @@ app.on('before-quit', (e) => {
     // The notes still out first: what they typed last goes to the dashboard's page, which keeps it.
     flushPages(wc).then(() => {
       savingFiles = false;
-      leave();
-      app.quit();
+      leaveAndQuit();
     });
     return;
   }
+  // Every session ending: the quit waits for them (5 s at most), so the host is told before the app is gone.
+  if (ends) {
+    e.preventDefault();
+    return leaveAndQuit();
+  }
   leave();
 });
+
+// File › Quit and End All Sessions (and the tray's): a quit that ends the session host's chats and terminals too.
+let endingAll = false;
+function quitEndingAll() {
+  endingAll = true;
+  app.quit();
+}
+// Whether this quit ends every session: asked for (quitEndingAll), or always (Settings · SESSIONS).
+const endsAll = () => endingAll || settings.get(END_ON_QUIT) === true;
+
+// Quitting for good, then the quit: at once, or once every session has ended when they all end with it.
+function leaveAndQuit() {
+  const all = endsAll();
+  const left = leave();
+  if (all) left.then(() => app.quit());
+  else app.quit();
+}
 
 // An update's restart (updates.install): what a quit waits for, done before the installer starts. The session host's
 // chats go on, as at any quit (its program is outside the app's folder).
@@ -6387,12 +6653,14 @@ async function quitForUpdate() {
   while (worktreeShip.running() && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
   const wc = !PROBE && pageOf(dashView);
   if (wc) await flushPages(wc);
-  await leave();
+  // The sessions stay through an update whatever Settings says: the app comes straight back to them.
+  await leave(true);
 }
 
 // Quitting for good: the chats running in the session host go on, the parts stop. Resolves once the terminals running
-// in the app have ended (3 s at most).
-function leave() {
+// in the app have ended (3 s at most). With every session ending (endsAll; never for an update's restart) the host's end
+// too, and it resolves once they have (5 s at most).
+function leave(update = false) {
   // A layout change of the last second is written before the windows go.
   if (layoutTimer) writeLayout();
   quitting = true;
@@ -6400,7 +6668,7 @@ function leave() {
   cleanup.quitting();
   mascot.stop();
   mcp.stop();
-  const ended = terminals.detachAll();
+  const ended = !update && endsAll() ? terminals.endAll() : terminals.detachAll();
   engine.stop();
   runaways.stop();
   cloud.stop();

@@ -403,22 +403,23 @@
 .tk.glitch .tk-bars, #takeover.out .tk-bars { opacity: 1; }
 .tk-bars i { position: absolute; left: var(--l); top: var(--t); width: var(--w); height: var(--h); background: var(--c); opacity: 0.55; mix-blend-mode: screen; animation: tk-bar 0.16s steps(3) infinite alternate; }
 .tk-scan { position: absolute; inset: 0; background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.3) 0 1px, transparent 1px 3px); pointer-events: none; }
-.tk-log { position: absolute; left: 3vw; top: 4vh; margin: 0; color: rgb(var(--rc)); font: 700 clamp(11px, 1vw, 16px)/1.65 var(--font); letter-spacing: 0.06em; text-shadow: 0 0 8px rgba(var(--rc), 0.7); white-space: pre; }
+.tk-log { position: absolute; left: 3vw; top: 4vh; margin: 0; color: rgb(var(--rc)); font: 700 clamp(11px, 1vw, 16px)/1.65 var(--font); letter-spacing: 0.06em; text-shadow: 0 0 8px rgba(var(--rc), 0.7); right: 3vw; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tk-log .warn { color: var(--red); text-shadow: 0 0 10px rgba(var(--red-rgb), 0.85); }
 .tk-log i { display: inline-block; width: 0.6em; height: 1.05em; margin-left: 0.2em; vertical-align: -0.18em; background: currentColor; animation: tk-caret 0.5s steps(1) infinite; }
 .tk-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .tk.glitch .tk-center { animation: tk-shift 0.24s steps(4) infinite; }
 .tk-band { width: min(24vw, 340px); margin-bottom: 2.5vh; opacity: 0; }
 .tk-band.on { animation: tk-band 0.7s cubic-bezier(0.2, 1.4, 0.45, 1) both; }
-.tk-title { position: relative; color: #fff; font-size: min(15vw, 24vh); font-weight: 800; line-height: 1; letter-spacing: 0.04em; white-space: nowrap; text-shadow: 0 0 0.1em rgba(var(--rc), 0.95), 0 0 0.45em rgba(var(--rc), 0.55); }
+/* --n: the title's letters (messages.js). A long one (SEVİYE ATLADIN) gets smaller so its one line fits the screen. */
+.tk-title { position: relative; color: #fff; font-size: min(15vw, 24vh, calc(120vw / var(--n, 8))); font-weight: 800; line-height: 1; letter-spacing: 0.04em; white-space: nowrap; text-shadow: 0 0 0.1em rgba(var(--rc), 0.95), 0 0 0.45em rgba(var(--rc), 0.55); }
 .tk-title::before, .tk-title::after { content: attr(data-text); position: absolute; left: 0; top: 0; text-shadow: none; mix-blend-mode: screen; }
 .tk-title::before { color: rgba(var(--amber-rgb), 0.85); transform: translateX(-0.035em); clip-path: inset(0 0 52% 0); animation: tk-slice-a 0.7s steps(5) infinite; }
 .tk-title::after { color: rgba(var(--red-rgb), 0.85); transform: translateX(0.035em); clip-path: inset(50% 0 0 0); animation: tk-slice-b 0.55s steps(4) infinite; }
 .tk-title.on { animation: tk-land 0.35s cubic-bezier(0.2, 0.9, 0.3, 1.3) both; }
 .tk-title.on::before, .tk-title.on::after { opacity: 0.55; }
-.tk-sub { margin-top: 2vh; font-size: min(3vw, 4.4vh); font-weight: 800; letter-spacing: 0.3em; opacity: 0; text-shadow: 0 0 14px rgba(var(--rc), 0.7), 0 2px 6px #000; }
+.tk-sub { max-width: 92vw; text-align: center; margin-top: 2vh; font-size: min(3vw, 4.4vh); font-weight: 800; letter-spacing: 0.3em; opacity: 0; text-shadow: 0 0 14px rgba(var(--rc), 0.7), 0 2px 6px #000; }
 .tk-sub b { color: rgb(var(--rc)); }
-.tk-lv { margin-top: 1.2vh; color: rgba(var(--rc), 0.9); font-size: min(1.4vw, 2.2vh); font-weight: 700; letter-spacing: 0.5em; opacity: 0; text-shadow: 0 1px 4px #000; }
+.tk-lv { max-width: 92vw; text-align: center; margin-top: 1.2vh; color: rgba(var(--rc), 0.9); font-size: min(1.4vw, 2.2vh); font-weight: 700; letter-spacing: 0.5em; opacity: 0; text-shadow: 0 1px 4px #000; }
 .tk-sub.on, .tk-lv.on { animation: tk-up 0.4s ease-out both; }
 /* once the lock is over: any key or click ends it */
 .tk-hint { position: absolute; left: 0; right: 0; bottom: 7vh; color: rgba(var(--rc), 0.85); font-size: clamp(11px, 0.95vw, 15px); font-weight: 700; letter-spacing: 0.4em; text-align: center; text-transform: uppercase; opacity: 0; transition: opacity 0.4s; }
@@ -786,3 +787,70 @@ body.danger-on #msgbox { display: none; }
   .fc-ndg.new:not(.mine:not(.atk)) .fc-ndg-i { animation: ndg-ring 0.9s ease-out; }
   .mb.peek.nudge.in .nd-pic, .fc-tab.ndg.jolt .fc-tav { border-radius: 4px; animation: ndg-ring 0.9s ease-out; }
 }
+
+/* ---------- a comment on your profile (comments.js; Steam's comment notification in the app's own look) ----------
+   The message pop-up's frame: "COMMENT" (+N when more are unread) and "Your profile" on the strip, the writer's picture with
+   the bubble on its corner, "X commented on your profile", their words in quotes (two lines at most). The whole card is
+   the button: a click opens your profile at its comments. */
+.mb.peek.cmt { cursor: pointer; }
+.mb.peek.cmt:hover { filter: brightness(1.12); }
+.mb.peek.cmt .mb-tag { gap: 6px; }
+.mb.peek.cmt .mb-tag svg { flex: none; width: 13px; height: 13px; overflow: visible; }
+.mb-plus { margin-left: 1px; padding: 0 5px; border-radius: 8px; background: rgba(0, 0, 0, 0.28); color: #fff; font-size: 0.95em; font-weight: 700; letter-spacing: 0; line-height: 1.5; font-variant-numeric: tabular-nums; }
+.mb.peek.cmt .mb-who { color: var(--txt2); font-weight: 400; }
+.mb.peek.cmt .mb-time { font-variant-numeric: tabular-nums; }
+.mb.peek.cmt .nd-one { align-items: start; padding-bottom: 13px; }
+.mb.peek.cmt .nd-mark { color: var(--accent); box-shadow: 0 0 0 2px rgb(var(--surface-rgb)), inset 0 0 0 1px rgba(var(--glow), 0.55); }
+.mb.peek.cmt .nd-mark svg { width: 13px; height: 13px; }
+.cm-quote { display: -webkit-box; margin-top: 3px; overflow: hidden; color: var(--txt2); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.cm-quote q { quotes: "\201C" "\201D"; }
+/* what a [spoiler] covers never rides in a notice: a covered chip stands for it */
+.cm-spm { display: inline-block; width: 3.2em; height: 0.82em; margin: 0 1px; border-radius: 2px; background: var(--txt3); vertical-align: -0.06em; }
+.mb.peek.cmt:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+
+/* ===== a shared env's pictures (the bell and this corner card), drawn as the app's EnvKit draws them ===== */
+/* the project's tile: a molten squircle (or one of four ANSI pairs, from the share id); `.wait` dashed until it's yours */
+.env-pt { --s: 2.5rem; --pt: linear-gradient(155deg, var(--accent-pale), var(--accent-soft) 30%, var(--accent) 64%, color-mix(in oklab, var(--accent) 55%, var(--ink)));
+  position: relative; flex: none; display: grid; place-items: center; width: var(--s); height: var(--s); border-radius: calc(var(--s) * 0.3);
+  background: var(--pt); color: var(--ink); font: 820 calc(var(--s) * 0.46)/1 var(--font-sans); letter-spacing: -0.04em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(0, 0, 0, 0.22), 0 0.375rem 1.25rem rgba(var(--accent-rgb), 0.26); }
+.env-pt.v1 { --pt: linear-gradient(155deg, color-mix(in oklab, var(--a11) 80%, white), var(--a3) 42%, color-mix(in oklab, var(--a3) 55%, var(--ink))); }
+.env-pt.v2 { --pt: linear-gradient(155deg, color-mix(in oklab, var(--a7) 80%, white), var(--a6) 46%, color-mix(in oklab, var(--a6) 55%, var(--ink))); }
+.env-pt.v3 { --pt: linear-gradient(155deg, color-mix(in oklab, var(--a13) 80%, white), var(--a5) 46%, color-mix(in oklab, var(--a5) 55%, var(--ink))); }
+.env-pt.v4 { --pt: linear-gradient(155deg, color-mix(in oklab, var(--a10) 80%, white), var(--a2) 46%, color-mix(in oklab, var(--a2) 55%, var(--ink))); }
+.env-pt.wait { background: transparent; color: var(--accent-soft); box-shadow: none; }
+.env-pt.wait::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1.5px dashed color-mix(in srgb, var(--accent-soft) 70%, transparent); }
+/* a person: their photo, else initials on their two ANSI colours */
+.env-av { --s: 2rem; --c1: var(--a11); --c2: var(--a3); position: relative; flex: none; display: grid; place-items: center; width: var(--s); height: var(--s); overflow: hidden; border-radius: 50%;
+  background: radial-gradient(120% 90% at 30% 20%, color-mix(in oklab, var(--c1) 85%, white), var(--c1) 45%, var(--c2));
+  color: var(--ink); font: 760 calc(var(--s) * 0.38)/1 var(--font-sans); letter-spacing: -0.02em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 0 0 1px rgba(0, 0, 0, 0.16); }
+.env-av img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.env-ic { width: 1em; height: 1em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+/* the corner card of an env invite: a quiet glass card, the sender with the project's tile on their corner, Reddet / Aç */
+.mb.peek.env { width: 23.5rem; padding: 0.875rem 0.875rem 0.875rem 1rem; border-radius: 1rem; font-family: var(--font-sans); background: rgba(var(--glass-top-rgb), 0.86);
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0.5rem rgba(var(--accent-rgb), 0.22); }
+.mb.peek.env::after { display: none; }
+.mb.peek.env.in { animation: mb-env-in 0.48s cubic-bezier(0.34, 1.36, 0.64, 1) both; }
+@keyframes mb-env-in { from { opacity: 0; transform: translateX(1.5rem) scale(0.98); } }
+.mb-env-top { display: flex; align-items: center; gap: 0.5rem; color: var(--accent-soft); font: 700 0.6875rem/1 var(--font-sans); letter-spacing: 0.1em; text-transform: uppercase; }
+.mb-env-top .env-ic { width: 0.875rem; height: 0.875rem; }
+.mb-env-top time { margin-left: auto; color: var(--txt3); font-weight: 500; letter-spacing: 0; text-transform: none; }
+.mb-env-top .mb-x { margin: -0.25rem -0.25rem -0.25rem 0; }
+.mb-env-body { display: grid; grid-template-columns: auto 1fr; gap: 0.875rem; align-items: center; margin-top: 0.75rem; }
+.mb-env-pic { position: relative; display: block; }
+.mb-env-pic .env-pt { position: absolute; right: -0.4rem; bottom: -0.3rem; box-shadow: 0 0 0 2px rgb(var(--glass-top-rgb)), inset 0 1px 0 rgba(255, 255, 255, 0.42); }
+.mb-env-body p { margin: 0; color: var(--txt); font-size: 0.875rem; line-height: 1.4; }
+.mb-env-body p em { color: var(--hi); font-style: normal; font-weight: 650; }
+.mb-env-body small { display: block; margin-top: 0.25rem; color: var(--txt3); font-size: 0.75rem; }
+.mb-env-btns { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.875rem; }
+.mb-env-btns button { height: 1.75rem; padding: 0 0.75rem; border: 0; border-radius: 999px; color: var(--txt); font: 600 0.75rem/1 var(--font-sans); cursor: pointer;
+  background: rgba(var(--glass-top-rgb), 0.55); box-shadow: inset 0 1px 0 rgba(255, 236, 214, 0.11), inset 0 0 0 1px rgba(var(--accent-rgb), 0.28); transition: background-color 0.12s, filter 0.12s; }
+.mb-env-btns button:hover { color: var(--hi); background: rgba(var(--glass-top-rgb), 0.85); }
+.mb-env-btns button.go { color: var(--ink); background: linear-gradient(180deg, var(--accent-soft), var(--accent));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38), inset 0 -1px 0 rgba(0, 0, 0, 0.12), 0 0.25rem 0.75rem rgba(var(--accent-rgb), 0.32); }
+.mb-env-btns button.go:hover { filter: brightness(1.08); }
+.mb-env-btns button:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+.mb-env-btns button:disabled { opacity: 0.6; cursor: default; }
+@media (prefers-reduced-motion: reduce) { .mb.peek.env.in { animation: mb-env-fade 0.2s ease-out both; } @keyframes mb-env-fade { from { opacity: 0; } } }

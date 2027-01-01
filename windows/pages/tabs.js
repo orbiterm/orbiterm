@@ -544,6 +544,10 @@
     const copy = $('copy');
     copy.hidden = term || split;
     tip(copy, tr('tabs.copyReply') + (keys.copyReply ? ` (${keys.copyReply})` : ''));
+    // The speed reader's button next to it (the Mac's "read"), under the same rule.
+    const read = $('read');
+    read.hidden = term || split;
+    tip(read, tr('tabs.speedRead.win') + (keys.speedRead ? ` (${keys.speedRead})` : ''));
     const env = $('env');
     const envOpen = !!(h.env && h.env.open), envDirty = !!(h.env && h.env.dirty);
     env.hidden = split && !envOpen;

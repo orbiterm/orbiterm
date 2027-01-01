@@ -52,6 +52,16 @@ window.Cloud = (() => {
   const FR_IC = {
     person: FR_SVG('<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="6.3" r="2.1"/><path d="M3.7 12.7c.9-2 2.4-2.9 4.3-2.9s3.4.9 4.3 2.9"/>'),
     bubble: FR_SVG('<path d="M3.5 2.75h9a1.75 1.75 0 0 1 1.75 1.75v5a1.75 1.75 0 0 1-1.75 1.75H7.2L4.4 13.75v-2.5h-.9A1.75 1.75 0 0 1 1.75 9.5v-5A1.75 1.75 0 0 1 3.5 2.75z"/>'),
+    // The Friends screen's own: person.badge.plus, checkmark, clock, chevron.right, person.2, magnifyingglass, xmark,
+    // doc.on.doc (SF Symbols' shapes).
+    addp: FR_SVG('<circle cx="6.2" cy="5.4" r="2.5"/><path d="M1.6 13.6c.7-2.6 2.4-3.9 4.6-3.9 1.2 0 2.2.4 3 1.1"/><path d="M12.3 8.6v5M9.8 11.1h5"/>'),
+    check: FR_SVG('<path d="M3.5 8.4l2.9 2.9 6.1-6.6"/>'),
+    clock: FR_SVG('<circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.5"/>'),
+    chev: FR_SVG('<path d="M6 3.5l4.5 4.5L6 12.5"/>'),
+    people: FR_SVG('<circle cx="5.8" cy="5.6" r="2.3"/><path d="M1.8 13.2c.6-2.4 2.1-3.6 4-3.6s3.4 1.2 4 3.6"/><circle cx="11.2" cy="6.2" r="1.8"/><path d="M11.4 9.7c1.6.1 2.6 1.1 3 3"/>'),
+    search: FR_SVG('<circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4l3.6 3.6"/>'),
+    clear: FR_SVG('<path d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8"/>'),
+    copy: FR_SVG('<rect x="5.25" y="5.25" width="8" height="8" rx="1.6"/><path d="M10.75 5.25V3.9a1.4 1.4 0 0 0-1.4-1.4H3.9a1.4 1.4 0 0 0-1.4 1.4v5.45a1.4 1.4 0 0 0 1.4 1.4h1.35"/>'),
   };
   // The nudge's mark (messages.js GLYPH): a chat bubble with two buzz lines, before "nudged you" in a friend's row.
   const FR_NDG = '<svg class="ndg-g" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 3.6h6a1.6 1.6 0 0 1 1.6 1.6v4.2A1.6 1.6 0 0 1 11 11H8.2L6 12.8V11H5a1.6 1.6 0 0 1-1.6-1.6V5.2A1.6 1.6 0 0 1 5 3.6z"/><path d="M1.6 5.8c-.6 1-.6 2.6 0 3.6M14.4 5.8c.6 1 .6 2.6 0 3.6"/></svg>';
@@ -62,6 +72,20 @@ window.Cloud = (() => {
   let shownNameError = null;
   let waitFor = null; // { test, then, until }: runs once a state shows the name just sent
   let feedbackDraft = ''; // the feedback window's text, kept until it's sent
+  let feedbackFiles = []; // and its photos and videos, { ref, name, size, mime, kind } (the app keeps the files, by ref)
+  let feedbackSending = false; // a send is under way (the window may have been closed and opened again meanwhile)
+  let feedbackRepaint = null; // the open feedback window's redraw, for a send that ends after it was opened again
+  // What the app does for the window beyond pick and send (FeedbackFiles.swift: paste, drop, the big view). The Windows app
+  // shares this page and doesn't yet: there the files are picked only, and a click on one opens nothing.
+  let fbkApp = false;
+  let fbkTaking = false; // the app is looking at files dropped or pasted on the window (FeedbackFiles.swift begin)
+  let feedbackUp = null; // while files go up: each one's { sent, total } and then { done }, by ref (FeedbackFiles.swift pushes it)
+  let feedbackHooks = null; // the open feedback window's answers to the app: the drop overlay, dropped files, upload progress
+  // Any window that takes the feedback window's place (close, an update, What's New, sign-out) lets go of it first: the app
+  // stops taking drops for it and its big view's keys go.
+  function leaveFeedback() {
+    if (feedbackHooks) feedbackHooks.leave();
+  }
   // Restrictions (the API's sanctions.ts): v1/me/sanctions, asked once signed in, every 15 minutes, when the heartbeat's
   // `suspended` changes and after an appeal. { id, scope: social | feedback | full, state: active | lifted, notice, ends_at,
   // appeal, appeals_left }; 'lifted' ones are those an accepted appeal lifted lately.
@@ -150,7 +174,9 @@ window.Cloud = (() => {
     else if (shown === 'friends') meCard();
     // Friends and messages need a signed-in Mac, with its name (a suspended account gets none of them).
     if (s.registered && s.hackerName && s.reachable && !s.suspended && !Social.state()) Social.load();
-    if (s.registered && s.hackerName && s.reachable && (!!s.suspended !== sxSuspended || Date.now() - sxAt > 15 * 60e3)) {
+    // Restrictions too while suspended: a 403 account_suspended at launch leaves `registered` unset, yet v1/me/sanctions still
+    // answers (the API's routes.ts SUSPENDED_OK).
+    if (s.reachable && ((s.registered && s.hackerName) || s.suspended) && (!!s.suspended !== sxSuspended || Date.now() - sxAt > 15 * 60e3)) {
       sxSuspended = !!s.suspended;
       loadSanctions();
     }
@@ -303,6 +329,7 @@ window.Cloud = (() => {
   function openUpdate() {
     if (!S || !S.update || modal === 'first' || modal === 'update') return;
     const u = S.update, lines = noteLines(u.notes);
+    leaveFeedback();
     modal = 'update';
     tellModal(true);
     root.className = 'on';
@@ -362,6 +389,7 @@ window.Cloud = (() => {
     const li = (l, rest) =>
       `<li${rest ? ' class="wn-rest" hidden' : ''}>${richText(l.text)}${l.voted ? ` <em class="wn-voted">${esc(t('cloud.whatsnew.voted'))}</em>` : ''}</li>`;
     wnBack = modal === 'menu' ? window.Settings?.current() || 'settings' : modal === 'whatsnew' || modal === 'tips' ? wnBack : null;
+    leaveFeedback();
     modal = 'whatsnew';
     tellModal(true);
     root.className = 'on';
@@ -401,6 +429,7 @@ window.Cloud = (() => {
     const keyOf = await WhatsNew.keys();
     if (modal === 'first' || modal === 'update') return;
     wnBack = modal === 'menu' ? window.Settings?.current() || 'settings' : modal === 'whatsnew' || modal === 'tips' ? wnBack : null;
+    leaveFeedback();
     modal = 'tips';
     tellModal(true);
     root.className = 'on';
@@ -526,6 +555,7 @@ window.Cloud = (() => {
 
   function openFirst() {
     if (modal === 'first') return;
+    leaveFeedback();
     modal = 'first';
     tellModal(true);
     root.className = 'on first';
@@ -813,6 +843,8 @@ window.Cloud = (() => {
     if (cuNow) cuNow.onclick = () => { close(); window.GitView?.view('cleanup'); };
     const pwr = q('.hk-sw.pwr-auto');
     if (pwr) pwr.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'powerSaveAuto', on: !window.__powerSave?.auto });
+    const hsEnd = q('.hk-sw.hs-end');
+    if (hsEnd) hsEnd.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'endSessionsOnQuit', on: !window.__hostSessions?.endOnQuit });
     const dcOn = q('.hk-sw.dc-on'), dcProj = q('.hk-sw.dc-proj'), dcAct = q('.hk-sw.dc-act');
     if (dcOn) dcOn.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'discordPresence', on: !window.__discord?.on });
     if (dcProj) dcProj.onclick = () => window.webkit.messageHandlers.radar.postMessage({ type: 'discordProject', on: !window.__discord?.project });
@@ -838,6 +870,7 @@ window.Cloud = (() => {
     renderInfo();
     renderActivity();
     renderPower();
+    renderHostSessions();
     renderCleanup();
     renderDiscord();
     renderSocial();
@@ -849,6 +882,65 @@ window.Cloud = (() => {
   // Goes straight to the developer with who sent it and when, no e-mail; ⌘↩ sends, esc goes back to the menu. Up to
   // 4000 characters (the API and the database hold the same limit); the count shows once it's close.
   const FEEDBACK_MAX = 4000;
+  // Photos and videos go with it (araştırma/feedback-ekleri, option 1 "Tray"): each one a small picture inside the box, under
+  // the words. The app picks, pastes and takes the files dropped on the window, checks each one (type, first bytes, 10 MB a
+  // photo, 50 MB a video, 4 files with 1 video at most, the same picture twice), makes its small picture and does the upload;
+  // the page gets what each file is under a ref and shows one large from orbiterm-fbk://file/<ref>. It never sees a path.
+  const FBK_FILES = 4;
+  const askApp = (type, payload) => {
+    try {
+      return window.webkit.messageHandlers.cloud.postMessage(Object.assign({ type }, payload)).catch(() => ({ error: 'offline' }));
+    } catch {
+      return Promise.resolve({ error: 'offline' });
+    }
+  };
+  const fbkSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const fbkDur = (s) => {
+    const n = Math.max(0, Math.round(s || 0));
+    return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`;
+  };
+  // A long name loses its middle: file names differ at their end ("…19.30.12.png", "…19.31.40.png").
+  const fbkMid = (name, n) => {
+    const c = [...String(name || '')];
+    if (c.length <= n) return c.join('');
+    const tail = Math.min(c.length, Math.round(n * 0.72));
+    return c.slice(0, n - 1 - tail).join('') + '…' + c.slice(-tail).join('');
+  };
+  const fbkType = (f) => (String(f.name).includes('.') ? String(f.name).split('.').pop().toUpperCase() : '');
+  const fbkSrc = (ref) => `orbiterm-fbk://file/${encodeURIComponent(ref)}`;
+  const fbkRing = (p) => `<span class="fe-ring"><svg viewBox="0 0 40 40"><circle class="bg" cx="20" cy="20" r="16"/><circle class="fg" cx="20" cy="20" r="16" stroke-dasharray="${((p / 100) * 100.5).toFixed(1)} 200"/></svg>${p}%</span>`;
+  const FBK_SVG = (d, box = 16, cls = '') => `<svg class="fbk-ic${cls}" viewBox="0 0 ${box} ${box}" aria-hidden="true">${d}</svg>`;
+  const FBK_IC = {
+    plus: FBK_SVG('<path d="M8 3v10M3 8h10"/>'),
+    x: FBK_SVG('<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>'),
+    play: FBK_SVG('<path d="M5.2 3.4v9.2a.6.6 0 0 0 .9.5l7.3-4.6a.6.6 0 0 0 0-1L6.1 2.9a.6.6 0 0 0-.9.5z"/>', 16, ' fill'),
+    check: FBK_SVG('<path d="M3.5 8.4l2.9 2.9 6.1-6.4"/>'),
+    warn: FBK_SVG('<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.4v3.1"/><circle class="dot" cx="8" cy="11.3" r=".55"/>'),
+    same: FBK_SVG('<rect x="2.5" y="4.5" width="7.5" height="9" rx="1.4"/><path d="M6 4.5V3.6c0-.8.6-1.4 1.4-1.4h4.7c.8 0 1.4.6 1.4 1.4v6.3c0 .8-.6 1.4-1.4 1.4H10"/>'),
+    drop: FBK_SVG('<path d="M12 3.5v10.5M7.8 10l4.2 4.2 4.2-4.2"/><path d="M3.5 14.5v3.2c0 1.2 1 2.3 2.3 2.3h12.4c1.3 0 2.3-1 2.3-2.3v-3.2"/>', 24),
+    left: FBK_SVG('<path d="M10 3.5 5.5 8l4.5 4.5"/>'),
+    right: FBK_SVG('<path d="M6 3.5 10.5 8 6 12.5"/>'),
+  };
+  // A file that can't go, or the API's refusal at send time, in words that name the limit (the window's status line).
+  const fbkErr = (e) => {
+    const key = { too_big: e.kind === 'video' ? 'videoBig' : 'imageBig', bad_type: 'badType', empty: 'badType', too_many_files: 'tooMany', day_limit: 'dayLimit', read: 'read' }[e.error];
+    const msg = key ? t(`cloud.feedback.err.${key}`) : errorText(e.error, e.until);
+    return e.name ? `${msg} · ${e.name}` : msg;
+  };
+  // A file that wasn't added (picked, pasted or dropped), as its note under the box: { same, name, why }.
+  const fbkNote = (e) => {
+    if (e.error === 'same_file') return { same: true, ref: e.same, name: e.name || '', why: t('cloud.feedback.why.same', { other: e.sameName || '' }) };
+    let why;
+    if (e.error === 'too_big') {
+      const video = e.kind === 'video';
+      why = e.size ? t(video ? 'cloud.feedback.why.videoBig' : 'cloud.feedback.why.imageBig', { size: fbkSize(e.size) }) : t(video ? 'cloud.feedback.err.videoBig' : 'cloud.feedback.err.imageBig');
+    } else if (e.error === 'bad_type') why = t('cloud.feedback.why.badType');
+    else if (e.error === 'too_many_files') why = t(e.kind === 'video' && e.videos ? 'cloud.feedback.why.oneVideo' : 'cloud.feedback.why.fourFiles');
+    else if (e.error === 'read' || e.error === 'empty') why = t('cloud.feedback.err.read');
+    else why = errorText(e.error, e.until);
+    return { name: e.name || '', why };
+  };
+
   // Feedback (the activity bar's foot): a window of its own that sends straight to the developer.
   function openFeedback() {
     if (modal) return;
@@ -860,41 +952,373 @@ window.Cloud = (() => {
         <div class="pk-border"></div>
         <div class="pk-title"><span class="lights"><i class="l-close" title="${esc(t('common.close'))}"></i><i class="l-min"></i><i class="l-max"></i></span>${BUBBLE}<b>${esc(t('cloud.feedback.title'))}</b></div>
         <div class="hk-body">
-          <label class="hk-field fbk-field"><textarea class="fbk-in" maxlength="${FEEDBACK_MAX}" placeholder="${esc(t('cloud.feedback.placeholder'))}"></textarea></label>
+          <div class="hk-field fbk-field fbk-box">
+            <textarea class="fbk-in" maxlength="${FEEDBACK_MAX}" placeholder="${esc(t('cloud.feedback.placeholder'))}"></textarea>
+            <div class="fbk-tray" role="list" aria-label="${esc(t('cloud.feedback.attached'))}"></div>
+            <div class="fbk-bar"><button type="button" class="fbk-add">${FBK_IC.plus}${esc(t('cloud.feedback.attach'))}</button><span class="fbk-hint"></span><span class="fbk-count"></span></div>
+          </div>
+          <div class="fbk-notes"></div>
+          <div class="fbk-live" aria-live="polite"></div>
         </div>
-        <div class="pk-foot"><span class="pk-sel hk-status fbk-status"></span><button class="pk-ok fbk-send" title="${MOD}↩" disabled>${esc(t('cloud.feedback.send'))}</button></div>
+        <div class="pk-foot"><span class="fe-bar" hidden></span><span class="pk-sel hk-status fbk-status"></span><button class="pk-ok fbk-send" title="${MOD}↩" disabled>${esc(t('cloud.feedback.send'))}</button></div>
+        <div class="fbk-drop" aria-hidden="true" hidden><div>${FBK_IC.drop}<b></b><span></span></div></div>
       </div>`;
     const $ = (sel) => root.querySelector(sel);
-    const box = $('.fbk-in'), send = $('.fbk-send'), status = $('.fbk-status');
+    const win = $('.fbk'), box = $('.fbk-in'), send = $('.fbk-send'), status = $('.fbk-status');
+    const field = $('.fbk-box'), tray = $('.fbk-tray'), add = $('.fbk-add'), hint = $('.fbk-hint'), count = $('.fbk-count');
+    const notesEl = $('.fbk-notes'), live = $('.fbk-live'), bar = $('.fe-bar'), drop = $('.fbk-drop');
+    let picking = false; // the picker (or a paste) is being looked at: one at a time, so the count can't be gone around
+    let notes = []; // what wasn't added, until its × or the next pick
+    let same = null; // the file a "same picture" note points at: its tile has an amber ring
+    const fresh = new Set(); // files just added: they come in once with a small animation
+    let zoneKey = null; // what the app was last told about drops (FeedbackFiles.zone)
+    let ql = null; // the big view: { ref }
+    const busy = () => picking || feedbackSending || fbkTaking;
+    const here = () => modal === 'feedback' && root.contains(add);
+    const tell = (msg) => (live.textContent = msg);
     const say = (cls, msg) => {
       status.className = `pk-sel hk-status fbk-status ${cls}`;
       status.textContent = msg;
     };
+
+    // The app takes files dropped on the dashboard (and ⌘V's) while this window is open, counting the ones it shows; while it is
+    // busy (a pick, a send, files being looked at) the app holds a drag without taking it.
+    const zone = () => {
+      const on = here();
+      const have = feedbackFiles.map((f) => f.ref);
+      const key = on ? have.join(',') : '-';
+      if (key === zoneKey) return;
+      zoneKey = key;
+      if (!on) drop.hidden = true;
+      askApp('fbkZone', { on, have });
+    };
+
+    const tile = (f) => {
+      const vid = f.kind === 'video' ? `<span class="fe-play">${FBK_IC.play}</span>${f.dur ? `<span class="fe-dur">${fbkDur(f.dur)}</span>` : ''}` : '';
+      const meta = f.kind === 'video' && f.dur ? `${fbkDur(f.dur)} · ${fbkSize(f.size)}` : fbkSize(f.size);
+      const pic = f.thumb ? `<img src="${esc(f.thumb)}" alt="">` : `<span class="fbk-doc">${esc(fbkType(f))}</span>`;
+      return `<figure class="fbk-tile${f.ref === same ? ' same' : ''}${fresh.has(f.ref) ? ' in' : ''}" role="listitem" data-ref="${esc(f.ref)}">
+        <button type="button" class="fbk-pic" aria-label="${esc(t('cloud.feedback.openAria', { name: f.name, meta }))}">${pic}${vid}<span class="fbk-mark"></span></button>
+        <button type="button" class="fe-x" title="${esc(t('cloud.feedback.remove'))}" aria-label="${esc(t('cloud.feedback.removeAria', { name: f.name }))}">${FBK_IC.x}</button>
+        <figcaption class="fbk-cap" title="${esc(f.name)}">${esc(fbkMid(f.name, 16))}<i>${meta}</i></figcaption></figure>`;
+    };
+    const paintTray = () => {
+      tray.innerHTML = feedbackFiles.map(tile).join('');
+      fresh.clear();
+      paintMarks();
+    };
+    const paintNotes = () => {
+      notesEl.innerHTML = notes
+        .map((n, i) => {
+          const who = n.name ? withLinks('cloud.feedback.notAdded', { name: `<b title="${esc(n.name)}">${esc(fbkMid(n.name, 30))}</b>` }) : '';
+          return `<div class="fbk-note${n.same ? ' same' : ''}" role="${n.same ? 'status' : 'alert'}">${n.same ? FBK_IC.same : FBK_IC.warn}<span>${who}<span class="why">${esc(n.why)}</span></span><button type="button" class="nx" data-i="${i}" aria-label="${esc(t('cloud.feedback.dismiss'))}">${FBK_IC.x}</button></div>`;
+        })
+        .join('');
+    };
+    // While sending: each picture's mark (waiting, a ring with its percent, ✓, or ⚠ if it didn't make it), the bar for all.
+    const paintMarks = () => {
+      const up = feedbackSending && feedbackUp;
+      for (const el of tray.querySelectorAll('.fbk-tile')) {
+        const st = up && feedbackUp[el.dataset.ref];
+        let key = '', html = '';
+        if (up && !st) [key, html] = ['wait', `<span class="fe-wait">${esc(t('cloud.feedback.wait'))}</span>`];
+        else if (st && st.done === true) [key, html] = ['done', `<span class="fe-done">${FBK_IC.check}</span>`];
+        else if (st && st.done === false) [key, html] = ['fail', `<span class="fe-fail">${FBK_IC.warn}</span>`];
+        else if (st) {
+          const p = Math.min(99, Math.floor(((st.sent || 0) / Math.max(1, st.total || 1)) * 100));
+          [key, html] = [`r${p}`, fbkRing(p)];
+        }
+        const mark = el.querySelector('.fbk-mark');
+        if (mark.dataset.k !== key) {
+          mark.dataset.k = key;
+          mark.innerHTML = html;
+        }
+      }
+      if (!up || !feedbackFiles.length) return (bar.hidden = true);
+      const all = feedbackFiles.reduce((a, f) => a + (f.size || 0), 0) || 1;
+      let sent = 0, done = 0;
+      for (const f of feedbackFiles) {
+        const st = feedbackUp[f.ref];
+        if (!st) continue;
+        if (st.done !== undefined) {
+          sent += f.size || 0;
+          done++;
+        } else sent += Math.min(f.size || 0, st.sent || 0);
+      }
+      bar.hidden = false;
+      bar.style.setProperty('--p', String(Math.round((sent / all) * 100)));
+      status.className = 'pk-sel hk-status fbk-status wait';
+      status.innerHTML = withLinks('cloud.feedback.sendingN', { done: `<b>${done}</b>` }, { n: feedbackFiles.length });
+    };
     const update = () => {
       const n = box.value.length;
-      send.disabled = !box.value.trim();
+      send.disabled = !box.value.trim() || busy();
+      if (feedbackSending) return feedbackUp ? paintMarks() : say('wait', t('cloud.feedback.sending'));
+      bar.hidden = true;
       say(n >= FEEDBACK_MAX ? 'full' : '', n > FEEDBACK_MAX - 400 ? `${n} / ${FEEDBACK_MAX}` : '');
     };
+    // The bar under the box (add, the hint, the count), what's pressable, and the app's drop zone.
+    const refresh = () => {
+      const n = feedbackFiles.length, full = n >= FBK_FILES;
+      field.classList.toggle('has', n > 0);
+      win.classList.toggle('sending', feedbackSending);
+      add.disabled = busy() || full;
+      hint.innerHTML = full
+        ? esc(t('cloud.feedback.full'))
+        : !fbkApp
+          ? ''
+          : n && feedbackFiles.some((f) => f.kind === 'video')
+            ? esc(t('cloud.feedback.morePhotos', { count: FBK_FILES - n }))
+            : withLinks('cloud.feedback.hint', { key: `<kbd>${esc(MOD)}V</kbd>` });
+      count.className = `fbk-count${full ? ' full' : ''}`;
+      count.innerHTML = n ? withLinks('cloud.feedback.count', { n: `<b>${n}</b>` }) : esc(t('cloud.feedback.upTo'));
+      if (ql) {
+        const rm = root.querySelector('.fbk-ql .rm');
+        if (rm) rm.disabled = busy();
+      }
+      update();
+      zone();
+    };
+
+    // A video the app couldn't read (WebM): its length from the page's own player, through the same ref address.
+    const fillDur = (f) => {
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      const done = () => {
+        v.onloadedmetadata = v.onerror = null;
+        v.removeAttribute('src');
+        v.load();
+      };
+      v.onloadedmetadata = () => {
+        if (isFinite(v.duration) && v.duration > 0 && feedbackFiles.includes(f)) {
+          f.dur = v.duration;
+          if (!f.w && v.videoWidth) [f.w, f.h] = [v.videoWidth, v.videoHeight];
+          if (here() && !ql) paintTray();
+        }
+        done();
+      };
+      v.onerror = done;
+      v.src = fbkSrc(f.ref);
+    };
+    // The answer to a pick, a paste or a drop: the files in, and what wasn't added said under the box until the next one.
+    const took = (r) => {
+      // This window went while the app was looking: what it took goes to the one open now (files are the window's, not one
+      // drawing's), or is let go. Taken while a send is going (a page out of step): let go too, it isn't in that send.
+      const refsOf = () => (r && Array.isArray(r.files) ? r.files.map((f) => f.ref) : []);
+      if (!here()) {
+        if (modal === 'feedback' && feedbackHooks && feedbackHooks.added !== took) return feedbackHooks.added(r);
+        if (refsOf().length) askApp('fbkDrop', { refs: refsOf() });
+        return;
+      }
+      if (feedbackSending) {
+        if (refsOf().length) askApp('fbkDrop', { refs: refsOf() });
+        return refresh();
+      }
+      if (!r || r.busy) return refresh();
+      const files = Array.isArray(r.files) ? r.files : [];
+      const errs = r.error ? [r] : Array.isArray(r.errors) ? r.errors : [];
+      feedbackFiles = feedbackFiles.concat(files);
+      files.forEach((f) => fresh.add(f.ref));
+      notes = errs.map(fbkNote);
+      same = (notes.find((n) => n.same) || {}).ref || null;
+      if (files.length) tell(t('cloud.feedback.say.added', { count: files.length, name: files[0].name }));
+      paintTray();
+      paintNotes();
+      refresh();
+      files.filter((f) => f.kind === 'video' && !f.dur).forEach(fillDur);
+    };
+    const ask = async (type) => {
+      picking = true;
+      refresh();
+      try {
+        return await askApp(type, { have: feedbackFiles.map((f) => f.ref) });
+      } finally {
+        picking = false;
+      }
+    };
+    add.onclick = async () => {
+      if (busy()) return;
+      took(await ask('fbkPick'));
+    };
+    const remove = (ref, keys) => {
+      if (busy()) return -1;
+      const i = feedbackFiles.findIndex((f) => f.ref === ref);
+      if (i < 0) return -1;
+      const f = feedbackFiles[i];
+      feedbackFiles = feedbackFiles.filter((x) => x.ref !== ref);
+      askApp('fbkDrop', { refs: [ref] });
+      if (same === ref) same = null;
+      tell(t('cloud.feedback.say.removed', { name: f.name }));
+      paintTray();
+      refresh();
+      if (keys) (tray.querySelectorAll('.fbk-pic')[Math.min(i, feedbackFiles.length - 1)] || add).focus();
+      return i;
+    };
+    tray.onclick = (e) => {
+      const el = e.target.closest('.fbk-tile');
+      if (!el) return;
+      if (e.target.closest('.fe-x')) return remove(el.dataset.ref);
+      if (e.target.closest('.fbk-pic') && fbkApp && !feedbackSending) openQL(el.dataset.ref, e.detail === 0);
+    };
+    tray.onkeydown = (e) => {
+      const el = e.target.closest('.fbk-pic') && e.target.closest('.fbk-tile');
+      if (!el || (e.key !== 'Delete' && e.key !== 'Backspace')) return;
+      e.preventDefault();
+      remove(el.dataset.ref, true);
+    };
+    notesEl.onclick = (e) => {
+      const b = e.target.closest('.nx');
+      if (!b) return;
+      const [n] = notes.splice(Number(b.dataset.i), 1);
+      paintNotes();
+      if (n && n.same && same === n.ref) {
+        same = null;
+        paintTray();
+      }
+      (notesEl.querySelector('.nx') || box).focus();
+    };
+
+    // ---- the big view: Quick Look over the whole app; ← → go through the files, space, esc or done close it ----
+    const closeQL = (back = true) => {
+      if (!ql) return;
+      const ref = ql.ref;
+      ql = null;
+      removeEventListener('keydown', qlKeys, true);
+      root.querySelectorAll('.fbk-scrim, .fbk-ql').forEach((el) => el.remove());
+      if (!back) return;
+      const pic = [...tray.querySelectorAll('.fbk-tile')].find((el) => el.dataset.ref === ref);
+      (pic ? pic.querySelector('.fbk-pic') : box).focus();
+    };
+    const step = (d) => {
+      const n = feedbackFiles.length;
+      const i = feedbackFiles.findIndex((f) => f.ref === (ql && ql.ref));
+      if (n > 1 && i >= 0) openQL(feedbackFiles[(i + d + n) % n].ref, true);
+    };
+    const qlRemove = () => {
+      if (!ql || busy()) return;
+      const i = remove(ql.ref);
+      if (i < 0) return;
+      if (!feedbackFiles.length) return closeQL();
+      openQL(feedbackFiles[Math.min(i, feedbackFiles.length - 1)].ref, true);
+    };
+    function qlKeys(e) {
+      if (!ql || !here()) return removeEventListener('keydown', qlKeys, true);
+      const k = e.key;
+      const panel = root.querySelector('.fbk-ql');
+      const onButton = e.target instanceof Element && e.target.closest('.fbk-ql button:not(.done)');
+      const stop = () => {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      };
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
+        stop();
+        step(k === 'ArrowLeft' ? -1 : 1);
+      } else if (k === 'Escape' || ((k === ' ' || k === 'Enter') && !onButton)) {
+        stop();
+        closeQL();
+      } else if ((k === 'Delete' || k === 'Backspace') && !busy()) {
+        stop();
+        qlRemove();
+      } else if (k === 'Tab' && panel) {
+        // The focus stays in the big view while it's open.
+        const els = [...panel.querySelectorAll('button:not(:disabled), video')];
+        const at = els.indexOf(document.activeElement);
+        stop();
+        els[(at + (e.shiftKey ? -1 : 1) + els.length) % els.length]?.focus();
+      } else if (e.metaKey && k === 'Enter') stop();
+    }
+    function openQL(ref, key) {
+      const i = feedbackFiles.findIndex((f) => f.ref === ref);
+      if (i < 0) return;
+      const again = !!ql;
+      if (!again) addEventListener('keydown', qlKeys, true);
+      ql = { ref };
+      const f = feedbackFiles[i], n = feedbackFiles.length;
+      const meta = [`<b>${esc(fbkType(f))}</b>`, f.kind === 'video' && f.dur ? fbkDur(f.dur) : '', f.w && f.h ? `${f.w} × ${f.h}` : '', fbkSize(f.size)].filter(Boolean).join(' · ');
+      const media = f.kind === 'video'
+        ? `<video src="${esc(fbkSrc(f.ref))}"${f.thumb ? ` poster="${esc(f.thumb)}"` : ''} controls autoplay playsinline></video>`
+        : `<img src="${esc(fbkSrc(f.ref))}" alt="${esc(f.name)}">`;
+      root.querySelector('.fbk-ql')?.remove();
+      if (!root.querySelector('.fbk-scrim')) {
+        root.insertAdjacentHTML('beforeend', '<div class="fbk-scrim"></div>');
+        root.querySelector('.fbk-scrim').onclick = () => closeQL();
+      }
+      root.insertAdjacentHTML('beforeend', `<div class="fbk-ql${key || again ? ' key' : ''}" role="dialog" aria-modal="true" aria-label="${esc(f.name)}">
+        <header><span class="nm" title="${esc(f.name)}">${esc(f.name)}</span><span class="of">${esc(t('cloud.feedback.of', { i: i + 1, n }))}</span><span class="nav"><button type="button" class="prev" aria-label="${esc(t('cloud.feedback.prev'))}"${n < 2 ? ' disabled' : ''}>${FBK_IC.left}</button><button type="button" class="next" aria-label="${esc(t('cloud.feedback.next'))}"${n < 2 ? ' disabled' : ''}>${FBK_IC.right}</button></span></header>
+        <div class="view">${media}</div>
+        <footer><span class="meta">${meta} &nbsp; <kbd>${esc(t('cloud.feedback.keys'))}</kbd></span><button type="button" class="rm"${busy() ? ' disabled' : ''}>${FBK_IC.x}${esc(t('cloud.feedback.remove'))}</button><button type="button" class="done">${esc(t('cloud.feedback.done'))}</button></footer>
+      </div>`);
+      const panel = root.querySelector('.fbk-ql');
+      panel.querySelector('.prev').onclick = () => step(-1);
+      panel.querySelector('.next').onclick = () => step(1);
+      panel.querySelector('.rm').onclick = qlRemove;
+      panel.querySelector('.done').onclick = () => closeQL();
+      panel.querySelector('.done').focus();
+    }
+
+    feedbackHooks = {
+      // Files dragged over the dashboard (DashboardWebView): { n, room, video } while some of them can go, null after.
+      over(o) {
+        if (!o || !o.n || busy()) return (drop.hidden = true);
+        drop.querySelector('b').textContent = t('cloud.feedback.drop', { count: o.n });
+        drop.querySelector('span').textContent = t(o.video ? 'cloud.feedback.dropFitVideo' : 'cloud.feedback.dropFit', { count: o.room });
+        drop.hidden = false;
+      },
+      added: took,
+      progress: paintMarks,
+      // The app is looking at files dropped or pasted (⌘V is the app's: AppDelegate → FeedbackFiles.pasteKey): Send and Add wait.
+      taking: () => refresh(),
+      leave() {
+        closeQL(false);
+        drop.hidden = true;
+        zoneKey = '-';
+        askApp('fbkZone', { on: false });
+        feedbackHooks = null;
+      },
+    };
+
     box.value = feedbackDraft;
-    update();
+    paintTray();
+    paintNotes();
+    refresh();
+    feedbackRepaint = (msg) => {
+      paintTray();
+      refresh();
+      if (msg) say('bad', msg);
+    };
     box.addEventListener('input', () => {
       feedbackDraft = box.value;
       update();
     });
     const submit = async () => {
       const text = box.value.trim();
-      if (!text || send.disabled) return;
+      if (!text || send.disabled || busy()) return;
+      feedbackSending = true;
+      const files = feedbackFiles.length;
+      feedbackUp = files ? {} : null;
+      closeQL(false);
       send.disabled = true;
-      say('wait', t('cloud.feedback.sending'));
-      const r = await Social.feedback(text);
-      if (r.error) {
-        send.disabled = false;
-        if (r.error === 'feedback_banned') loadSanctions();
-        return say('bad', errorText(r.error, r.until));
+      refresh();
+      // Text only goes as it always did; with files the app sends the feedback, uploads each file and finishes it.
+      let r;
+      try {
+        r = files ? await askApp('fbkSend', { body: text, refs: feedbackFiles.map((f) => f.ref) }) : await Social.feedback(text);
+      } finally {
+        feedbackSending = false;
+        feedbackUp = null;
+      }
+      if (!r || r.error) {
+        if (r && r.error === 'feedback_banned') loadSanctions();
+        const msg = r ? (files ? fbkErr(r) : errorText(r.error, r.until)) : errorText();
+        // Said in the feedback window that's open now (this one, or one opened again while it was sending).
+        if (modal === 'feedback' && feedbackRepaint) feedbackRepaint(msg);
+        return;
       }
       feedbackDraft = '';
-      close();
-      toast(t('cloud.feedback.sent'));
+      feedbackFiles = [];
+      if (modal === 'feedback') close();
+      toast(t(r.failed ? 'cloud.feedback.sentSome' : 'cloud.feedback.sent'));
     };
     send.onclick = submit;
     box.addEventListener('keydown', (e) => {
@@ -909,6 +1333,29 @@ window.Cloud = (() => {
     };
     setTimeout(() => box.focus(), 60);
   }
+  // The app's side of the feedback window (FeedbackFiles.swift): the drop overlay, files dropped on it, each file's upload.
+  if (window.__radar) {
+    window.__radar.fbkOver = (o) => modal === 'feedback' && feedbackHooks && feedbackHooks.over(o);
+    window.__radar.fbkTaking = (on) => {
+      fbkTaking = !!on;
+      if (modal === 'feedback' && feedbackHooks) feedbackHooks.taking();
+    };
+    window.__radar.fbkAdded = (r) => {
+      fbkTaking = false;
+      if (modal === 'feedback' && feedbackHooks) return feedbackHooks.added(r);
+      if (r && Array.isArray(r.files) && r.files.length) askApp('fbkDrop', { refs: r.files.map((f) => f.ref) });
+    };
+    window.__radar.fbkProgress = (p) => {
+      if (!feedbackUp || !p || !p.ref) return;
+      const st = feedbackUp[p.ref] || (feedbackUp[p.ref] = {});
+      if (typeof p.done === 'boolean') st.done = p.done;
+      else if (st.done === undefined) Object.assign(st, { sent: Number(p.sent) || 0, total: Number(p.total) || 0 });
+      if (modal === 'feedback' && feedbackHooks) feedbackHooks.progress();
+    };
+  }
+  // The page loaded (again, ⌘R): the app lets go of the files a page before it held and stops taking drops. Its answer says it
+  // does more than pick.
+  askApp('fbkReset').then((r) => (fbkApp = !!(r && r.ok)));
 
   // ---------- restrictions and appeals ----------
   // A shield: the restriction window's title.
@@ -1566,36 +2013,162 @@ window.Cloud = (() => {
 
   const ago = (at) => I18N.fmtRelative(new Date(at));
   const tagged = (p) => `<b>${esc(p.name)}<i>#${String(p.tag).padStart(4, '0')}</i></b>`;
+  const tag4 = (n) => `#${String(n).padStart(4, '0')}`;
+  // Short ages (2m, 3h, 2d): a friend's newest rocket or nudge, how long a request you sent has waited.
+  const ageShort = (at) => {
+    const m = Math.max(1, Math.floor((Date.now() - new Date(at).getTime()) / 60000));
+    return m < 60 ? t('cloud.age.m', { n: m }) : m < 1440 ? t('cloud.age.h', { n: Math.floor(m / 60) }) : t('cloud.age.d', { n: Math.floor(m / 1440) });
+  };
+  const dayMonth = (at) => I18N.fmtDate(new Date(at), { day: 'numeric', month: 'short' });
+  // When a request came, on its card: "2h" within a day, "Yesterday", then its date.
+  const reqWhen = (at) => {
+    const d = new Date(at);
+    if (Date.now() - d.getTime() < 864e5) return ageShort(d);
+    const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    return Math.round((day(new Date()) - day(d)) / 864e5) === 1 ? t('common.time.yesterday') : dayMonth(d);
+  };
 
-  // Friends and requests (their view), from Social's snapshot. Your status is in the account menu (account.js).
+  // What the friends search compares: lower case with Turkish I/İ/ı/i as one letter and accents dropped (Çağrı, cagri).
+  const foldName = (v) => String(v || '').toLocaleLowerCase('tr').replace(/ı/g, 'i').normalize('NFD').replace(/[̀-ͯ]/g, '');
+  // Pieces of one line (a nickname, a name#tag) with what the search found marked across them. Only where folding kept the
+  // length (it nearly always does), so the mark sits on the letters typed.
+  const markParts = (parts, q) => {
+    const all = parts.join(''), f = q ? foldName(all) : '';
+    const i = q && f.length === all.length ? f.indexOf(q) : -1;
+    let at = 0;
+    return parts.map((p) => {
+      const s = at, e = (at += p.length);
+      if (i < 0 || i + q.length <= s || i >= e) return esc(p);
+      const a = Math.max(i, s) - s, b = Math.min(i + q.length, e) - s;
+      return `${esc(p.slice(0, a))}<mark>${esc(p.slice(a, b))}</mark>${esc(p.slice(b))}`;
+    });
+  };
+  // A picture on the Friends screen: their own (or GitHub's), else their initial in their rank's colour, in a ring that says
+  // online, offline or waiting (`pend`: a request you sent, dashed amber).
+  const frPic = (p, size, ring, level, extra = '') =>
+    `<span class="fr-av fr-av-${ring}" style="--s:${size}px;--rc:${Xp.rank(level || 1).color}">` +
+    `${p.avatar ? `<img alt="" src="${esc(p.avatar)}">` : `<b>${esc((p.nick || p.name || '?').trim().charAt(0).toUpperCase())}</b>`}${extra}</span>`;
+  const lvChip = (level) => {
+    const r = Xp.rank(level);
+    return `<span class="fr-lv" style="--rc:${r.color}" title="${esc(t('xp.level.title', { level, rank: r.name }))}">${esc(t('xp.level.short', { level }))}</span>`;
+  };
+  // Requests that came while the app was open: NEW on their card until Friends has shown them for 2 s (spec §1).
+  const freshReq = new Set();
+  let freshTimer = 0;
+  // Friends just made here: their card comes in with a short tint.
+  const joined = new Map();
+  let frSeg = 'all'; // the friends' All | Online control
+  let autoFill = null; // what a search with no friend in it put in "Add a friend" (name#), taken back when it finds one
+  let autoFor = null; // the search it was put there for: once per search, so a sent request or an emptied field stays so
+  const answering = new Set(); // requests whose answer is on its way: their card stays folded through a redraw
+
+  // While the friends load: their header and two rows of cards as placeholders the cards' own size, so nothing jumps
+  // when they come (the leaderboard's shimmer, .bd-skel).
+  const friendsSkeleton = () => {
+    const w = [[64, 40, 56], [52, 48, 62], [72, 36, 50], [58, 44, 66], [46, 52, 54]];
+    const tile = (i) => {
+      const [a, b, c] = w[i % 5];
+      return `<div class="fr-sk"><i class="bd-skel fr-sk-av"></i><span class="fr-sk-tx"><i class="bd-skel" style="width:${a}%;height:.8125rem"></i>` +
+        `<i class="bd-skel" style="width:${b}%;height:.6875rem"></i><i class="bd-skel" style="width:${c}%;height:1rem"></i></span></div>`;
+    };
+    return '<div class="fr-skh" aria-hidden="true"><i class="bd-skel" style="width:5.5rem;height:.75rem"></i><i class="bd-skel" style="width:10.5rem;height:1.875rem;border-radius:8px"></i><i class="bd-skel fr-skf"></i></div>' +
+      `<div class="fr-grid" role="status" aria-busy="true" aria-label="${esc(t('common.loading'))}">${Array.from({ length: 10 }, (_, i) => tile(i)).join('')}</div>`;
+  };
+
+  // The Friends screen (Xbox's People, the PS5's Game Base): you and "Add a friend" side by side; under them the requests,
+  // big, with the answer on each card (only while there are any); then every friend as a card, online first.
   function renderSocial() {
     badges();
     const s = Social.state();
     // Your status (the dot on your picture, its word) is shown on your profile.
     if (shown !== 'friends') return;
     meCard();
-    const unread = Social.unread(), requests = Social.requests();
-    const online = s ? s.friends.filter((f) => f.presence && f.presence !== 'offline').length : 0;
+    const unread = Social.unread();
+    // Someone's "invisible" reads as offline here, unless moderation is on (moderation.js); the counts and the cards alike.
+    const seen = (f) => (window.Mod ? window.Mod.seen(f.presence) : f.presence);
+    const isOn = (f) => !!seen(f) && seen(f) !== 'offline';
+    const online = s ? s.friends.filter(isOn).length : 0;
     setText(fq('.cv-friends .meta'), s ? `${t('cloud.friends.meta', { count: s.friends.length, online })}${unread ? ` · ${t('cloud.friends.unread', { count: unread })}` : ''}` : '');
-    setText(fq('.cv-requests .meta'), requests ? t('cloud.friends.waiting', { count: requests }) : '');
+    const head = fq('.fr-fhead'), addc = fq('.fr-addc');
     if (!s) {
-      const why = S && S.reachable ? t('common.loading') : t('cloud.friends.offline');
-      setHTML(fq('.mn-friends'), `<div class="mn-empty">${esc(why)}</div>`);
+      head.hidden = true;
+      setHTML(fq('.fr-shelf-host'), '');
+      addc.classList.remove('focus');
+      setHTML(fq('.mn-friends'), S && S.reachable ? friendsSkeleton() : `<div class="mn-empty">${esc(t('cloud.friends.offline'))}</div>`);
       return;
     }
-    // A friend's row, as Discord's and Steam's: their picture (GitHub's once they signed in with it, their initial in
-    // their rank's colour until then) with their presence on its corner; their name (a nickname you gave them first,
-    // their own name#tag beside it, quieter) and the badge they display; under it what they're up to (your last
-    // message, or their presence and level); their last 24 hours on the right; the buttons on hover. Online first.
-    const friendRow = (f, i) => {
+    const keep = document.activeElement && views.friends.contains(document.activeElement) && document.activeElement.closest('[data-id]');
+    const keepId = keep && !keep.matches('input') ? `${keep.classList.contains('rq-card') ? 'rq' : 'fr'}:${keep.dataset.id}` : null;
+    const keepAct = keepId && document.activeElement !== keep ? document.activeElement.dataset.act : null;
+    const keepAt = keepId ? [...views.friends.querySelectorAll('.rq-card, .fr-tile')].indexOf(keep) : -1;
+
+    // ---- the requests: a shelf of cards, yours to answer first, then the ones you sent; gone when there are none ----
+    const reqCard = (r) => {
+      const p = r.from, fresh = freshReq.has(r.id);
+      const [nm, tg] = [esc(p.name), tag4(p.tag)];
+      const mu = p.mutual;
+      const people = mu && Array.isArray(mu.people) ? mu.people : [];
+      const mutual = !mu
+        ? ''
+        : mu.count
+          ? `<span class="rq-mu" title="${esc(people.map((m) => Social.friend(m.id)?.nick || m.name).join(', '))}"><span class="rq-stk">${people
+              .map((m) => frPic({ ...m, avatar: m.avatar || Social.friend(m.id)?.avatar }, 18, 'off', Social.friend(m.id)?.xp?.level))
+              .join('')}</span>${esc(t('cloud.friends.mutual', { count: mu.count }))}</span>`
+          : `<span class="rq-mu rq-mu0">${esc(t('cloud.friends.mutualNone'))}</span>`;
+      const going = answering.has(r.id), off = going ? ' disabled' : '';
+      return `<div class="rq-card rq-in${fresh ? ' rq-fresh' : ''}${going ? ' going' : ''}" data-id="${esc(r.id)}" data-person="${esc(p.id)}" tabindex="0" aria-label="${esc(t('cloud.friends.wantsYou', { handle: Social.handle(p) }))}">` +
+        `<div class="rq-hd">${frPic(p, 48, 'off', p.level)}<div class="rq-tx" title="${esc(t('cloud.friends.clickProfile'))}"><span class="rq-l1"><b class="lb-name">${nm}</b><i class="lb-tag">${tg}</i>${Social.adminMark(p, 'row')}</span>` +
+        `<span class="rq-l2">${p.level ? `${lvChip(p.level)}<span class="fr-rk">${esc(Xp.rank(p.level).name)}</span>` : ''}</span></div>` +
+        `<span class="rq-tm">${fresh ? `<span class="rq-new">${esc(t('cloud.friends.new'))}</span>` : esc(reqWhen(r.at))}</span></div>${mutual}` +
+        `<div class="rq-bt"><button class="fr-btn go" type="button" data-act="accept"${off}>${FR_IC.check}${esc(t('cloud.friends.accept'))}</button>` +
+        `<button class="fr-btn gh" type="button" data-act="decline"${off}>${esc(t('cloud.friends.decline'))}</button></div></div>`;
+    };
+    const sentCard = (r) => {
+      const p = r.to, going = answering.has(r.id);
+      return `<div class="rq-card rq-out${freshReq.has(r.id) ? ' rq-fresh' : ''}${going ? ' going' : ''}" data-id="${esc(r.id)}" data-person="${esc(p.id)}" tabindex="0" aria-label="${esc(Social.handle(p))}">` +
+        `<div class="rq-hd">${frPic(p, 44, 'pend', p.level)}<div class="rq-tx" title="${esc(t('cloud.friends.clickProfile'))}"><span class="rq-l1"><b class="lb-name">${esc(p.name)}</b><i class="lb-tag">${tag4(p.tag)}</i></span>` +
+        `<span class="rq-l2">${p.level ? `${lvChip(p.level)}<span class="fr-rk">${esc(Xp.rank(p.level).name)}</span>` : ''}</span></div></div>` +
+        `<span class="rq-wait">${FR_IC.clock}${esc(t('cloud.friends.waitingChip', { when: ageShort(r.at) }))}</span>` +
+        `<div class="rq-bt"><button class="fr-btn gh sm" type="button" data-act="cancel"${going ? ' disabled' : ''}>${esc(t('cloud.friends.cancelRequest'))}</button></div></div>`;
+    };
+    const inc = s.incoming, out = s.outgoing;
+    setHTML(
+      fq('.fr-shelf-host'),
+      inc.length || out.length
+        ? '<div class="fr-shelves">' +
+            (inc.length ? `<div class="fr-shc"><div class="fr-sec hot">${esc(t('cloud.friends.requestsTitle'))} <span class="n">${inc.length}</span></div><div class="fr-shelf mn-in">${inc.map(reqCard).join('')}</div></div>` : '') +
+            (inc.length && out.length ? '<div class="fr-vdiv"></div>' : '') +
+            (out.length ? `<div class="fr-shc"><div class="fr-sec wait">${esc(t('cloud.friends.waitingTitle'))} <span class="n">${out.length}</span></div><div class="fr-shelf mn-out">${out.map(sentCard).join('')}</div></div>` : '') +
+            '</div>'
+        : '',
+    );
+    if (freshReq.size && !freshTimer)
+      freshTimer = setTimeout(() => {
+        freshTimer = 0;
+        if (shown !== 'friends' || document.hidden) return;
+        freshReq.clear();
+        renderSocial();
+      }, 2000);
+
+    // ---- the friends: a card each, as Discord's and Steam's rows were: their picture (GitHub's once they signed in with it,
+    // their initial in their rank's colour until then) with their presence on its corner; their name (a nickname you gave
+    // them first, their own name#tag beside it, quieter) and the badge they display; under it what they're up to (your
+    // last message, a rocket, a nudge, or their presence); their level and the last message's day at the bottom; their
+    // last 24 hours and the unread on the top right; the buttons on hover. Online first. ----
+    const findIn = fq('.fr-find-in');
+    if (!s.friends.length) findIn.value = ''; // the next friend isn't hidden under an old search
+    const typed = findIn.value.trim(), query = foldName(typed);
+    fq('.fr-find').classList.toggle('on', !!typed);
+    fq('.fr-find-x').hidden = !typed;
+    const byText = query ? s.friends.filter((f) => foldName(`${f.nick || ''} ${f.name}${tag4(f.tag)}`).includes(query)) : s.friends;
+    const list = [...byText.filter(isOn), ...(frSeg === 'online' ? [] : byText.filter((f) => !isOn(f)))];
+    const friendTile = (f, i) => {
       // Someone's "invisible" reads as offline here, unless moderation is on (moderation.js).
-      const pres = window.Mod ? window.Mod.seen(f.presence) : f.presence;
-      const x = f.xp;
-      const r = Xp.rank(x ? x.level : 1);
-      const line = f.last ? `${f.last.mine ? esc(t('cloud.friends.you')) : ''}${esc(Social.preview(f.last))}` : `${esc(Social.PRESENCE[pres].label)}${x ? ` · ${esc(t('cloud.id.lv', { level: x.level }))} · ${esc(r.name)}` : ''}`;
+      const pres = seen(f) || 'offline';
+      const x = f.xp, level = x ? x.level : 0, r = Xp.rank(level || 1);
       // Who fired at me (messages.js, attack.js): whichever is newer, the last message or the last attack between you, as in a
-      // chat's own order; theirs counts as unread until you open the chat. Short ages (2m, 3h, 2d).
-      // A nudge (messages.js, nudge.ts) the same way: the newest of the three says it.
+      // chat's own order; theirs counts as unread until you open the chat. A nudge (messages.js, nudge.ts) the same way: the
+      // newest of the three says it.
       const atk = f.attack && f.attack.last;
       const atkAt = atk ? new Date(atk.at).getTime() : 0;
       const ndg = f.nudge && f.nudge.last;
@@ -1603,72 +2176,118 @@ window.Cloud = (() => {
       const msgAt = f.last ? new Date(f.last.at).getTime() : 0;
       const ndgNew = !!ndg && ndgAt > msgAt && ndgAt > atkAt;
       const atkNew = !ndgNew && !!atk && atkAt > msgAt;
-      const ageShort = (at) => {
-        const m = Math.max(1, Math.floor((Date.now() - at) / 60000));
-        return m < 60 ? t('cloud.age.m', { n: m }) : m < 1440 ? t('cloud.age.h', { n: Math.floor(m / 60) }) : t('cloud.age.d', { n: Math.floor(m / 1440) });
-      };
-      const sub = ndgNew
-        ? `<span class="fr-ndg">${FR_NDG}${esc(ndg.mine ? t('cloud.friends.nudgeMine') : t('cloud.friends.nudgeTheirs'))} \u00b7 ${ageShort(ndgAt)}</span>`
-        : atkNew ? `<span class="fr-atk"><i aria-hidden="true">\u{1F680}</i>${esc(atk.mine ? t('cloud.friends.rocketMine') : t('cloud.friends.rocketTheirs'))} \u00b7 ${ageShort(atkAt)}</span>` : line;
       const unseen = (f.attack && f.attack.unseen) || 0;
       const nudges = (f.nudge && f.nudge.unread) || 0;
       const count = (f.unread || 0) + unseen + nudges;
+      const hot = (ndgNew && nudges) || (atkNew && unseen) || (f.last && f.unread);
+      // Last active: the newest of their last 7 days with time in it (theirs to share: hidden with their activity).
+      const days = x && Array.isArray(x.days) ? x.days : [];
+      let quiet = -1;
+      for (let d = days.length - 1; d >= 0; d--) if (days[d] > 0) { quiet = days.length - 1 - d; break; }
+      const sub = ndgNew
+        ? `<span class="fr-sl fr-ndg">${FR_NDG}${esc(ndg.mine ? t('cloud.friends.nudgeMine') : t('cloud.friends.nudgeTheirs'))} · ${ageShort(ndgAt)}</span>`
+        : atkNew
+          ? `<span class="fr-sl fr-atk"><i aria-hidden="true">\u{1F680}</i>${esc(atk.mine ? t('cloud.friends.rocketMine') : t('cloud.friends.rocketTheirs'))} · ${ageShort(atkAt)}</span>`
+          : f.last
+            ? `<span class="fr-sl">${f.last.mine ? `<em>${esc(t('cloud.friends.you'))}</em>` : ''}${esc(Social.preview(f.last))}</span>`
+            : pres !== 'offline'
+              ? `<span class="fr-sl fr-sl-${esc(pres)}">${esc(Social.presenceLabel(pres, f.afk))}${level ? ` · ${esc(r.name)}` : ''}</span>`
+              : `<span class="fr-sl fr-sl-dim">${esc(quiet === 0 ? t('cloud.friends.activeToday') : quiet === 1 ? t('cloud.friends.activeYesterday') : quiet > 1 ? t('cloud.friends.activeDays', { count: quiet }) : Social.PRESENCE.offline.label)}</span>`;
       // Their last 24 hours, not their today: that ends at their own midnight, wherever they live.
       const last24 = x && x.last24;
       const today = last24 ? `<span class="mn-today" title="${esc(t('cloud.friends.last24'))}"><b>${Xp.dur(last24)}</b><small>${esc(t('cloud.friends.h24'))}</small></span>` : '';
       // The flames, though, are a daily stat as in games: their card's flame today (fireBits).
       const fire = fireBits(fireTier(x && x.fire, i), i);
-      const tag = `#${String(f.tag).padStart(4, '0')}`;
-      const name = f.nick
-        ? `<b class="lb-name">${esc(f.nick)}</b><i class="lb-tag">${esc(f.name)}${tag}</i>`
-        : `<b class="lb-name">${esc(f.name)}</b><i class="lb-tag">${tag}</i>`;
-      const pic = f.avatar ? `<img alt="" src="${esc(f.avatar)}">` : `<b>${esc((f.nick || f.name || '?').trim().charAt(0).toUpperCase())}</b>`;
+      const tag = tag4(f.tag);
+      const [a, b] = f.nick ? markParts([f.nick, ' ', `${f.name}${tag}`], query).filter((_, k) => k !== 1) : markParts([f.name, tag], query);
+      const name = `<b class="lb-name">${a}</b><i class="lb-tag">${b}</i>`;
       const hover = f.nick ? `${f.name}${tag} · ` : '';
-      return `<div class="mn-row fr-row${fire.cls}" data-id="${esc(f.id)}"${fire.tip}>` +
-        `${fire.canvas}<span class="fr-av st-${esc(pres || 'offline')}" style="--rc:${r.color}">${pic}${Social.dot(pres)}</span>` +
-        `<div class="mn-main" title="${esc(hover)}${esc(t('cloud.friends.clickProfile'))}"><span class="lb-l1">${name}${Social.adminMark(f, 'row')}` +
-        `${window.Badges && f.badge ? window.Badges.small(f.badge, 24, f.id) : ''}${fire.mark}</span><small${(ndgNew && nudges) || (atkNew && unseen) || (f.last && f.unread) ? ' class="fr-new"' : ''}>${sub}</small></div>` +
-        `${today}${count ? `<i class="cnt hot">${count}</i>` : ''}<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="${esc(t('cloud.friends.profile'))}" title="${esc(t('cloud.friends.profile'))}">${FR_IC.person}</button>` +
+      const fresh = joined.has(f.id) && Date.now() - joined.get(f.id) < 1500;
+      return `<div class="mn-row fr-row fr-tile${pres !== 'offline' ? ' on' : ''}${fresh ? ' fr-joined' : ''}${fire.cls}" data-id="${esc(f.id)}" tabindex="0"${fire.tip}>` +
+        `${fire.canvas}${frPic(f, 44, pres !== 'offline' ? 'on' : 'off', level, Social.dot(pres, f.afk))}` +
+        `<div class="mn-main fr-tx" title="${esc(hover)}${esc(t('cloud.friends.clickProfile'))}"><span class="fr-l1">${name}${Social.adminMark(f, 'row')}` +
+        `${window.Badges && f.badge ? window.Badges.small(f.badge, 18, f.id) : ''}${fire.mark}${count ? `<span class="fr-tr"><i class="cnt hot">${count}</i></span>` : ''}</span>` +
+        `${hot ? sub.replace('class="fr-sl', 'class="fr-sl fr-new') : sub}` +
+        `<span class="fr-l3">${level ? `${lvChip(level)}<span class="fr-rk">${esc(r.name)}</span>` : ''}<span class="fr-d">${today}${f.last ? `<span>${esc(dayMonth(f.last.at))}</span>` : ''}</span></span></div>` +
+        `<span class="fr-btns">${window.Attack?.button ? window.Attack.button(f, 'row') : ''}<button class="mn-btn mn-ic" type="button" data-act="profile" aria-label="${esc(t('cloud.friends.profile'))}" title="${esc(t('cloud.friends.profile'))}">${FR_IC.person}</button>` +
         `<button class="mn-btn mn-ic" type="button" data-act="chat" aria-label="${esc(t('cloud.friends.message'))}" title="${esc(t('cloud.friends.messageTip'))}">${FR_IC.bubble}</button></span></div>`;
     };
-    const seen = (f) => (window.Mod ? window.Mod.seen(f.presence) : f.presence);
-    const on = s.friends.filter((f) => seen(f) && seen(f) !== 'offline');
-    const off = s.friends.filter((f) => !seen(f) || seen(f) === 'offline');
-    const section = (label, list) => (list.length ? `<div class="fr-sec">${esc(label)} — ${list.length}</div>${list.map(friendRow).join('')}` : '');
+    head.hidden = !s.friends.length;
+    setHTML(fq('.fr-count'), query ? esc(t('cloud.friends.ofCount', { n: byText.length, total: s.friends.length })) : String(s.friends.length));
+    for (const b of head.querySelectorAll('[data-seg]')) {
+      const on = b.dataset.seg === frSeg;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+    setText(fq('[data-seg=all] .c'), s.friends.length);
+    setText(fq('[data-seg=online] .c'), online);
+    // A search that finds no friend: their name goes to "Add a friend" with # after it, ready for their tag (Telegram
+    // looks past your contacts the same way).
+    const add = fq('.mn-handle-in');
+    if (typed && !byText.length) {
+      if (autoFor !== typed && (!add.value || add.value === autoFill)) {
+        autoFor = typed;
+        add.value = autoFill = /#\d{1,4}$/.test(typed) ? typed : `${typed.replace(/#.*$/, '')}#`;
+        addHint();
+      }
+    } else {
+      autoFor = null;
+      if (autoFill && add.value === autoFill) {
+        add.value = '';
+        autoFill = null;
+        addHint();
+      }
+    }
+    addc.classList.toggle('focus', !s.friends.length || (!!typed && !byText.length));
     setHTML(
       fq('.mn-friends'),
-      s.friends.length
-        ? section(t('cloud.friends.online'), on) + section(t('cloud.friends.offlineSec'), off)
-        : `<div class="mn-empty">${I18N.html('cloud.friends.none', { tag: `${S.hackerName || ''}${tagText(S.tag)}` })}</div>`,
+      !s.friends.length
+        ? `<div class="fr-emp"><div class="fr-ember">${FR_IC.people}</div><h3>${esc(t('cloud.friends.emptyTitle'))}</h3><p>${esc(t('cloud.friends.emptyBody'))}</p>` +
+            `<span class="fr-up">${FR_IC.addp}${esc(t('cloud.friends.emptyUp'))}</span></div>`
+        : list.length
+          ? `<div class="fr-grid">${list.map(friendTile).join('')}</div>`
+          : typed && !byText.length
+            ? `<div class="fr-nf"><span class="fr-nf-ic">${FR_IC.search}</span><div><b>${esc(t('cloud.friends.noMatchTitle', { query: typed }))}</b>${add.value === autoFill ? `<span>${esc(t('cloud.friends.noMatchBody'))}</span>` : ''}</div></div>`
+            : `<div class="fr-nf"><span class="fr-nf-ic">${FR_IC.people}</span><div><b>${esc(t('cloud.friends.noneOnline'))}</b></div></div>`,
     );
     lightFires(fq('.mn-friends'));
-    setHTML(
-      fq('.mn-in'),
-      s.incoming.length
-        ? s.incoming
-            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}">${Social.dot(r.from.presence)}<div class="mn-main">${tagged(r.from)}<small>${esc(t('cloud.friends.wants', { when: ago(r.at) }))}</small></div>` +
-              `<button class="mn-btn go" type="button" data-act="accept" title="${esc(t('cloud.friends.accept'))}">✓</button><button class="mn-btn mn-del" type="button" data-act="decline" title="${esc(t('cloud.friends.decline'))}">✕</button></div>`)
-            .join('')
-        : `<div class="mn-empty">${esc(t('cloud.friends.noRequests'))}</div>`,
-    );
-    setHTML(
-      fq('.mn-out'),
-      s.outgoing.length
-        ? s.outgoing
-            .map((r) => `<div class="mn-row" data-id="${esc(r.id)}"><i class="pdot p-offline"></i><div class="mn-main">${tagged(r.to)}<small>${esc(t('cloud.friends.waitingSince', { when: ago(r.at) }))}</small></div>` +
-              `<button class="mn-btn mn-del" type="button" data-act="cancel" title="${esc(t('cloud.friends.takeBack'))}">✕</button></div>`)
-            .join('')
-        : `<div class="mn-empty">${esc(t('cloud.friends.nothingSent'))}</div>`,
-    );
+    // The keys stay where they were through a redraw (a friend coming online redraws the cards).
+    if (keepId && !views.friends.contains(document.activeElement)) {
+      const [kind, id] = [keepId.slice(0, 2), keepId.slice(3)];
+      const el = fq(`${kind === 'rq' ? '.rq-card' : '.fr-tile'}[data-id="${CSS.escape(id)}"]`);
+      const all = el ? null : views.friends.querySelectorAll('.rq-card, .fr-tile');
+      const to = el ? (keepAct && el.querySelector(`[data-act="${CSS.escape(keepAct)}"]`)) || el : all[Math.min(keepAt, all.length - 1)];
+      to?.focus({ preventScroll: true });
+    }
   }
 
-  // A click on a friend opens their profile page; a double click opens the chat (openOnDouble).
+  // "Add a friend": a name#tag (the same rule as the server's), the line under the field and what it says.
+  const ADD_RE = /^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*#\d{1,4}$/;
+  function addSay(cls, html) {
+    const el = fq('.mn-add-status');
+    el.className = `fr-note mn-add-status${cls ? ` ${cls}` : ''}`;
+    setHTML(el, html);
+  }
+  // What's missing from what's typed (their tag), or that it's ready to send.
+  function addHint() {
+    const v = fq('.mn-handle-in').value.trim();
+    const ok = ADD_RE.test(v), m = /^(.+)#$/.exec(v);
+    fq('.mn-send').disabled = !ok;
+    addSay('', ok ? `${FR_IC.check}<span>${esc(t('cloud.friends.addReady'))}</span>` : m ? `<span>${I18N.html('cloud.friends.addNeedTag', { name: m[1] })}</span>` : '');
+  }
+
+  // A click on a friend opens their profile page; a double click opens the chat (openOnDouble). A request's card opens
+  // the profile of who it's from (or to); its buttons answer it.
   async function listAction(e) {
-    const row = e.target.closest('.mn-row');
+    const row = e.target.closest('.mn-row, .rq-card');
     if (!row) return;
     const id = row.dataset.id;
     const el = e.target.closest('[data-act]');
-    if (!el) return row.closest('.mn-friends') && openProfile({ id, from: 'friends', picEl: row.querySelector('.fr-av img, .fr-av') });
+    const card = row.classList.contains('rq-card') ? row : null;
+    if (!el) {
+      if (card) return openProfile({ id: card.dataset.person, from: 'friends', picEl: card.querySelector('.fr-av img, .fr-av') });
+      return row.closest('.mn-friends') && openProfile({ id, from: 'friends', picEl: row.querySelector('.fr-av img, .fr-av') });
+    }
     switch (el.dataset.act) {
       case 'attack': // attack.js's own click handler fires it; the row must not open the profile
         return;
@@ -1677,18 +2296,31 @@ window.Cloud = (() => {
       case 'profile':
         return openProfile({ id, from: 'friends', picEl: row.querySelector('.fr-av img, .fr-av') });
       case 'accept':
-        el.disabled = true;
-        return done(await Social.accept(id));
       case 'decline':
-      case 'cancel':
-        el.disabled = true;
-        return done(await Social.dismiss(id));
-    }
-    function done(r) {
-      if (r.error) {
-        el.disabled = false;
-        toast(errorText(r.error));
-      } else Sfx.play(el.dataset.act === 'accept' ? 'accept' : 'decline');
+      case 'cancel': {
+        // The card folds away at once (it's answered); it comes back if the server says no.
+        // The keys stay on the card (its buttons go off), so the next one gets them once it's gone.
+        if (card && card.contains(document.activeElement)) card.focus({ preventScroll: true });
+        const btns = card ? [...card.querySelectorAll('[data-act]')] : [el];
+        btns.forEach((b) => (b.disabled = true));
+        card?.classList.add('going');
+        answering.add(id);
+        const accept = el.dataset.act === 'accept';
+        const r = await (accept ? Social.accept(id) : Social.dismiss(id));
+        answering.delete(id);
+        if (r.error) {
+          btns.forEach((b) => (b.disabled = false));
+          card?.classList.remove('going');
+          return toast(errorText(r.error));
+        }
+        Sfx.play(accept ? 'accept' : 'decline');
+        if (accept && r.friend) {
+          // Their card comes in with a short tint; the list's next load brings their picture and level.
+          joined.set(r.friend.id, Date.now());
+          setTimeout(() => joined.delete(r.friend.id), 1600);
+          Social.load();
+        }
+      }
     }
   }
 
@@ -1819,10 +2451,11 @@ window.Cloud = (() => {
     if (opts && opts.edit) window.ProfileEdit?.open();
   }
 
-  // You at the top of your friends, as on Steam: a wide card (your picture, name, status, rank, today's time, the badge
-  // you display); a click opens your profile.
+  // You at the top of your friends, as on Steam: a wide card (your picture, name, status, rank, level bar, today's time, the
+  // badge you display); a click opens your profile.
   function meCard() {
     const el = fq('.me-card-host');
+    setText(fq('.fr-cp-t'), S && S.hackerName ? `${S.hackerName}${tagText(S.tag)}` : '');
     if (!el || !S || !S.hackerName) return el && setHTML(el, '');
     const x = S.xp;
     const r = x ? Xp.rank(x.level) : null;
@@ -1832,17 +2465,21 @@ window.Cloud = (() => {
     const B = window.Badges?.mine();
     const shownBadge = B && B.featured && B.badges.find((b) => b.id === B.featured && b.tier);
     const earned = B ? B.badges.filter((b) => b.tier).length : null;
+    const stat = (v, label) => `<div class="me-card-stat"><b>${v}</b><small>${esc(label)}</small></div>`;
     setHTML(el,
       `<div class="me-card" role="button" tabindex="0" data-me="open" title="${esc(t('cloud.me.cardTip'))}" style="--rc:${r ? r.color : 'var(--accent-rgb)'}">` +
-      (A && A.signedIn && A.avatar ? `<img class="me-card-pic st-${esc(status)}" alt="" src="${esc(A.avatar)}">` : x ? Xp.headband(x.level, 'me-card-band') : '') +
+      (A && A.signedIn && A.avatar
+        ? `<span class="me-pic me-pic-${status === 'offline' || status === 'invisible' ? 'off' : 'on'}"><img class="me-card-pic st-${esc(status)}" alt="" src="${esc(A.avatar)}"></span>`
+        : x ? Xp.headband(x.level, 'me-card-band') : '') +
       `<div class="me-card-who"><span class="mn-name"><b>${esc(S.hackerName)}</b><i class="htag">${tagText(S.tag)}</i>` +
-      `${shownBadge ? window.Badges.small(shownBadge, 20) : ''}${x ? Xp.badge(x.level) : ''}<em class="lb-you">${esc(t('cloud.me.you'))}</em></span>` +
-      `<small>${Social.dot(status)} ${esc(Social.PRESENCE[status]?.label || status)}${r ? ` · ${esc(r.name)}` : ''}${window.Attack?.shieldChip ? Attack.shieldChip() : ''}</small>` +
+      `${shownBadge ? window.Badges.small(shownBadge, 24) : ''}${x ? lvChip(x.level) : ''}</span>` +
+      `<small>${Social.dot(status)}<span>${esc(Social.PRESENCE[status]?.label || status)}${r ? ` \u00b7 ${esc(r.name)}` : ''}</span>${window.Attack?.shieldChip ? Attack.shieldChip() : ''}</small>` +
       (x ? `<i class="me-card-xp"><i style="width:${Xp.pct(x).toFixed(1)}%"></i></i>` : '') + '</div>' +
-      (x ? `<div class="me-card-stat"><b>${Xp.dur(x.today)}</b><small>${esc(t('cloud.me.today'))}</small></div><div class="me-card-stat"><b>${Xp.hours(x.total)}</b><small>${esc(t('cloud.me.total'))}</small></div>` : '') +
-      (B && B.prestige && B.prestige.can ? `<span class="me-card-medal" title="${esc(t('cloud.me.medalTip'))}">★ ${esc(t('cloud.me.medal'))}</span>` : '') +
-      (earned !== null && B.signedIn ? `<div class="me-card-stat"><b>${earned}</b><small>${esc(t('cloud.me.badges'))}</small></div>` : '') +
-      `<span class="me-card-go">${esc(t('cloud.me.go'))}</span></div>`);
+      '<div class="me-card-stats">' +
+      (x ? stat(Xp.dur(x.today), t('cloud.me.today')) + stat(Xp.hours(x.total), t('cloud.me.total')) : '') +
+      (B && B.prestige && B.prestige.can ? `<span class="me-card-medal" title="${esc(t('cloud.me.medalTip'))}">\u2605 ${esc(t('cloud.me.medal'))}</span>` : '') +
+      (earned !== null && B.signedIn ? stat(earned, t('cloud.me.badges')) : '') +
+      `<span class="fr-btn gh me-card-go">${esc(t('cloud.friends.profile'))}${FR_IC.chev}</span></div></div>`);
   }
 
   // A friend's picture or name clicked in the chat window (messages.js, through Swift): opens their profile page.
@@ -1895,6 +2532,15 @@ window.Cloud = (() => {
     if (!sw || !s) return;
     sw.classList.toggle('on', s.auto);
     sw.setAttribute('aria-checked', String(s.auto));
+  }
+
+  // Settings · SESSIONS: the Windows app's background sessions end when it closes (main.js endSessionsOnQuit).
+  function renderHostSessions() {
+    const sw = modal === 'menu' && q('.hk-sw.hs-end');
+    const s = window.__hostSessions;
+    if (!sw || !s) return;
+    sw.classList.toggle('on', s.endOnQuit);
+    sw.setAttribute('aria-checked', String(s.endOnQuit));
   }
 
   // Settings · DISCORD: your Discord profile shows what you're doing, as the app keeps it (DiscordPresence.swift, the
@@ -3068,16 +3714,30 @@ window.Cloud = (() => {
     }
   });
 
+  let lastReq = 0; // the Friends badge's requests a moment ago (it bumps when one comes)
   function badges() {
     // The bell counts the notes of the version that came by itself too, until they're opened, and your new badges and
     // levels (inbox.js).
-    const n = Social.unread() + Social.requests(), notes = Social.unreadNotes() + (wnUnread ? 1 : 0) + (window.Inbox ? Inbox.unseen() : 0);
+    const req = Social.requests(), unread = Social.unread(), notes = Social.unreadNotes() + (wnUnread ? 1 : 0) + (window.Inbox ? Inbox.unseen() : 0);
     const show = (b, k) => {
       if (!b) return;
       b.textContent = k > 99 ? '99+' : k;
       b.hidden = !k;
     };
-    show(document.querySelector('#activity [data-view=friends] .vs-badge'), n);
+    // Friends: the requests waiting for an answer, never added to the unread (a request isn't a message); the unread
+    // messages count there while no request waits. The icon's label says which; a new request bumps the count.
+    const fb = document.querySelector('#activity [data-view=friends] .vs-badge');
+    show(fb, req || unread);
+    if (fb) {
+      fb.classList.toggle('vs-req', !!req);
+      if (req > lastReq && !reduced()) {
+        fb.classList.remove('bump');
+        void fb.offsetWidth;
+        fb.classList.add('bump');
+      }
+      fb.parentElement.setAttribute('aria-label', req ? t('cloud.friends.abRequests', { count: req }) : unread ? t('cloud.friends.abUnread', { count: unread }) : t('git.ab.friends'));
+    }
+    lastReq = req;
     show(document.querySelector('#activity [data-view=notifications] .vs-badge'), notes);
     paintStatus();
   }
@@ -3427,23 +4087,96 @@ window.Cloud = (() => {
   // Every note as a small panel on a board (notes.js).
   if (views.notes) window.Notes.mountBoard(views.notes);
   const fq = (sel) => views.friends.querySelector(sel);
+  const MOD_KEY = window.__platform === 'win32' ? 'Ctrl+F' : '⌘F';
   views.friends.innerHTML =
     `<section class="panel cv-friends"><header><span class="tag">${esc(t('cloud.view.friends'))}</span><span class="meta"></span></header><div class="body">` +
-    '<div class="me-card-host"></div>' +
-    `<label class="hk-field mn-add"><span class="hk-prompt">+</span><input class="mn-handle-in" maxlength="21" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.addPlaceholder'))}"><button class="mn-send" type="button" disabled>${esc(t('cloud.friends.sendRequest'))}</button></label>` +
-    '<p class="hk-status mn-add-status"></p><div class="mn-list mn-friends"></div></div></section>' +
-    '<div class="cv-col">' +
-    `<section class="panel cv-requests"><header><span class="tag">${esc(t('cloud.view.requests'))}</span><span class="meta"></span></header><div class="body">` +
-    `<div class="hk-h">${esc(t('cloud.friends.incoming'))}</div><div class="mn-list mn-in"></div><div class="hk-h">${esc(t('cloud.friends.sent'))}</div><div class="mn-list mn-out"></div></div></section></div>`;
+    // You, and "Add a friend" beside you.
+    '<div class="fr-top"><div class="me-card-host"></div>' +
+    `<div class="fr-addc"><div class="fr-addh">${FR_IC.addp}<span>${esc(t('cloud.friends.addTitle'))}</span>` +
+    `<span class="fr-yours">${esc(t('cloud.friends.yours'))}<button class="fr-cp" type="button" data-copy-tag title="${esc(t('cloud.friends.copyTip'))}">${FR_IC.copy}<span class="fr-cp-t"></span></button></span></div>` +
+    `<div class="fr-addrow"><label class="fr-field"><input class="mn-handle-in" maxlength="21" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.addPlaceholder'))}" aria-label="${esc(t('cloud.friends.addTitle'))}"></label>` +
+    `<button class="fr-btn go mn-send" type="button" disabled>${esc(t('cloud.friends.sendRequest'))}</button></div>` +
+    '<p class="fr-note mn-add-status" aria-live="polite"></p></div></div>' +
+    // The requests' shelf (only while there are any), then your friends.
+    '<div class="fr-shelf-host"></div>' +
+    `<div class="fr-fhead" hidden><div class="fr-sec">${esc(t('cloud.friends.title'))} <span class="n fr-count"></span></div>` +
+    `<div class="fr-seg" role="group" aria-label="${esc(t('cloud.friends.title'))}"><button type="button" data-seg="all">${esc(t('cloud.friends.segAll'))} <span class="c"></span></button>` +
+    `<button type="button" data-seg="online">${esc(t('cloud.friends.segOnline'))} <span class="c"></span></button></div>` +
+    `<label class="fr-field fr-find">${FR_IC.search}<input class="fr-find-in" maxlength="40" spellcheck="false" autocomplete="off" placeholder="${esc(t('cloud.friends.search'))}" aria-label="${esc(t('cloud.friends.search'))}">` +
+    `<kbd class="fr-kc">${MOD_KEY}</kbd><button class="fr-find-x" type="button" hidden aria-label="${esc(t('cloud.friends.searchClear'))}" title="${esc(t('cloud.friends.searchClear'))}">${FR_IC.clear}</button></label></div>` +
+    '<div class="mn-list mn-friends"></div></div></section>';
   views.friends.addEventListener('click', listAction);
-  views.friends.addEventListener('click', (e) => {
-    if (e.target.closest('[data-me=open]')) openProfile({ id: 'me', from: 'friends' });
+  views.friends.addEventListener('click', async (e) => {
+    if (e.target.closest('[data-me=open]')) return openProfile({ id: 'me', from: 'friends' });
+    const seg = e.target.closest('[data-seg]');
+    if (seg) {
+      frSeg = seg.dataset.seg;
+      return renderSocial();
+    }
+    if (e.target.closest('.fr-find-x')) {
+      const find = fq('.fr-find-in');
+      find.value = '';
+      renderSocial();
+      return find.focus();
+    }
+    if (e.target.closest('[data-copy-tag]') && S && S.hackerName) {
+      const text = `${S.hackerName}${tagText(S.tag)}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(t('cloud.friends.copied', { text }));
+      } catch {}
+    }
   });
+  // The keys (spec §1): arrows move through the requests and the friends by where they sit; Return accepts a request or
+  // opens a friend's chat; Cmd+Backspace declines a request (or takes back one you sent).
   views.friends.addEventListener('keydown', (e) => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.closest?.('.me-card')) {
       e.preventDefault();
-      openProfile({ id: 'me', from: 'friends' });
+      return openProfile({ id: 'me', from: 'friends' });
     }
+    const item = e.target.matches?.('.rq-card, .fr-tile') ? e.target : null;
+    if (!item || e.altKey) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (item.classList.contains('fr-tile')) return Social.openChat(item.dataset.id);
+      return item.querySelector('[data-act=accept]')?.click();
+    }
+    if (e.key === 'Backspace' && (window.__platform === 'win32' ? e.ctrlKey : e.metaKey) && item.classList.contains('rq-card')) {
+      e.preventDefault();
+      return item.querySelector('[data-act=decline], [data-act=cancel]')?.click();
+    }
+    const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    if (!dir || e.metaKey || e.ctrlKey) return;
+    e.preventDefault();
+    const all = [...views.friends.querySelectorAll('.rq-card, .fr-tile')];
+    const at = item.getBoundingClientRect();
+    const cx = at.left + at.width / 2, cy = at.top + at.height / 2;
+    let best = null, bestScore = Infinity;
+    for (const el of all) {
+      if (el === item) continue;
+      const b = el.getBoundingClientRect();
+      const x = b.left + b.width / 2 - cx, y = b.top + b.height / 2 - cy;
+      // Only what lies that way; the nearest, the line it's on counting most.
+      if (dir[0] ? Math.sign(x) !== dir[0] || Math.abs(x) < 4 : Math.sign(y) !== dir[1] || Math.abs(y) < 4) continue;
+      const score = dir[0] ? Math.abs(x) + Math.abs(y) * 4 : Math.abs(y) * 4 + Math.abs(x);
+      if (score < bestScore) (best = el), (bestScore = score);
+    }
+    best?.focus();
+    best?.scrollIntoView({ block: 'nearest' });
+  });
+  // Cmd+F (Ctrl+F on Windows) on Friends, and Edit › Find… there (RadarView.swift asks chats.js, which passes it on): the
+  // search over your friends.
+  const findFriends = () => {
+    if (shown !== 'friends' || modal || fq('.fr-fhead').hidden) return false;
+    const find = fq('.fr-find-in');
+    find.focus();
+    find.select();
+    return true;
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
+    if (!(window.__platform === 'win32' ? e.ctrlKey && !e.metaKey : e.metaKey && !e.ctrlKey)) return;
+    if (findFriends()) e.preventDefault();
   });
   // Profile page (profile.js): the page, and the "Edit profile" panel on its right while it's open (profile-edit.js).
   views.profile.innerHTML =
@@ -3467,32 +4200,130 @@ window.Cloud = (() => {
   });
   // Friends: add one by name#tag.
   {
-    const add = fq('.mn-handle-in'), send = fq('.mn-send'), addStatus = fq('.mn-add-status');
-    const valid = () => /^[A-Za-z0-9_.-]+( [A-Za-z0-9_.-]+)*#\d{1,4}$/.test(add.value.trim());
-    const say = (cls, msg) => {
-      addStatus.className = `hk-status mn-add-status ${cls}`;
-      addStatus.textContent = msg;
-    };
+    const add = fq('.mn-handle-in'), send = fq('.mn-send');
     add.addEventListener('input', () => {
-      send.disabled = !valid();
-      say('', '');
+      if (add.value !== autoFill) autoFill = null;
+      addHint();
     });
     const request = async () => {
-      if (!valid()) return;
+      const v = add.value.trim();
+      if (!ADD_RE.test(v)) return;
       send.disabled = true;
-      const r = await Social.request(add.value.trim());
+      const r = await Social.request(v);
       if (r.error) {
         send.disabled = false;
-        return say('bad', REQUEST_ERRORS[r.error] || errorText(r.error));
+        return addSay('bad', `<span>${esc(REQUEST_ERRORS[r.error] || errorText(r.error))}</span>`);
       }
       add.value = '';
-      say('ok', r.friend ? t('leaderboard.nowFriends', { handle: Social.handle(r.friend) }) : t('leaderboard.requestSent', { handle: Social.handle(r.request.to) }));
+      autoFill = null;
+      addSay('ok', `${FR_IC.check}<span>${r.friend ? esc(t('leaderboard.nowFriends', { handle: Social.handle(r.friend) })) : I18N.html('cloud.friends.addSent', { handle: Social.handle(r.request.to) })}</span>`);
+      // The waiting card comes in on the shelf with a ring.
+      if (r.request) {
+        freshReq.add(r.request.id);
+        renderSocial();
+      }
     };
     send.onclick = request;
     add.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') request();
+      if (e.key === 'Enter' && !e.isComposing) request();
     });
   }
+  // Friends: the search box filters the list as you type; Esc with something typed empties it first (the full list is back).
+  {
+    const find = fq('.fr-find-in');
+    let soon = 0; // one redraw once typing pauses, not one per key (a long list redraws every card)
+    find.addEventListener('input', () => {
+      clearTimeout(soon);
+      soon = setTimeout(renderSocial, 80);
+    });
+    find.addEventListener('keydown', (e) => {
+      // A menu or a card open over the list (right click, nickname, remove) keeps Esc for itself; so does an IME.
+      if (e.key !== 'Escape' || e.isComposing || !find.value || modal || views.friends.querySelector('.mn-ctx, .mn-confirm')) return;
+      clearTimeout(soon);
+      e.stopPropagation();
+      find.value = '';
+      renderSocial();
+    });
+  }
+  // A friend request while you're elsewhere in the app: a banner under the top bar, in the middle, that waits for an answer
+  // (Accept, Decline) or for Later, which folds it into the Friends badge. Not in Do Not Disturb, not on Friends (its shelf
+  // has it). The corner notice (messages.js) still comes as before; the banner stays after it has gone.
+  const ban = document.createElement('div');
+  ban.className = 'fr-ban';
+  ban.hidden = true;
+  ban.setAttribute('role', 'region');
+  ban.setAttribute('aria-label', t('cloud.friends.requestsTitle'));
+  document.body.appendChild(ban);
+  // Said once per arrival to VoiceOver (spec §1 Accessibility).
+  const frSaid = document.createElement('div');
+  frSaid.className = 'sr-only';
+  frSaid.setAttribute('aria-live', 'polite');
+  document.body.appendChild(frSaid);
+  let banId = null;
+  function renderBanner() {
+    const s = Social.state();
+    const r = banId && s && s.incoming.find((x) => x.id === banId);
+    if (!r || shown === 'friends' || Social.dnd()) {
+      banId = null;
+      ban.hidden = true;
+      return;
+    }
+    const p = r.from, more = s.incoming.length - 1, mu = p.mutual;
+    const bits = [
+      p.level ? `${t('xp.level.short', { level: p.level })} · ${Xp.rank(p.level).name}` : '',
+      mu ? (mu.count ? t('cloud.friends.mutual', { count: mu.count }) : t('cloud.friends.mutualNone')) : '',
+      more > 0 ? t('cloud.friends.moreWaiting', { count: more }) : '',
+    ].filter(Boolean).join(' · ');
+    setHTML(ban,
+      `${frPic(p, 44, 'off', p.level)}<div class="fr-ban-tx"><b>${esc(t('cloud.friends.wantsYou', { handle: Social.handle(p) }))}</b>${bits ? `<span>${esc(bits)}</span>` : ''}</div>` +
+      `<div class="fr-ban-acts"><button class="fr-btn go" type="button" data-ban="accept">${FR_IC.check}${esc(t('cloud.friends.accept'))}</button>` +
+      `<button class="fr-btn gh" type="button" data-ban="decline">${esc(t('cloud.friends.decline'))}</button>` +
+      `<button class="fr-btn qt" type="button" data-ban="later">${esc(t('cloud.friends.later'))}</button></div>`);
+    const top = document.getElementById('top')?.getBoundingClientRect().bottom || 56;
+    ban.style.top = `${Math.round(top + 8)}px`;
+    ban.hidden = false;
+  }
+  // Later: the banner shrinks into the Friends icon, where the request's count stays.
+  function foldBanner() {
+    banId = null;
+    const icon = document.querySelector('#activity [data-view=friends]');
+    if (!icon || reduced()) return void (ban.hidden = true);
+    const a = ban.getBoundingClientRect(), b = icon.getBoundingClientRect();
+    ban.style.setProperty('--fx', `${Math.round(b.left + b.width / 2 - (a.left + a.width / 2))}px`);
+    ban.style.setProperty('--fy', `${Math.round(b.top + b.height / 2 - (a.top + a.height / 2))}px`);
+    ban.classList.add('fold');
+    setTimeout(() => {
+      ban.classList.remove('fold');
+      if (!banId) ban.hidden = true;
+    }, 320);
+  }
+  ban.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-ban]');
+    if (!b || !banId) return;
+    if (b.dataset.ban === 'later') return foldBanner();
+    const id = banId, btns = [...ban.querySelectorAll('button')];
+    btns.forEach((x) => (x.disabled = true));
+    const accept = b.dataset.ban === 'accept';
+    const r = await (accept ? Social.accept(id) : Social.dismiss(id));
+    btns.forEach((x) => (x.disabled = false));
+    if (r.error) return toast(errorText(r.error));
+    Sfx.play(accept ? 'accept' : 'decline');
+    if (accept && r.friend) {
+      toast(t('leaderboard.nowFriends', { handle: Social.handle(r.friend) }));
+      Social.load();
+    }
+    if (banId === id) banId = null;
+    renderBanner();
+  });
+  Social.on((ev) => {
+    if (ev && ev.type === 'request' && ev.request) {
+      freshReq.add(ev.request.id);
+      frSaid.textContent = t('cloud.friends.wantsYou', { handle: Social.handle(ev.request.from) });
+      if (shown !== 'friends' && !Social.dnd()) banId = ev.request.id;
+      if (shown === 'friends') renderSocial();
+    }
+    renderBanner();
+  });
   // The bell: an inbox in two panes (inbox.js; its look: notifications.css). Left, the developer's notes, what's new in
   // each release you have, your new badges and levels and your friends' big moments, newest first under their day; right,
   // the one picked, in full. Opening it reads them all, as YouTube's bell does (the ones unread then keep their dot while
@@ -3564,6 +4395,7 @@ window.Cloud = (() => {
     for (const [k, el] of Object.entries(views)) el.classList.toggle('on', k === v);
     if (v === 'friends') {
       renderSocial();
+      renderBanner();
       // Whatever changed while you weren't looking (a missed live event, another device) shows when it opens.
       Social.load();
     }
@@ -3596,6 +4428,7 @@ window.Cloud = (() => {
 
   function close() {
     if (!modal) return;
+    leaveFeedback();
     modal = null;
     tellModal(false);
     root.onmousedown = null;
@@ -3686,5 +4519,5 @@ window.Cloud = (() => {
     // Opened for a purpose (the account menu's Settings…, a badge's sign in, the shortcut list's "Change shortcuts…"):
     // that category, Account unless another is named, whatever was open last time. The gear and the app menu open the last one.
     openMenu(pane);
-  }, openProfile, openPerson, openFriend, openUpdate, openFeedback, openSanctions, openWhatsNew, openTips, showView, current: () => shown, renderPower, renderCleanup, renderDiscord, close, copyHandle, statusMenu, keyFind, paintMe: () => S && renderId(S) };
+  }, openProfile, openPerson, openFriend, openUpdate, openFeedback, openSanctions, openWhatsNew, openTips, showView, current: () => shown, renderPower, renderHostSessions, renderCleanup, renderDiscord, close, copyHandle, statusMenu, keyFind, findFriends, paintMe: () => S && renderId(S) };
 })();

@@ -101,6 +101,8 @@ body { overflow: hidden; background: var(--code-bg, #251200); color: var(--txt, 
 #hud .hb:hover { border-color: var(--c, var(--st, #f88008)); color: var(--hi, #fff8f0); box-shadow: 0 0 6px color-mix(in srgb, var(--c, var(--st, #f88008)) 60%, transparent); }
 #hud .hb.on { border-color: var(--c, var(--st, #f88008)); background: var(--c, var(--st, #f88008)); color: var(--ink, #180e07); }
 #hud .hb.word { width: 34px; }
+#hud #read.hb.word { width: 40px; }
+#hud #read[hidden] { display: none; }
 #hud .hb svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 #hud .hb.on svg { fill: currentColor; }
 #hud #copy.on svg, #hud #end svg { fill: none; }

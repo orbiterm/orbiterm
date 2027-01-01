@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { openHost } = require('./sessionhost');
+const { commandFor, lastFound, quoteFor } = require('./claudecli');
 
 let pty = null;
 // Not when its files aren't the release's own (main.js, the guard): they would load into the app's process. The
@@ -35,21 +36,66 @@ function shellFor() {
   return { file, args: ['-NoLogo'], run: (cmd) => ['-NoLogo', '-NoExit', '-Command', cmd] };
 }
 
+/**
+ * Windows' search for a program on PATH, in Node rather than where.exe: where.exe writes in the console's code page, and
+ * a folder named with Ö, ı or ’ came back changed (a path that doesn't exist). `env` and `statSync` are the process's,
+ * or a test's. Only folders on a drive, never the current one: a claude.exe or codex.cmd left in the app's own folder
+ * isn't taken for the real one. A name with an extension PATHEXT lists is looked for as it is; one without, with each of
+ * PATHEXT's in turn, written in small letters as the files usually are (savers.js compares its own rtk.exe with it).
+ */
+function scanPath(name, { env = process.env, statSync = fs.statSync } = {}) {
+  if (typeof name !== 'string' || !name || /[\\/:\0]/.test(name)) return null;
+  // Windows' variable names are any case (Path, PATH); the first that has a value.
+  const get = (key) => {
+    const k = env && typeof env === 'object' ? Object.keys(env).find((k) => k.toUpperCase() === key.toUpperCase() && typeof env[k] === 'string' && env[k]) : undefined;
+    return k === undefined ? '' : env[k];
+  };
+  const seen = new Set();
+  const once = (key) => !seen.has(key) && !!seen.add(key);
+  let exts = get('PATHEXT').split(';').map((e) => e.trim()).filter((e) => /^\.[^.\\/\s;]+$/.test(e) && once(e.toUpperCase()));
+  if (!exts.length) exts = ['.COM', '.EXE', '.BAT', '.CMD'];
+  const ext = path.win32.extname(name).toUpperCase();
+  const names = exts.some((e) => e.toUpperCase() === ext) ? [name] : [...(ext.length > 1 ? [name] : []), ...exts.map((e) => name + e.toLowerCase())];
+  seen.clear();
+  // %VAR% expanded first, as Windows builds the environment; then split at the semicolons outside double quotes
+  // ("C:\a;b\bin" is one folder), and the quotes go, as cmd.exe has it.
+  const value = get('PATH').replace(/%([^%]+)%/g, (m, v) => get(v) || m);
+  for (const part of value.match(/(?:[^;"]|"[^"]*"?)+/g) || []) {
+    const raw = part.replace(/"/g, '').trim();
+    // X:\… or \\?\X:\… only: not \bin, C:bin or an unexpanded %VAR%, and no network folder (\\host\share, \\?\UNC\…): one
+    // that's offline holds a synchronous stat for tens of seconds on the app's main thread, and Windows sends it the
+    // user's credentials.
+    if (!/^(?:[a-z]:[\\/]|\\\\\?\\[a-z]:\\)/i.test(raw)) continue;
+    const dir = raw.replace(/\//g, '\\').replace(/\\+$/, '');
+    if (!once(dir.toLowerCase())) continue;
+    // The folder first, once: a mapped drive that's offline costs one wait, not one per extension.
+    try {
+      if (!statSync(`${dir}\\`).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      try {
+        if (statSync(`${dir}\\${n}`).isFile()) return `${dir}\\${n}`;
+      } catch {}
+    }
+  }
+  return null;
+}
+
 /** A program on PATH (with Windows' extensions), or null. */
 function which(name) {
   try {
-    // where.exe looks in its current folder before PATH: run from System32, a claude.exe or codex.cmd left in the app's
-    // own folder isn't taken for the real one.
-    const cwd = WIN ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32') : undefined;
-    const out = execFileSync(WIN ? 'where.exe' : 'which', [name], { cwd, encoding: 'utf8', windowsHide: true, timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (WIN) return scanPath(name);
+    const out = execFileSync('which', [name], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
     return out.split(/\r?\n/).map((s) => s.trim()).find(Boolean) || null;
   } catch {
     return null;
   }
 }
 
-/** A shell-safe word: PowerShell's single quotes, or POSIX ones. */
-const quote = (s) => (WIN ? `'${String(s).replace(/'/g, "''")}'` : `'${String(s).replace(/'/g, `'\\''`)}'`);
+/** A shell-safe word: PowerShell's single quotes, or POSIX ones (claudecli.js's rule, shared with Claude's path). */
+const quote = (s) => quoteFor(s, process.platform);
 
 /** One command line from a program and its arguments, quoted so Windows programs split it back into the same words. */
 const commandLine = (file, args) =>
@@ -126,11 +172,14 @@ function createTerminals({ onData, onExit, host, extraPath }) {
   const gaveUp = new Set();
   const shell = shellFor();
   let link = null;
+  // Settings' "end the background sessions when the app closes" (endOnDrop below), as the host was last told.
+  let dropEnds = false;
   const ready = !host
     ? Promise.resolve(false)
     : openHost(host).then(
         (l) => {
           link = l;
+          if (dropEnds) l.send({ t: 'policy', endOnDrop: true });
           l.on('data', (id, data) => {
             const t = all.get(id);
             if (t) t.lastIO = Date.now();
@@ -217,7 +266,9 @@ function createTerminals({ onData, onExit, host, extraPath }) {
     spawn({ id, cwd, claudeArgs, cols = 100, rows = 30, title, account }) {
       const dir = cwd && fs.existsSync(cwd) ? cwd : os.homedir();
       const isClaude = !!claudeArgs && !['agy', 'codex', 'cursor-agent'].includes(claudeArgs[0]);
-      const cmdParts = claudeArgs ? (isClaude ? ['claude', ...claudeArgs] : claudeArgs) : null;
+      // A sign-in uses the path its account settings just found, PATH or not; chats keep the name the user's shell resolves.
+      const program = isClaude && claudeArgs[0] === 'auth' ? commandFor(lastFound()) : 'claude';
+      const cmdParts = claudeArgs ? (isClaude ? [program, ...claudeArgs] : claudeArgs) : null;
       // `account`: { id, dir } of another Claude account (dir null: the default one).
       const accountDir = account && account.dir ? account.dir : null;
       const args = cmdParts ? shell.run((isClaude ? accountPrefix(accountDir) : '') + cmdParts.map((a, i) => (i ? quote(a) : a)).join(' ')) : shell.args;
@@ -363,12 +414,60 @@ function createTerminals({ onData, onExit, host, extraPath }) {
       for (const id of [...all.keys()]) this.kill(id);
     },
     /**
+     * Quit and End All Sessions (File menu, the tray), and any quit with Settings' "end the background sessions when the
+     * app closes" on: every session ends, the host's as End Session ends one (hung up, what's left ended 3 s on with its
+     * job), and then the app lets go of the host, which has nothing left and goes by itself. Resolves once they have
+     * ended, 5 s at most.
+     */
+    async endAll() {
+      const l = link;
+      const ended = [];
+      const left = new Set();
+      for (const [id, t] of [...all]) {
+        if (t.pty) ended.push(new Promise((r) => t.pty.onExit(() => r())));
+        else if (l) left.add(id);
+      }
+      if (left.size) {
+        ended.push(
+          new Promise((r) => {
+            const done = () => {
+              l.off('exit', gone);
+              l.off('close', done);
+              r();
+            };
+            const gone = (id) => {
+              left.delete(id);
+              if (!left.size) done();
+            };
+            l.on('exit', gone);
+            l.on('close', done);
+          }),
+        );
+      }
+      for (const id of [...all.keys()]) this.end(id);
+      let timer;
+      await Promise.race([Promise.all(ended), new Promise((r) => (timer = setTimeout(r, 5000)))]);
+      clearTimeout(timer);
+      return this.detachAll();
+    },
+    /**
+     * Settings' "end the background sessions when the app closes": with it on, the host ends this app's sessions when the
+     * app goes without quitting (End Task in Task Manager, a crash), as a quit ends them (main.js leave). Off by default:
+     * the sessions go on without the app, as screen's do on the Mac.
+     */
+    endOnDrop(on) {
+      dropEnds = !!on;
+      if (link) link.send({ t: 'policy', endOnDrop: dropEnds });
+    },
+    /**
      * The app quits: the host's sessions go on without it, the ones running in the app end. Resolves once those have
      * ended, 3 s at most (an update's installer starts after it).
      */
     detachAll() {
       const l = link;
       link = null;
+      // A quit, not a drop: the host keeps this app's sessions whatever endOnDrop said (an update's restart included).
+      if (l) l.send({ t: 'policy', endOnDrop: false });
       if (l) l.close();
       const ended = [];
       for (const [id, t] of [...all]) {
@@ -392,4 +491,4 @@ function createTerminals({ onData, onExit, host, extraPath }) {
 }
 
 // childEnvironment too: notesai.js runs the AI tools' own `mcp add` with it.
-module.exports = { createTerminals, which, childEnvironment, quote, accountPrefix };
+module.exports = { createTerminals, which, scanPath, childEnvironment, quote, accountPrefix };

@@ -322,6 +322,37 @@ function cursorReply(text) {
   return null;
 }
 
+/** What Cursor wrote since the last prompt in its own transcript of chat `conv`
+ *  (~/.cursor/projects/<folder>/agent-transcripts/<chat id>/<chat id>.jsonl; tool results aren't in it): the Mac's
+ *  McpReply.cursorTranscript. Null when it has none, so the hooks' events answer (cursorReply). The transcript first, as
+ *  the hooks miss a turn of `cursor-agent -p` and every turn from before they were set up. */
+async function cursorTranscript(conv) {
+  if (typeof conv !== 'string' || !/^[A-Za-z0-9-]{8,64}$/.test(conv)) return null;
+  const root = path.join(process.env.CURSOR_CONFIG_DIR || path.join(os.homedir(), '.cursor'), 'projects');
+  let folders = [];
+  try {
+    folders = await fsp.readdir(root);
+  } catch {
+    return null;
+  }
+  for (const folder of folders) {
+    const file = path.join(root, folder, 'agent-transcripts', conv, `${conv}.jsonl`);
+    if (!fs.existsSync(file)) continue;
+    const text = await readTail(file);
+    if (!text) return null;
+    const all = records(text);
+    const parts = [];
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (all[i].role === 'user') break;
+      if (all[i].role !== 'assistant') continue;
+      const content = isObj(all[i].message) && Array.isArray(all[i].message.content) ? all[i].message.content : [];
+      parts.unshift(...content.filter((c) => isObj(c) && c.type === 'text' && typeof c.text === 'string').map((c) => c.text));
+    }
+    return joinedOnce(parts);
+  }
+  return null;
+}
+
 /** Antigravity's: the planner's replies since the last USER_INPUT in its transcript. */
 function agyReply(text) {
   const all = records(text);
@@ -657,6 +688,11 @@ function createMcp(deps) {
       return text ? claudeReply(text) : null;
     }
     const file = engine.otherLog(t.id);
+    // Cursor's own transcript first (the chat's id is the hook log's file name), then the hooks' events.
+    if (t.kind === 'cursor' && file) {
+      const said = await cursorTranscript(path.parse(file).name);
+      if (said) return said;
+    }
     const text = file && (await readTail(file));
     if (!text) return null;
     return t.kind === 'codex' ? codexReply(text) : t.kind === 'cursor' ? cursorReply(text) : agyReply(text);
@@ -673,6 +709,13 @@ function createMcp(deps) {
    * Null when that one has no reply yet.
    */
   async function lastReplyForTab(tabId, chatSid) {
+    const r = await replyOfTab(tabId, chatSid);
+    return r ? r.text : null;
+  }
+
+  /** The same pick as lastReplyForTab, with which AI it is (claude, codex, agy, cursor) and whether it is working now: what
+   *  the speed reader needs ({ text, ai, busy }; text null with no reply, ai null with no AI to ask). */
+  async function replyOfTab(tabId, chatSid) {
     if (typeof tabId !== 'string' || !tabId) return null;
     // A conversation's id only (the engine's SID): it becomes part of a file's name.
     const sid = typeof chatSid === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(chatSid) ? chatSid : null;
@@ -680,11 +723,12 @@ function createMcp(deps) {
     const claude = here.filter((b) => !b.ai).sort((a, b) => (b.id === sid) - (a.id === sid));
     const pick = claude[0] || here.find((b) => b.ai) || (sid ? { id: sid, ai: false } : null);
     if (!pick) return null;
+    const kind = kindOf(pick);
+    let text = null;
     try {
-      return (await lastReply({ id: pick.id, kind: kindOf(pick) })) || null;
-    } catch {
-      return null;
-    }
+      text = (await lastReply({ id: pick.id, kind })) || null;
+    } catch {}
+    return { text, ai: kind, busy: pick.status === 'busy' };
   }
 
   async function terminalTail(t, lines) {
@@ -1282,6 +1326,10 @@ function createMcp(deps) {
         { label: text, enabled: false },
         { type: 'separator' },
         { label: require('./i18n').t('system.mcp.tray.off'), click: () => setMode('off') },
+        // The app's own way out that ends the background sessions too (main.js quitEndingAll), as File has it.
+        ...(typeof deps.quitEndingAll === 'function'
+          ? [{ type: 'separator' }, { label: require('./i18n').t('menu.quitEndAll'), click: () => deps.quitEndingAll() }]
+          : []),
       ]));
     } catch (e) {
       console.error('mcp: no tray icon:', e.message);
@@ -1558,6 +1606,7 @@ function createMcp(deps) {
     handle,
     push,
     lastReplyForTab,
+    replyOfTab,
     /** notesai.js's switch, when it isn't given to createMcp. */
     setNotesAccess(fn) {
       if (typeof fn === 'function') notesAccess = fn;

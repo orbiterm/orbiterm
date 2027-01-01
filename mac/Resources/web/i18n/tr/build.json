@@ -32,6 +32,7 @@
   "person.merged_one": "Daha önce {count} görevi merge edildi",
   "person.merged_other": "Daha önce {count} görevi merge edildi",
   "person.first": "İlk görevi",
+  "person.profile": "{name} profilini aç",
   "card.updated": "Güncellendi",
   "card.open_one": "{size} · {count} kişi istiyor",
   "card.open_other": "{size} · {count} kişi istiyor",

@@ -34,6 +34,8 @@ enum Shortcuts {
         // The header's env button: the env files under the terminal's folder (EnvView.swift).
         Action(id: "envFiles", group: "chats", combo: "shift+cmd+e"),
         Action(id: "copyReply", group: "chats", combo: "shift+cmd+c"),
+        // Speed reading (RSVP) of the last reply, over the pane (SpeedReader.swift); Safari's Reader key.
+        Action(id: "speedRead", group: "chats", combo: "shift+cmd+r"),
         Action(id: "closePane", group: "chats", combo: "cmd+w"),
         Action(id: "closeWindow", group: "chats", combo: "shift+cmd+w"),
         Action(id: "undoClose", group: "chats", combo: "shift+cmd+t"),

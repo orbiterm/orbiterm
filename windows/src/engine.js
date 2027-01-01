@@ -22,6 +22,7 @@ const { createCodexHooks, codexSession } = require('./codexhooks');
 const { createCursorHooks } = require('./cursorhooks');
 const { readCursorUsage } = require('./cursorusage');
 const { isCodexLogIn } = require('./chattrash');
+const { commandFiles } = require('./shellfiles');
 
 const HOME = os.homedir();
 const WIN = process.platform === 'win32';
@@ -385,10 +386,63 @@ function codexOk(output) {
   return !m || Number(m[1]) === 0;
 }
 
-// The files a Codex patch adds, changes or deletes ("*** Update File: C:\…"), for files.heat.
-function codexFiles(p) {
-  const input = typeof p.input === 'string' ? p.input : '';
-  return [...input.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$/gm)].map((m) => m[1]);
+// What a Codex call changes: the files its patches add, change, move or delete ("*** Update File: C:\…", relative ones
+// from the turn's folder), for files.heat, and what its shell commands write or delete (commandFiles). A call is a JSON
+// object ({"cmd": …, "workdir": …}, or "command" as a string or, older, a word list), a bare patch, or a script that calls
+// `tools.apply_patch(…)` and `tools.exec_command({cmd: …, workdir: …})`.
+function codexChanges(p, base) {
+  const text = typeof p.input === 'string' ? p.input : typeof p.arguments === 'string' ? p.arguments : '';
+  const files = [], shell = [];
+  if (!text) return { files, shell };
+  const absolute = (f, dir) => {
+    f = f.trim();
+    if (f.startsWith('~/') || f.startsWith('~\\')) f = path.join(HOME, f.slice(2));
+    return path.isAbsolute(f) ? path.normalize(f) : !dir ? f : path.resolve(dir, f);
+  };
+  // Only in a patch: a command that merely searches for "*** Update File: x" changes nothing. In a script the patch is a
+  // string: its line ends are `\n` there (a real one ends the name too, as a quote does), and a backslash is doubled. A
+  // bare patch (apply_patch's own input) is the text itself: C:\x\new.js and \\server\share stay as they are.
+  if (text.includes('*** Begin Patch')) {
+    const bare = text.trimStart().startsWith('*** Begin Patch');
+    for (const m of text.matchAll(/\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\n"]+)/g)) {
+      const name = (bare ? m[1] : m[1].split(/\\n(?=\*\*\*|@@|[+\- ]|$)/)[0].replace(/\\\\/g, '\\')).trim();
+      // A relative name with no folder to start from would be taken from the app's own folder: left out.
+      const file = name && absolute(name, base);
+      if (file && path.isAbsolute(file)) files.push(file);
+    }
+  }
+  let j = null;
+  try {
+    j = JSON.parse(text);
+  } catch {}
+  if (isObj(j)) {
+    let command = typeof j.cmd === 'string' ? j.cmd : typeof j.command === 'string' ? j.command : '';
+    if (Array.isArray(j.command) && j.command.length && j.command.every((x) => typeof x === 'string')) {
+      // `["bash", "-lc", "…"]` and `["powershell.exe", "-Command", "…"]` run a script; anything else is one command and
+      // its words (quoted: a patch's lines are no commands).
+      const parts = j.command, flag = parts.length >= 3 ? parts[parts.length - 2] : '';
+      command = /^-(?:[a-z]*c|command)$/i.test(flag) ? parts[parts.length - 1] : parts.map((x) => `'${x.replace(/'/g, "'\\''")}'`).join(' ');
+    }
+    const dir = typeof j.workdir === 'string' && j.workdir ? absolute(j.workdir, base) : base;
+    if (command) shell.push(...commandFiles(command, dir));
+  } else {
+    const string = (re, chunk) => {
+      const m = re.exec(chunk);
+      if (!m) return null;
+      try {
+        return JSON.parse(`"${m[1]}"`);
+      } catch {
+        return m[1];
+      }
+    };
+    for (const chunk of text.split('exec_command(').slice(1)) {
+      const command = string(/"?cmd"?\s*:\s*"((?:[^"\\]|\\.)*)"/, chunk);
+      if (command == null) continue;
+      const workdir = string(/"?workdir"?\s*:\s*"((?:[^"\\]|\\.)*)"/, chunk);
+      shell.push(...commandFiles(command, workdir ? absolute(workdir, base) : base));
+    }
+  }
+  return { files, shell };
 }
 
 // ---------- Cursor (cursor-agent) ----------
@@ -811,6 +865,13 @@ const AGY_LABEL_KEYS = ['CommandLine', 'Command', 'command', 'Query', 'query', '
 // The file a call reads or edits, for files.heat.
 const AGY_FILE_KEYS = ['AbsolutePath', 'TargetFile', 'File', 'FilePath', 'Path', 'path'];
 
+// The shell command of an Antigravity call, for the files it writes or deletes (commandFiles).
+function agyCommand(call, kind) {
+  if (kind !== 'bash' || !call || call.name !== 'run_command') return null;
+  const v = agyArg(((call && call.args) || {}).CommandLine);
+  return v || null;
+}
+
 function agyFile(call, kind) {
   if (kind !== 'read' && kind !== 'edit') return null;
   const args = (call && call.args) || {};
@@ -897,7 +958,7 @@ function agyLog(file, mtime, id) {
       log.usage.push({ key: `agy:${id}:${idx}:tok`, ts, i: Number(j.input_tokens) || 0, o: Number(j.output_tokens) || 0, r: Number(j.cache_read_tokens) || 0 });
       calls.forEach((call, k) => {
         const p = agyTool(call, ts);
-        log.calls.push({ key: `agy:${id}:${idx}:${k}`, p, file: agyFile(call, p.c), ts });
+        log.calls.push({ key: `agy:${id}:${idx}:${k}`, p, file: agyFile(call, p.c), command: agyCommand(call, p.c), ts });
       });
     } else if (log.plan && !['USER_INPUT', 'SYSTEM_MESSAGE'].includes(j.type) && ['DONE', 'ERROR', 'CANCELED'].includes(j.status)) {
       // A tool's own step, right after the reply that called it.
@@ -908,12 +969,24 @@ function agyLog(file, mtime, id) {
   return log;
 }
 
-// The newest unclaimed Codex log of the last week begun in `cwd` and written since `since` (ms). One live process owns
-// one rollout; otherwise two Codex terminals in the same folder both follow whichever rollout was written last.
-function codexLog(cwd, since, excluding = new Set()) {
+// A path as Codex keeps it on Windows (its database and its logs' session_meta), without the \\?\ it puts before a
+// folder's (not a log's).
+const plainPath = (p) => String(p || '').replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+
+// The newest unclaimed Codex log of the last week begun in `cwd` and written since `since` (ms), and `saved`: the logs of the
+// folder's saved conversations (Codex's history, scanCodexHistory), which `codex resume` of an older one writes on in its
+// log of that day (the Mac's RadarEngine.codexLog(…, saved:)). One live process owns one rollout; otherwise two Codex
+// terminals in the same folder both follow whichever rollout was written last.
+function codexLog(cwd, since, excluding = new Set(), saved = []) {
   const root = path.join(process.env.CODEX_HOME || path.join(HOME, '.codex'), 'sessions');
-  const same = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+  // Codex writes the log's cwd with \\?\ before it on Windows; the process's own folder has none. An empty one is no
+  // folder (path.resolve would make it this app's own).
+  const same = (a, b) => {
+    const x = plainPath(a), y = plainPath(b);
+    return !!x && !!y && path.resolve(x).toLowerCase() === path.resolve(y).toLowerCase();
+  };
   let found = null;
+  const files = [];
   for (let back = 0; back < 7; back++) {
     const d = new Date(Date.now() - back * 86_400_000);
     const dir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
@@ -923,36 +996,34 @@ function codexLog(cwd, since, excluding = new Set()) {
     } catch {
       continue;
     }
-    for (const name of names) {
-      if (!name.endsWith('.jsonl')) continue;
-      const file = path.join(dir, name);
-      if (excluding.has(file)) continue;
-      let st;
-      try {
-        st = fs.statSync(file);
-      } catch {
-        continue;
-      }
-      if (st.mtimeMs < since - 5000) continue;
-      try {
-        const fd = fs.openSync(file, 'r');
-        const head = Buffer.alloc(Math.min(st.size, 64 << 10));
-        fs.readSync(fd, head, 0, head.length, 0);
-        fs.closeSync(fd);
-        const meta = JSON.parse(head.toString('utf8').split('\n')[0]);
-        if (meta && meta.payload && meta.payload.cwd && same(meta.payload.cwd, cwd)) {
-          const created = parseISO(meta.timestamp) || st.mtimeMs;
-          const score = Math.abs(created - since);
-          if (!found || score < found.score || (score === found.score && st.mtimeMs > found.mtime)) found = { file, score, mtime: st.mtimeMs };
-        }
-      } catch {}
+    for (const name of names) if (name.endsWith('.jsonl')) files.push(path.join(dir, name));
+  }
+  const listed = new Set(files);
+  for (const file of saved) if (typeof file === 'string' && file && !listed.has(file)) files.push(file);
+  for (const file of files) {
+    if (excluding.has(file)) continue;
+    let st;
+    try {
+      st = fs.statSync(file);
+    } catch {
+      continue;
     }
+    if (st.mtimeMs < since - 5000) continue;
+    try {
+      const fd = fs.openSync(file, 'r');
+      const head = Buffer.alloc(Math.min(st.size, 64 << 10));
+      fs.readSync(fd, head, 0, head.length, 0);
+      fs.closeSync(fd);
+      const meta = JSON.parse(head.toString('utf8').split('\n')[0]);
+      if (meta && meta.payload && meta.payload.cwd && same(meta.payload.cwd, cwd)) {
+        const created = parseISO(meta.timestamp) || st.mtimeMs;
+        const score = Math.abs(created - since);
+        if (!found || score < found.score || (score === found.score && st.mtimeMs > found.mtime)) found = { file, score, mtime: st.mtimeMs };
+      }
+    } catch {}
   }
   return found ? found.file : null;
 }
-
-// A path as Codex keeps it in its database on Windows, without the \\?\ it puts before some (a folder's, not a log's).
-const plainPath = (p) => String(p || '').replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
 
 // The conversation another AI tool's process is in, when the tool keeps them: Antigravity's own, and a Codex's is its
 // log's, so the chats list shows a running one once, as that saved conversation.
@@ -1610,6 +1681,8 @@ class Session extends Track {
     this.name = ''; this.title = ''; this.lastPrompt = ''; this.cwd = ''; this.branch = ''; this.effort = '';
     this.live = false;
     this.reg = null;
+    // Its registry entry has no status (statusOf goes by the transcript instead).
+    this.statusless = false;
     this.waitingFor = null;
     this.statusSince = 0;
     this.pid = null;
@@ -1671,6 +1744,9 @@ function freshGlobals() {
     lastByCat: {},
     research: [], shells: [], ticker: [],
     files: new Map(),
+    // Files shell commands wrote, deleted or moved today (commandFiles), with the sessions that ran them: for Source
+    // Control only, not the files panel.
+    shellFiles: new Map(),
     minutes: new Map(), // minute -> { tools, tok, cost, cats }
     byModel: new Map(), // short model -> { model, priced, tokIn, tokOut, tokCr, tokCw, cost, calls }
     byProject: {}, // today's spend by project folder and model, for the spend ledger (ledger.js): cwd -> model -> totals
@@ -1681,6 +1757,22 @@ const LOGGED = new Set(['tool', 'prompt', 'say', 'sys']);
 const STATUS_ORDER = { waiting: 0, idle: 1, busy: 2, ended: 3 };
 const REG_FILE = /^\d+\.json$/;
 const SID = /^[A-Za-z0-9-]{8,64}$/;
+
+// Only the user's chats: Claude Code also registers background jobs and daemons (`kind`), pre-started spare processes and
+// sessions hosted inside another session.
+const isChatEntry = (j) => (str(j.kind) ?? 'interactive') === 'interactive' && j.spare !== true && !str(j.hostSessionId);
+
+// Why no chat is live, from one poll's counts of the registry folders (pollRegistry): the page says it under "no live
+// Claude Code session". Null when a chat is live, one is still being matched to the process list, or nothing points
+// anywhere.
+function liveHint(r) {
+  if (!r || r.live > 0 || r.pending > 0) return null;
+  if (!r.folders) return 'noFolder';
+  if (!r.files) return 'noEntries';
+  if (r.otherLive > 0) return 'notInteractive';
+  if (r.dead > 0) return 'notRunning';
+  return null;
+}
 
 function report(e) {
   console.error('engine:', e && e.stack ? e.stack : e);
@@ -1893,6 +1985,13 @@ class RadarEngine {
     for (const F of this.G.files.values()) {
       if (F.w > 0 && path.isAbsolute(F.p)) out[F.p] = [...new Set([...F.editors.values()].map((e) => e.s))];
     }
+    return out;
+  }
+
+  // The files shell commands wrote, deleted or moved today, with the sessions that ran them (for Source Control).
+  shellWritten() {
+    const out = {};
+    for (const [file, ids] of this.G.shellFiles) out[file] = [...ids];
     return out;
   }
 
@@ -3022,7 +3121,7 @@ class RadarEngine {
     for (const b of content) {
       switch (b.type) {
         case 'tool_use':
-          this.onToolUse(b, S, A, ts, today);
+          this.onToolUse(b, S, A, ts, today, typeof rec.cwd === 'string' && rec.cwd ? rec.cwd : S.cwd);
           break;
         case 'text':
           if (typeof b.text === 'string' && b.text.trim()) this.emit(this.ev('say', ts, S, A, { l: clip(redact(b.text), 160) }), today);
@@ -3034,7 +3133,7 @@ class RadarEngine {
     }
   }
 
-  onToolUse(b, S, A, ts, today) {
+  onToolUse(b, S, A, ts, today, cwd = '') {
     const actor = A || S;
     const name = typeof b.name === 'string' ? b.name : '?';
     const id = typeof b.id === 'string' ? b.id : randomUUID();
@@ -3093,10 +3192,26 @@ class RadarEngine {
       }
     }
     if (sm.file !== undefined) this.touchFile(sm.file, name, S, A, ts);
+    // The record's own folder, not the session's first: the shell may have moved on (cd).
+    if ((name === 'Bash' || name === 'PowerShell') && isObj(b.input) && typeof b.input.command === 'string') this.touchShell(S.id, () => commandFiles(b.input.command, cwd));
     if ((name === 'Agent' || name === 'Task') && isObj(b.input)) {
       this.agentHints.set(id, { desc: clip(str(b.input.description), 70), type: str(b.input.subagent_type) ?? '' });
     }
     this.emit(this.ev('tool', ts, S, A, { id, n: name, c, l: sm.label }), today);
+  }
+
+  // Files a shell command wrote, deleted or moved: their repos are listed in Source Control (git.js) when they have changes.
+  touchShell(sid, files) {
+    const list = typeof files === 'function' ? files() : files;
+    const map = this.G.shellFiles;
+    for (const f of list || []) {
+      let ids = map.get(f);
+      if (!ids) {
+        if (map.size >= 3000) break;
+        map.set(f, (ids = []));
+      }
+      if (!ids.includes(sid)) ids.push(sid);
+    }
   }
 
   touchFile(fp, name, S, A, ts) {
@@ -3443,6 +3558,9 @@ class RadarEngine {
   pollRegistry() {
     const seen = new Set();
     const present = new Set();
+    // What the folders held, for liveHint: readable folders, registry files, other kinds with a live process, chats whose
+    // process has ended, chats still being matched to the process list, live chats.
+    const stats = { folders: 0, files: 0, otherLive: 0, dead: 0, pending: 0, live: 0 };
     // Each real registry folder once: two accounts whose folders lead to one place (a link) are not read twice.
     const regs = new Set();
     const acc = this.accounts && this.accounts.multiple() ? this.accounts.dirs() : [{ id: '', dir: null }];
@@ -3455,8 +3573,9 @@ class RadarEngine {
       } catch {}
       if (regs.has(real.toLowerCase())) continue;
       regs.add(real.toLowerCase());
-      this.pollRegistryOf(id, registry, seen, present);
+      this.pollRegistryOf(id, registry, seen, present, stats);
     }
+    this.regStats = stats;
     for (const n of this.regCache.keys()) if (!present.has(n)) this.regCache.delete(n);
     const entries = new Set([...this.regCache.values()].map((c) => `${c.pid}:${c.procStart}`));
     for (const key of this.verified.keys()) if (!entries.has(key)) this.verified.delete(key);
@@ -3473,13 +3592,15 @@ class RadarEngine {
 
   // One account's registry folder: its files are known by the account too (the same pid can't be in two, but the cache is
   // kept apart all the same).
-  pollRegistryOf(account, registryDir, seen, present) {
+  pollRegistryOf(account, registryDir, seen, present, stats) {
     let names = [];
     try {
       names = fs.readdirSync(registryDir);
+      stats.folders++;
     } catch {}
     for (const fname of names) {
       if (!REG_FILE.test(fname)) continue;
+      stats.files++;
       const n = `${account}/${fname}`;
       present.add(n);
       const file = path.join(registryDir, fname);
@@ -3491,7 +3612,16 @@ class RadarEngine {
       }
       const cached = this.regCache.get(n);
       if (cached && cached.mtime === st.mtimeMs) {
-        if (!cached.chat || !this.running(cached.pid, cached.procStart)) continue;
+        if (!cached.chat) {
+          if (alive(cached.pid)) stats.otherLive++;
+          continue;
+        }
+        if (!this.running(cached.pid, cached.procStart)) {
+          // One still being matched to the process list isn't ended: no hint for that moment.
+          if (this.checking.has(`${cached.pid}:${cached.procStart}`)) stats.pending++;
+          else stats.dead++;
+          continue;
+        }
         seen.add(cached.sid);
         const S = this.sessions.get(cached.sid);
         const owner = S ? S.pid : null;
@@ -3500,6 +3630,7 @@ class RadarEngine {
             S.pending.clear();
             this.stateDirty = true;
           }
+          stats.live++;
           continue;
         }
         // The process that carried this chat is gone; this one holds the same conversation: read it again.
@@ -3516,9 +3647,7 @@ class RadarEngine {
       if (!isObj(j) || typeof j.sessionId !== 'string' || typeof j.pid !== 'number') continue;
       const sid = j.sessionId;
       const pid = Math.trunc(j.pid);
-      // Only the user's chats: Claude Code also registers background jobs and daemons (`kind`), pre-started spare
-      // processes and sessions hosted inside another session.
-      const chat = (str(j.kind) ?? 'interactive') === 'interactive' && j.spare !== true && !str(j.hostSessionId);
+      const chat = isChatEntry(j);
       // Same process, new session id: Claude moved this chat on (e.g. after compacting), not a new chat.
       if (cached && cached.pid === pid && cached.sid !== sid && chat) {
         const old = this.sessions.get(cached.sid);
@@ -3527,7 +3656,16 @@ class RadarEngine {
       // When this Claude's process started (a Windows FILETIME): see `verified`.
       const procStart = WIN && typeof j.procStart === 'string' && /^\d+$/.test(j.procStart) ? j.procStart : null;
       this.regCache.set(n, { mtime: st.mtimeMs, sid, pid, chat, procStart });
-      if (!chat || !this.running(pid, procStart)) continue;
+      if (!chat) {
+        if (alive(pid)) stats.otherLive++;
+        continue;
+      }
+      if (!this.running(pid, procStart)) {
+        if (this.checking.has(`${pid}:${procStart}`)) stats.pending++;
+        else stats.dead++;
+        continue;
+      }
+      stats.live++;
       seen.add(sid);
       const S = this.session(sid);
       // A second live process on this conversation that was updated earlier doesn't take the card over.
@@ -3541,8 +3679,9 @@ class RadarEngine {
       S.endedAt = 0;
       S.pid = pid;
       if (typeof j.name === 'string') S.name = j.name;
-      // A file without a status says nothing about work: idle until Claude says busy (its transcript still shows real
-      // work as it comes).
+      // A file without a status (a Claude Code that doesn't write one) says nothing about work: its transcript does
+      // (statusOf), as for a chat the registry doesn't list.
+      S.statusless = str(j.status) === undefined;
       S.reg = str(j.status) ?? 'idle';
       S.waitingFor = str(j.waitingFor) ?? null;
       S.statusSince = typeof j.statusUpdatedAt === 'number' ? j.statusUpdatedAt : typeof j.updatedAt === 'number' ? j.updatedAt : S.statusSince;
@@ -3850,7 +3989,7 @@ class RadarEngine {
   }
 
   // A tool call (`p`: { n, c, l } as agyTool and codexCall make it), on `file` if it reads or edits one.
-  otherTool(O, key, p, ts, file, A = null) {
+  otherTool(O, key, p, ts, file, A = null, shell = null) {
     if (!(ts >= this.day0) || this.otherCalls.has(key) && O.counted.has(key)) return;
     const c = p.c ?? 'plan';
     if (!O.counted.has(key)) {
@@ -3884,6 +4023,8 @@ class RadarEngine {
       this.ringPush(G.shells, r, 40);
     }
     for (const f of Array.isArray(file) ? file : file ? [file] : []) this.touchFile(f, c === 'read' ? 'Read' : 'Edit', O, A, ts);
+    // The files its shell command changes: worked out only for a call not seen yet (a subagent's log is read again whole).
+    if (shell) this.touchShell(O.id, shell);
     this.emit(this.ev('tool', ts, O, A, { id: key, n: p.n, c, l: p.l }), true);
   }
 
@@ -4034,7 +4175,20 @@ class RadarEngine {
       const summaryOpen = /_(RUNNING|BUSY|CANCELING)$/.test(row.status || '');
       const stepsActive = !!(steps && steps.active);
       let open = summaryOpen || stepsActive || !!O.transcriptOpen || !!(O.runningBgTasks && O.runningBgTasks.size);
-      const turn = this.agyTurns.get(O.id);
+      let turn = this.agyTurns.get(O.id);
+      // Antigravity 1.5.26 logs nothing when a turn ends (no doRefreshQuota): the turn its log began is over once its
+      // summary went back to IDLE after the message was sent, and the transcript has that message and nothing open after
+      // it. An IDLE written before the send (its CLI ignores that one too) or a transcript without the message yet ends
+      // nothing. A turn it woke up for by itself (`[Sonar]`, a background task done) has no message of the user's: there
+      // the transcript's SYSTEM_MESSAGE the wake-up brings stands for it.
+      const began = turn && turn.wake ? O.wakeAt : O.turnStart;
+      if (turn && turn.working === true && /_IDLE$/.test(row.status || '') && !open && (began || 0) >= turn.since - 2000) {
+        const idleAt = parseISO(row.last_modified_time);
+        if (idleAt > turn.since) {
+          turn = { working: false, since: idleAt, conversation: turn.conversation };
+          this.agyTurns.set(O.id, turn);
+        }
+      }
       if (turn && turn.working === true) open = true;
       else if (turn && turn.working === false && Date.now() - turn.since >= 700) {
         // Its CLI is back at its prompt (a declined tool's ERROR or a background step's RUNNING in the transcript say
@@ -4191,7 +4345,7 @@ class RadarEngine {
       if ((m = /Sending user message to conversation ([^\s(]+)/.exec(line))) {
         turn = { working: true, since: at, conversation: m[1] };
       } else if (line.includes('[Sonar] Resolved active tags') && turn.working !== true) {
-        turn = { working: true, since: at, conversation: turn.conversation };
+        turn = { working: true, since: at, conversation: turn.conversation, wake: true };
       } else if ((m = /Surfacing tool confirmation: "([^"]*)"(?:.*? at step (\d+))?/.exec(line))) {
         c.pending = { step: m[2] != null ? Number(m[2]) : -1, tool: m[1], since: at };
       } else if ((m = /Surfacing ask_question at step (\d+)/.exec(line))) {
@@ -4229,6 +4383,7 @@ class RadarEngine {
       O.plan = null;
       O.transcriptOpen = false;
       O.userStepIdx = 0;
+      O.wakeAt = 0;
       O.runningBgTasks = new Set();
     }
     O.runningBgTasks = O.runningBgTasks || new Set();
@@ -4257,13 +4412,16 @@ class RadarEngine {
         O.transcriptOpen = calls.length > 0 || O.runningBgTasks.size > 0;
         calls.forEach((call, k) => {
           const p = agyTool(call, ts);
-          this.otherTool(O, `agy:${id}:${idx}:${k}`, p, ts, agyFile(call, p.c));
+          const command = agyCommand(call, p.c);
+          this.otherTool(O, `agy:${id}:${idx}:${k}`, p, ts, agyFile(call, p.c), null, command ? () => commandFiles(command, O.cwd) : null);
         });
       } else {
         if (j.type === 'SYSTEM_MESSAGE' && typeof j.content === 'string') {
           const m = /task-\d+/.exec(j.content);
           if (m) O.runningBgTasks.delete(m[0]);
           O.transcriptOpen = true;
+          // What a turn it wakes up for by itself begins with (readAntigravity).
+          O.wakeAt = ts;
         } else {
           if (step === 'RUNNING' && typeof j.content === 'string') {
             const m = /task-\d+/.exec(j.content);
@@ -4330,7 +4488,7 @@ class RadarEngine {
         // Its calls and tokens count as the session's, as a Claude subagent's do.
         const A = { id };
         for (const u of log.usage) this.otherTokens(O, u.key, u.ts, u.i, u.o, u.r);
-        for (const c of log.calls) this.otherTool(O, c.key, c.p, c.ts, c.file, A);
+        for (const c of log.calls) this.otherTool(O, c.key, c.p, c.ts, c.file, A, c.command ? () => commandFiles(c.command, O.cwd) : null);
         for (const r of log.results) this.otherResult(O, r.key, r.ok, r.ts, r.d, A);
       }
       if (!running && log.plan) this.closeAgyCalls(O, id, log.plan, root, { id });
@@ -4370,7 +4528,10 @@ class RadarEngine {
     if (!O.log && now - (O.logChecked || 0) > 30_000) {
       O.logChecked = now;
       const claimed = new Set([...this.others.values()].filter((x) => x !== O && x.endedAt === 0 && x.log).map((x) => x.log));
-      const found = codexLog(cwd, started, claimed);
+      // A saved conversation resumed here keeps writing its old log, which may sit in a day older than a week.
+      const folder = path.resolve(plainPath(cwd)).toLowerCase();
+      const saved = [...this.history.values()].filter((h) => h.tool === 'codex' && h.cwd && path.resolve(h.cwd).toLowerCase() === folder).map((h) => h.path);
+      const found = codexLog(cwd, started, claimed, saved);
       if (found) {
         O.log = found;
         O.logOffset = 0;
@@ -4450,9 +4611,11 @@ class RadarEngine {
         } else if (p.type === 'thread_settings_applied' && p.thread_settings && p.thread_settings.model) {
           O.model = String(p.thread_settings.model);
         }
-      } else if (j.type === 'turn_context' && typeof p.model === 'string' && p.model) {
+      } else if (j.type === 'session_meta' || j.type === 'turn_context') {
+        // The folder its latest turn runs in, which a patch's relative file names are from.
+        if (typeof p.cwd === 'string' && p.cwd) O.codexCwd = p.cwd;
         // Older Codex logs give the model with every turn instead.
-        O.model = p.model;
+        if (j.type === 'turn_context' && typeof p.model === 'string' && p.model) O.model = p.model;
       } else if (j.type === 'response_item' && typeof p.type === 'string') {
         const key = `codex:${p.call_id || at}`;
         if (p.type.endsWith('_call_output')) {
@@ -4469,7 +4632,11 @@ class RadarEngine {
         } else if (p.type.endsWith('_call')) {
           const call = codexCall(p.name || p.type, p, ts);
           O.call = { id: p.call_id || '', p: call };
-          this.otherTool(O, key, call, ts, call.c === 'edit' ? codexFiles(p) : null);
+          // Today's Codex runs its tools inside an `exec` script (tools.apply_patch, tools.exec_command): a patch or a
+          // command is looked for in any call, not only in one named for it.
+          // Only today's: a log's first read goes back up to 2 MB, and each call's arguments would be parsed for nothing.
+          const { files, shell } = ts >= this.day0 ? codexChanges(p, O.codexCwd || O.cwd) : { files: null, shell: null };
+          this.otherTool(O, key, call, ts, files, null, shell);
         }
       }
     }
@@ -4648,7 +4815,14 @@ class RadarEngine {
           this.cursorReadBecameEdit(O, key, old, call, file, A);
         } else {
           if (file && call.c === 'read') O.cursorFiles.set(key, file);
-          this.otherTool(O, key, call, ts, file, A);
+          // A shell call's command, from the folder the hook names (or the chat's).
+          let shell = null;
+          if (call.c === 'bash') {
+            const input = isObj(p.tool_input) ? p.tool_input : p;
+            const dir = ['working_directory', 'workdir', 'cwd'].map((k) => (typeof input[k] === 'string' && input[k] ? input[k] : typeof p[k] === 'string' ? p[k] : '')).find(Boolean) || O.cwd;
+            if (typeof input.command === 'string') shell = () => commandFiles(input.command, dir);
+          }
+          this.otherTool(O, key, call, ts, file, A, shell);
         }
         break;
       }
@@ -5006,7 +5180,11 @@ class RadarEngine {
     if (S.live) {
       switch (S.reg) {
         // "shell": Claude's turn is over and only a background shell (a server, a watcher) is still running.
-        case 'idle': case 'shell': return 'idle';
+        case 'shell': return 'idle';
+        // Idle as its registry entry says, or as one without a status reads: then a transcript written in the last
+        // 90 s is a chat at work (as for a chat the registry doesn't list, below), else idle. Without it a Claude Code
+        // that writes no status was never seen at work: no badge time, no Tokens board (main.js noteToolsAtWork).
+        case 'idle': return S.statusless && now - S.lastTs < 90_000 ? 'busy' : 'idle';
         case 'waiting': return 'waiting';
         default: return 'busy';
       }
@@ -5193,7 +5371,7 @@ class RadarEngine {
     sessionsToday += this.otherChatsToday.size;
     agentsToday += this.otherAgentsToday.size;
     const totals = {
-      live: list.filter((s) => s.live).length, sessionsToday, agentsToday,
+      live: list.filter((s) => s.live).length, liveHint: liveHint(this.regStats), sessionsToday, agentsToday,
       runningAgents, cost: G.cost, saved: G.saved,
       tok: { in: G.tokIn, out: G.tokOut, cr: G.tokCr, cw: G.tokCw },
       tools: G.tools, errors: G.errors, web: G.web, prompts: G.prompts,
@@ -5330,6 +5508,7 @@ function createEngine(opts = {}) {
     gitSources: () => e.gitSources(),
     gitSessions: () => e.gitSessions(),
     written: () => e.written(),
+    shellWritten: () => e.shellWritten(),
     live: () => e.live(),
     setOthers: (list, usage) => e.setOthers(list, usage),
     sessionCwd: (sessionId) => e.sessionCwd(sessionId),
@@ -5352,4 +5531,4 @@ function createEngine(opts = {}) {
 }
 
 // redact and clip go to the local MCP server too: mcpshared.js's redactMore masks on top of redact, as Support.swift's does.
-module.exports = { createEngine, redact, clip, renamedAt };
+module.exports = { createEngine, redact, clip, renamedAt, codexLog, isChatEntry, liveHint };

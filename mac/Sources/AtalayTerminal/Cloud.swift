@@ -759,7 +759,9 @@ final class Cloud {
     func liveURL(ticket: String) -> URL {
         var c = URLComponents(url: base.appendingPathComponent("v1/live"), resolvingAgainstBaseURL: false)!
         c.scheme = base.scheme == "https" ? "wss" : "ws"
-        c.queryItems = [URLQueryItem(name: "ticket", value: ticket)]
+        // `hb`: this app says whether its user is away at once and again every 25 s (Social.ping), so the API takes it as
+        // away until it has and lets the line go when it falls quiet.
+        c.queryItems = [URLQueryItem(name: "ticket", value: ticket), URLQueryItem(name: "hb", value: "1")]
         return c.url!
     }
 
@@ -789,6 +791,11 @@ final class Cloud {
             var failure: [String: Any] = ["error": (json as? [String: Any])?["error"] as? String ?? "http_\(status)"]
             // A timed ban (403 feedback_banned) says until when; the page words it.
             if let until = (json as? [String: Any])?["until"] as? String { failure["until"] = until }
+            // A wait in seconds (429 too_frequent on a profile comment); the page counts it down.
+            if let wait = (json as? [String: Any])?["retryAfter"] as? NSNumber { failure["retryAfter"] = wait.doubleValue }
+            // A file too big for its kind (413 too_big) says which kind and its limit; the feedback window words it.
+            if let kind = (json as? [String: Any])?["kind"] as? String { failure["kind"] = kind }
+            if let limit = (json as? [String: Any])?["limit"] as? Int { failure["limit"] = limit }
             return failure
         } catch {
             return ["error": "offline"]
@@ -901,7 +908,10 @@ final class CloudBridge: NSObject, WKScriptMessageHandlerWithReply {
         // v1/orb/me: your ORB and its last moves (the API's orb.ts; social.js loadOrb). v1/wrapped: the season's Wrapped,
         // read only, and POST v1/wrapped/watched (the story was started; the API's wrapped.ts; wrapped.js).
         // v1/me/sanctions and v1/appeals: the restriction screen and its appeal (cloud.js).
-        let routes = ["v1/me/status", "v1/me/activity", "v1/me/leaderboard", "v1/me/profile", "v1/me/avatar", "v1/feedback", "v1/orb/me", "v1/wrapped", "v1/wrapped/watched", "v1/me/sanctions"]
+        let routes = ["v1/me/status", "v1/me/activity", "v1/me/leaderboard", "v1/me/profile", "v1/me/avatar", "v1/feedback", "v1/orb/me", "v1/wrapped", "v1/wrapped/watched", "v1/me/sanctions",
+                      // The shared env's list, for the invites (social.js loadEnvInvites): this exact route and nothing under it, so no
+                      // env value can reach a page (EnvSync.swift makes every other v1/env call itself).
+                      "v1/env/shares"]
         let trees = ["v1/social", "v1/friends", "v1/messages", "v1/leaderboard", "v1/notifications", "v1/roadmap", "v1/account", "v1/auth",
                      // The Roadmap's Build board (the API's build.ts; roadmap.js loadBuild).
                      "v1/build",
@@ -952,7 +962,9 @@ final class CloudBridge: NSObject, WKScriptMessageHandlerWithReply {
                 // endpoints, and the profile's links and picture (profile.js); the page never reaches anything else
                 // with the token.
                 let path = body["path"] as? String ?? ""
-                guard Self.pageMayCall(path) else {
+                // The shared env's list can be read by a page, never written.
+                let method = (body["method"] as? String ?? "GET").uppercased()
+                guard Self.pageMayCall(path), !(path.lowercased().hasPrefix("v1/env") && method != "GET") else {
                     replyHandler(["error": "bad_path"], nil)
                     return
                 }
@@ -991,6 +1003,19 @@ final class CloudBridge: NSObject, WKScriptMessageHandlerWithReply {
                 let font = main.terminalFont
                 replyHandler(["size": Double(font.size), "chosen": font.chosen, "family": TerminalFont.picked,
                               "current": TerminalFont.current, "usual": TerminalFont.usual, "iterm": ITermLook.current?.fontName != nil], nil)
+            // The speed reader's pace (SpeedReader.swift), for Settings sync: none while never set here, so the default
+            // isn't pushed as a change; a value from another computer goes to an open reader too.
+            case "readerWpm":
+                let d = UserDefaults.standard
+                if let n = body["wpm"] as? NSNumber {
+                    let v = n.intValue
+                    guard (25...2000).contains(v) else { return replyHandler(["ok": false], nil) }
+                    d.set(v, forKey: SpeedReaderModel.wpmKey)
+                    NotificationCenter.default.post(name: SpeedReaderModel.wpmChanged, object: nil)
+                    return replyHandler(["ok": true], nil)
+                }
+                let v = d.integer(forKey: SpeedReaderModel.wpmKey)
+                replyHandler(v == 0 ? [:] : ["wpm": v], nil)
             // The Mac's monospaced fonts, for Settings' list.
             case "terminalFonts":
                 replyHandler(["families": TerminalFont.families], nil)
@@ -1013,6 +1038,10 @@ final class CloudBridge: NSObject, WKScriptMessageHandlerWithReply {
                 default:
                     replyHandler(nil, "unknown op")
                 }
+            // Photos and videos sent with feedback (FeedbackFiles.swift): the dashboard's feedback window only.
+            case "fbkPick", "fbkReset", "fbkZone", "fbkSend", "fbkDrop":
+                guard fromDashboard else { return replyHandler(nil, "not this page") }
+                replyHandler(await FeedbackFiles.handle(body), nil)
             case "revealFile":
                 replyHandler(Self.reveal(path: body["path"] as? String ?? ""), nil)
             case "fetchImage":

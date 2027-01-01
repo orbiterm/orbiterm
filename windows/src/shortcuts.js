@@ -68,6 +68,9 @@ const ACTIONS = [
   { id: 'maximizePane', group: 'tabs', combo: 'ctrl+shift+return' },
   // No keys as it comes: the Mac's ⇧⌘C would be Ctrl+Shift+C here, which is Copy in a terminal.
   { id: 'copyReply', group: 'chats', combo: '' },
+  // Speed reading (RSVP) of the last reply over the pane (pages/reader.js), the Mac's ⇧⌘R (Safari's Reader key): Ctrl+Shift+R
+  // is free here (Ctrl+R is the dashboard's reload only; the menu has no reload item that takes Ctrl+Shift+R).
+  { id: 'speedRead', group: 'chats', combo: 'ctrl+shift+r' },
   // File › Create Pull Request… for the terminal window in front when it's in a worktree (worktreeship.js), the Mac's
   // ⇧⌘P (Conductor's key too). Merge and Delete have none: rare, and Delete shouldn't be a slip of the finger.
   { id: 'createPR', group: 'chats', combo: 'ctrl+shift+p' },
@@ -350,6 +353,8 @@ function createShortcuts({ settings, onChange }) {
       ring: combo('shortcutsWheel'),
       closePane: combo('closePane'),
       escClose: escCloses(),
+      // The speed reader's key as the user reads it, for its button's tooltip.
+      readLabel: label(combo('speedRead')),
     }),
     /** Settings › Shortcuts' requests (web/cloud.js) and the list of them all (web/cheatsheet.js). */
     async handle(body) {

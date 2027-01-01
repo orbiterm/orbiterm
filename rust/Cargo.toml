@@ -1,0 +1,97 @@
+# Orbiterm in Rust: one code base for the Mac and Windows. See README.md.
+[workspace]
+members = ["crates/*"]
+exclude = ["vendor"]
+resolver = "2"
+
+[workspace.package]
+version = "0.40.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+# UI
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["render-to-image"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit", "runtime_shaders"] }
+gpui_macos = { package = "gpui-pre-macos", version = "=0.3.14", features = ["render-to-image", "runtime_shaders"] }
+gpui_windows = { package = "gpui-pre-windows", version = "=0.3.14", features = ["render-to-image"] }
+gpui-base = { path = "vendor/gpui-kit/crates/base" }
+# Ours
+ghostty-sys = { path = "crates/ghostty-sys" }
+orbiterm-base = { path = "crates/orbiterm-base" }
+orbiterm-engine = { path = "crates/orbiterm-engine" }
+orbiterm-cloud = { path = "crates/orbiterm-cloud" }
+orbiterm-env = { path = "crates/orbiterm-env" }
+orbiterm-git = { path = "crates/orbiterm-git" }
+orbiterm-flame = { path = "crates/orbiterm-flame" }
+orbiterm-gpu = { path = "crates/orbiterm-gpu" }
+orbiterm-map = { path = "crates/orbiterm-map" }
+orbiterm-mascot = { path = "crates/orbiterm-mascot" }
+orbiterm-model = { path = "crates/orbiterm-model" }
+orbiterm-notes = { path = "crates/orbiterm-notes" }
+orbiterm-term = { path = "crates/orbiterm-term" }
+orbiterm-ui = { path = "crates/orbiterm-ui" }
+orbiterm-ui-community = { path = "crates/orbiterm-ui-community" }
+orbiterm-ui-env = { path = "crates/orbiterm-ui-env" }
+orbiterm-ui-git = { path = "crates/orbiterm-ui-git" }
+orbiterm-ui-messages = { path = "crates/orbiterm-ui-messages" }
+orbiterm-ui-moments = { path = "crates/orbiterm-ui-moments" }
+orbiterm-ui-notes = { path = "crates/orbiterm-ui-notes" }
+orbiterm-ui-overlay = { path = "crates/orbiterm-ui-overlay" }
+orbiterm-ui-profile = { path = "crates/orbiterm-ui-profile" }
+orbiterm-ui-settings = { path = "crates/orbiterm-ui-settings" }
+orbiterm-usage = { path = "crates/orbiterm-usage" }
+# Shared
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "6"
+fancy-regex = "0.19"
+hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+libc = "0.2"
+notify = "7"
+parking_lot = "0.12"
+portable-pty = "0.9"
+png = "0.17"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+smallvec = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ttf-parser = "0.25"
+tungstenite = { version = "0.26", features = ["rustls-tls-native-roots"] }
+unicode-bidi = "0.3.18"
+ureq = { version = "2.12", default-features = false, features = ["tls", "native-certs", "json", "gzip"] }
+uuid = { version = "1", features = ["v4"] }
+windows-sys = "0.61"
+
+[patch.crates-io]
+# Herdr's patched copies of GPUI (vendor/PATCHES-HERDR.md says what each patch does and when it can go).
+gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Made on the processor picture by picture: without this it can't keep up.
+[profile.dev.package.orbiterm-ui-moments]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+
+# Stripping a macOS proc-macro loses what rustc loads from it when --target is given.
+[profile.release.build-override]
+strip = "none"

@@ -260,6 +260,8 @@ window.Wrapped = (() => {
     const QW = 3.4;
 
     const personaBg = { marathon: '#ff5a3c', sunset: '#ff7a59', night: '#3b35c9', morning: '#ffd23f', steady: '#2ee6c5' }[D.persona.id] ?? C.amber;
+    // Text straight on that colour (the share poster): ink on the light ones, cream on night's deep blue, where ink reads at 2.4:1.
+    const personaFg = D.persona.id === 'night' ? C.cream : C.ink;
     const places = D.weeks.map((w) => w.place);
     const worst = Math.max(...places);
 
@@ -653,10 +655,12 @@ window.Wrapped = (() => {
       {
         dur: 4.5, layers: { pad: 1, bass: 1, arp: 1 }, cues: [[0.1, 'big']],
         render(ctx, t) {
-          ctx.fillStyle = C.ink; ctx.fillRect(0, 0, W, H);
+          // The two colours (and the planet in the band) run on past the frame: off screen in the story, they fill the
+          // margins when the share picture draws this card shrunk (renderSafe).
+          ctx.fillStyle = C.ink; ctx.fillRect(-W, -H, W * 3, H * 3);
           const bh = 800 * seg(t, 0, 0.6, ease.out3);
-          ctx.fillStyle = C.amber; ctx.fillRect(0, 0, W, bh);
-          ctx.save(); ctx.beginPath(); ctx.rect(0, 0, W, bh); ctx.clip();
+          ctx.fillStyle = C.amber; ctx.fillRect(-W, -H, W * 3, H + bh);
+          ctx.save(); ctx.beginPath(); ctx.rect(-W, -H, W * 3, H + bh); ctx.clip();
           ctx.fillStyle = 'rgba(217,72,15,0.35)'; ctx.beginPath(); ctx.arc(980, 640, 330 + S.level * 30, 0, Math.PI * 2); ctx.fill();
           ctx.strokeStyle = 'rgba(12,10,18,0.25)'; ctx.lineWidth = 8; ctx.beginPath(); ctx.ellipse(980, 640, 520, 110, -0.2, 0, Math.PI * 2); ctx.stroke();
           ctx.restore();
@@ -684,7 +688,7 @@ window.Wrapped = (() => {
     // nothing inside Instagram's top 250 px and bottom 340 px. Friends' names stay out of them.
     const A = D.attacks, all = D.activeDays === D.days.length, b = big(D.reasoning);
     const posters = [
-      { bg: C.ink, fg: C.cream, accent: C.amber, deco: 'planet', kicker: 'İLK SEZONUM', big: String(D.activeDays), unit: all ? 'gün, hiç ara vermeden' : "gün Orbiterm'de çalıştım", sub: `${dateLoc(D.joined)} başladım.` },
+      { bg: C.ink, fg: C.cream, accent: C.amber, deco: 'planet', noSeason: true, kicker: 'İLK SEZONUM', big: String(D.activeDays), unit: all ? 'gün, hiç ara vermeden' : "gün Orbiterm'de çalıştım", sub: `${dateLoc(D.joined)} başladım.` },
       { bg: C.amber, fg: C.ink, accent: C.ink, deco: 'rings', kicker: 'BU SEZON', big: nf.format(Math.round(D.hours)), unit: 'saat AI ile çalıştım', sub: `${D.community.people} kişi arasında ${D.community.rank}. oldum.` },
       { bg: C.coal, fg: C.cream, accent: C.amber, deco: 'flames', kicker: 'ALEVLİ GÜNLERİM', big: nf.format(D.fireDays), unit: '5 saati geçtiğim gün', sub: `En uzun günüm: ${fmt1(D.bestDay.hours)} saat` },
       { bg: C.violet, fg: C.cream, accent: C.gold, deco: 'bars', kicker: 'EN ÇOK ÇALIŞTIĞIM MODEL', big: D.topModel.name, bigSize: 230, unit: `token payı %${Math.round(D.topModel.share * 100)}`, sub: D.topEffort ? `${D.topEffort} effort` : '' },
@@ -695,7 +699,7 @@ window.Wrapped = (() => {
         sub: `${A.received} kez vuruldum · ${nf.format(Math.round(A.orbSpent))} ORB yaktım`,
         rows: [['EN ÇOK VURDUĞUM', A.topTarget, C.rose], ['BAŞ DÜŞMANIM', A.nemesis, C.ice]].filter((r) => r[1]),
       },
-      { bg: personaBg, fg: C.ink, accent: C.ink, deco: 'icon', kicker: 'ÇALIŞMA KİŞİLİĞİM', big: D.persona.name, bigSize: 170, unit: D.persona.line, sub: D.persona.detail },
+      { bg: personaBg, fg: personaFg, accent: personaFg, deco: 'icon', kicker: 'ÇALIŞMA KİŞİLİĞİM', big: D.persona.name, bigSize: 170, unit: D.persona.line, sub: D.persona.detail },
       { bg: C.lime, fg: C.ink, accent: C.ink, deco: 'ladder', kicker: 'RÜTBEM', big: D.rank, bigSize: 260, unit: `Seviye ${D.level} · ${D.badges.length} rozet`, sub: D.rank !== 'Academy Student' ? 'Academy Student olarak başladım.' : 'Yolun daha başındayım.' },
       null, // the summary card is already a share card
     ];
@@ -709,7 +713,8 @@ window.Wrapped = (() => {
     ctx.fillStyle = p.bg; ctx.fillRect(0, 0, W, H);
     posterDeco(ctx, p);
     txt(ctx, 'ORBITERM · ORBITED 2026', 540, 300, { size: 30, mono: true, color: p.accent, align: 'center' });
-    txt(ctx, 'İLK SEZON', 540, 350, { size: 24, mono: true, color: p.fg, align: 'center', alpha: 0.55 });
+    // the first card's kicker already says it
+    if (!p.noSeason) txt(ctx, 'İLK SEZON', 540, 350, { size: 24, mono: true, color: p.fg, align: 'center', alpha: 0.55 });
     const ky = p.kickerY ?? 730;
     txt(ctx, p.kicker, 540, ky, { size: 34, mono: true, color: p.accent, align: 'center' });
     // one line if it still reads big when shrunk to fit, else up to two lines
@@ -778,8 +783,13 @@ window.Wrapped = (() => {
       ctx.shadowBlur = 0; ship(ctx, 300, 520, 1.3, t);
     } else if (p.deco === 'icon') {
       ctx.strokeStyle = 'rgba(12,10,18,0.08)'; ctx.lineWidth = 4;
-      for (let i = 0; i < 9; i++) { ctx.beginPath(); ctx.arc(540, 520, 180 + i * 130, 0, Math.PI * 2); ctx.stroke(); }
-      ctx.translate(540, 520); ctx.scale(0.95, 0.95); personaIcon(ctx, D.persona.id, 0, 0, t, C.cream);
+      for (let i = 0; i < 9; i++) { ctx.beginPath(); ctx.arc(540, 540, 180 + i * 130, 0, Math.PI * 2); ctx.stroke(); }
+      // The badge as the story's flipped card shows it: the icon on a disc of the persona's colour, here inside a cream
+      // ring. (Drawn on cream, the moon, sun and their cut-outs were cream on cream: night was a plain white disc.) Small
+      // enough to clear "İLK SEZON" above and the kicker below.
+      ctx.translate(540, 540); ctx.scale(0.72, 0.72);
+      ctx.fillStyle = C.cream; ctx.beginPath(); ctx.arc(0, 0, 170, 0, Math.PI * 2); ctx.fill();
+      personaIcon(ctx, D.persona.id, 0, 0, t, p.bg);
     } else if (p.deco === 'ladder') {
       const cur = RANKS.indexOf(D.rank);
       ctx.strokeStyle = 'rgba(12,10,18,0.25)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(240, 520); ctx.lineTo(840, 520); ctx.stroke();
@@ -929,11 +939,18 @@ window.Wrapped = (() => {
   // Share: a story-shaped poster of the card (not a screenshot of it), previewed in a sheet, saved or copied as PNG. In
   // the app the picture goes through the same bridge as the share card (Cloud.swift on the Mac, src/sharecard.js on
   // Windows: `shareImage`, to Downloads or the clipboard); in a plain browser, a download link and the Clipboard API.
-  function drawShare(c, i) { const p = CARDS[i].poster; if (p) renderPoster(c, p); else renderCard(c, i, CARDS[i].dur); }
-  const bridge = () => window.webkit?.messageHandlers?.cloud || null;
+  function drawShare(c, i) { const p = CARDS[i].poster; if (p) renderPoster(c, p); else renderSafe(c, i); }
+  // A card that is its own share picture (the summary) is laid out edge to edge, and Instagram covers a story's top 250 px
+  // and bottom 340 px (the posters keep clear of them): shrunk into the part left clear, its colours filling the margins.
+  function renderSafe(c, i) { const s = 0.82; c.save(); c.translate((W * (1 - s)) / 2, 140); c.scale(s, s); renderCard(c, i, CARDS[i].dur); c.restore(); }
+  // Played live in the API's sandboxed frame (play.js), the story has neither the app's handlers (they answer only the app's
+  // own page) nor downloads or the clipboard: play.js's `OrbitedHost` hands the picture to the app's page instead (rShare).
+  const bridge = () => window.OrbitedHost || window.webkit?.messageHandlers?.cloud || null;
+  const framed = (() => { try { return window.top !== window; } catch { return true; } })();
   const png64 = (url) => url.slice(url.indexOf(',') + 1);
   let shUrl = '', shIdx = 0;
-  const shName = () => `orbiterm-orbited-${String((live && live.season) || 'season').replace(/[^A-Za-z0-9]/g, '') || 'season'}-${shIdx + 1}.png`;
+  const fileName = (season, n) => `orbiterm-orbited-${String(season || 'season').replace(/[^A-Za-z0-9]/g, '') || 'season'}-${n}.png`;
+  const shName = () => fileName(live && live.season, shIdx + 1);
   function openShare(i) {
     hold.sheet = true; shIdx = i; shNote.textContent = '';
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -950,6 +967,8 @@ window.Wrapped = (() => {
       shNote.textContent = r && r.ok ? 'İndirilenler klasörüne kaydedildi' : 'Kaydedilemedi, tekrar dene';
       return;
     }
+    // A frame with nobody to hand it to (an app from before OrbitedHost): its download goes nowhere, so it doesn't say saved.
+    if (framed) { shNote.textContent = 'Kaydedilemedi'; return; }
     const a = document.createElement('a'); a.href = shUrl; a.download = shName(); a.click(); shNote.textContent = 'İndirilenler klasörüne kaydedildi';
   }
   async function shCopy() {
@@ -1337,7 +1356,8 @@ window.Wrapped = (() => {
     f.setAttribute('allow', 'autoplay');
     f.setAttribute('referrerpolicy', 'no-referrer');
     f.title = 'Orbited';
-    rSend = () => { try { f.contentWindow.postMessage({ orbited: 1, type: 'data', season, data }, '*'); } catch {} };
+    // `share`: this page hands the story's Save / Copy on (rShare), so play.js may give it an OrbitedHost.
+    rSend = () => { try { f.contentWindow.postMessage({ orbited: 1, type: 'data', season, data, share: 1 }, '*'); } catch {} };
     f.addEventListener('load', rSend);
     f.src = live.story;
     rroot.appendChild(f);
@@ -1355,7 +1375,24 @@ window.Wrapped = (() => {
     else if (m.type === 'watched') { if (live && live.video && !live.srcVersion) live.srcVersion = Number(live.video.version) || 0; markWatched(); }
     else if (m.type === 'close') closeRemote();
     else if (m.type === 'failed') remoteFailed();
+    else if (m.type === 'share') rShare(m);
   });
+  // The story's share sheet, Save and Copy: the frame sends the PNG it drew and this page puts it through the same bridge
+  // as the bundled story's (shareImage: Downloads or the clipboard). Only a PNG (the bridge checks its bytes), the file
+  // named here (the card's number is all the frame's name gives), one at a time; the answer goes back to that frame.
+  let rSharing = false;
+  async function rShare(m) {
+    const frame = rFrame;
+    const reply = (ok) => { try { frame.contentWindow.postMessage({ orbited: 1, type: 'shared', id: m.id, ok }, '*'); } catch {} };
+    const h = window.webkit?.messageHandlers?.cloud;
+    const n = /^orbiterm-orbited-[A-Za-z0-9]{1,32}-([1-9][0-9]?)\.png$/.exec(typeof m.name === 'string' ? m.name : '');
+    if (rSharing || !h || (m.action !== 'save' && m.action !== 'copy') || typeof m.png !== 'string' || !n) return reply(false);
+    rSharing = true;
+    try {
+      const r = await h.postMessage({ type: 'shareImage', action: m.action, png: m.png, name: fileName(live && live.season, n[1]) }).catch(() => null);
+      reply(!!(r && r.ok));
+    } finally { rSharing = false; }
+  }
   addEventListener('keydown', (e) => { if (rOpen && e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeRemote(); } }, true);
   function dropRemote() { rOpen = false; rReady = false; clearTimeout(rT); rroot?.remove(); rroot = null; rFrame = null; rSend = null; }
   function closeRemote() {

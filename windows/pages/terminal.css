@@ -120,7 +120,7 @@ body.pane-split #hud { height: 20px; box-sizing: border-box; gap: 0; padding: 0 
   background: rgba(0, 0, 0, 0.28); box-shadow: none; font: 10.5px "Cascadia Mono", Consolas, monospace; }
 body.pane-split:not(.pane-off) #hud { border-color: rgba(var(--accent-rgb, 248, 128, 8), 0.6); background: rgba(var(--accent-rgb, 248, 128, 8), 0.16); }
 body.pane-split #hud::before { display: none; }
-body.pane-split #hud > :not(#dot):not(#acct):not(#title):not(#rename):not(#ctx):not(#counts):not(#copyreply):not(#envbtn):not(#star):not(#end):not(#copied):not(#announce) { display: none !important; }
+body.pane-split #hud > :not(#dot):not(#acct):not(#title):not(#rename):not(#ctx):not(#counts):not(#copyreply):not(#readbtn):not(#envbtn):not(#star):not(#end):not(#copied):not(#announce) { display: none !important; }
 body.pane-split #hud #dot { display: none; order: 0; width: 6px; height: 6px; margin-right: 5px; box-shadow: none; }
 body.pane-split #hud[data-dot="busy"] #dot, body.pane-split #hud[data-dot="waiting"] #dot { display: block; }
 body.pane-split #hud[data-dot="busy"] #dot { background: var(--accent, #f88008); }
@@ -147,11 +147,13 @@ body.pane-split #hud #ctx .bar span { box-shadow: none; }
 /* Its own buttons, side by side (Mac 2764fef): copy 18 px (an AI's pane only), env 26 px (30 with "•" for changes not saved),
    the star 18 px (a chat's only: outline, or filled amber), the × 16 px; borderless, no hover look, as the Mac's. They act
    for this pane (term:copyReply, its env view, term:favorite, term:end). */
-body.pane-split #hud :is(#copyreply, #envbtn, #star, #end), body.pane-split #hud :is(#copyreply, #envbtn, #star, #end):hover {
+body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end), body.pane-split #hud :is(#copyreply, #readbtn, #envbtn, #star, #end):hover {
   flex: none; align-items: center; justify-content: center; margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none;
   letter-spacing: 0; text-align: center; text-transform: none; text-shadow: none; }
 body.pane-split #hud #copyreply, body.pane-split #hud #copyreply:hover { order: 5; width: 18px; height: 18px; color: var(--accent-soft, #ffb057); }
 body.pane-split #hud #copyreply svg { width: 11px; height: 11px; stroke-width: 1.7; }
+body.pane-split #hud #readbtn, body.pane-split #hud #readbtn:hover { order: 5; width: 30px; height: 18px; color: var(--accent-soft, #ffb057); font: 600 10px/18px "Cascadia Mono", Consolas, monospace; }
+body.pane-split #hud #readbtn[hidden] { display: none; }
 body.pane-split #hud #envbtn, body.pane-split #hud #envbtn:hover, body.pane-split #hud #envbtn.on { order: 6; width: 26px; height: 18px; color: var(--amber, #ffc040); font: 600 10px/18px "Cascadia Mono", Consolas, monospace; }
 body.pane-split #hud #envbtn.dirty { width: 30px; }
 body.pane-split #hud #envbtn.dirty::after { content: '\2022'; position: static; width: auto; height: auto; border-radius: 0; background: none; box-shadow: none; }

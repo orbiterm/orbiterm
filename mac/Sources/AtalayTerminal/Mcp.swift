@@ -994,12 +994,38 @@ enum McpReply {
         return joined(parts)
     }
 
-    /// Cursor's: its last `afterAgentResponse` text, from our hooks' event file of the conversation (CursorHooks).
+    /// Cursor's: what it wrote since the last prompt in its own transcript of the chat; without one, its last
+    /// `afterAgentResponse` text from our hooks' event file of the conversation (CursorHooks). The transcript first, as
+    /// the hooks miss a turn of `cursor-agent -p` and every turn from before they were set up.
     static func cursor(_ path: String) -> String? {
+        if let text = cursorTranscript(of: ((path as NSString).lastPathComponent as NSString).deletingPathExtension) { return text }
         // The newest reply only: one without text isn't skipped for an older one.
         for j in lines(path).reversed() where j["e"] as? String == "afterAgentResponse" {
             guard let text = (j["p"] as? [String: Any])?["text"] as? String else { return nil }
             return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+        }
+        return nil
+    }
+
+    /// The assistant's text after the last prompt in Cursor's transcript of chat `conv`
+    /// (~/.cursor/projects/<folder>/agent-transcripts/<chat id>/<chat id>.jsonl; tool results aren't in it).
+    private static func cursorTranscript(of conv: String) -> String? {
+        guard ChatTrash.isSessionId(conv) else { return nil }
+        let root = ChatTrash.cursorHome + "/projects", fm = FileManager.default
+        for folder in (try? fm.contentsOfDirectory(atPath: root)) ?? [] {
+            let file = "\(root)/\(folder)/agent-transcripts/\(conv)/\(conv).jsonl"
+            guard fm.fileExists(atPath: file) else { continue }
+            var parts: [String] = []
+            for j in lines(file).reversed() {
+                switch j["role"] as? String {
+                case "user": return joined(parts)
+                case "assistant":
+                    let content = (j["message"] as? [String: Any])?["content"] as? [[String: Any]] ?? []
+                    parts.insert(contentsOf: content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }, at: 0)
+                default: break
+                }
+            }
+            return joined(parts)
         }
         return nil
     }

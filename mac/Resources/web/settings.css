@@ -55,6 +55,8 @@ a.st-ln { text-decoration: none; }
 .mn-settings .ks-esc-row .st-l { display: flex; flex-direction: column; gap: 3px; }
 .mn-settings .ks-esc-row .st-l small { display: block; color: var(--txt3); font-size: 0.78rem; line-height: 1.4; }
 .st-box:has(.dc-on:not([aria-checked="true"])) .st-sub { display: none; }
+/* comments shown to nobody: "who can comment" goes, nobody else can write then (comments.js) */
+.st-box:has(.cm-visible:not([aria-checked="true"])) .st-cmt-sub { display: none; }
 
 /* advanced: closed, and saying what's in it */
 .st-more { margin-top: 20px; }

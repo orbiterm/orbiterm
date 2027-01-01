@@ -745,6 +745,8 @@
     hudEl.dataset.dot = dot;
     hudEl.title = split && dot ? (dot === 'busy' ? tr('chat.win.dot.working') : tr('chat.win.dot.waiting')) : '';
     document.getElementById('copyreply').hidden = split ? !info.chat : info.canCopyReply !== true;
+    // The speed reader's button (reader.js) under the same rule, set here so the strip is fitted with it.
+    document.getElementById('readbtn').hidden = split ? !info.chat : info.canRead !== true;
     const star = document.getElementById('star');
     star.title = split ? (info.fav ? tr('chat.help.favRemove') : tr('chat.help.favAdd'))
       : info.fav ? tr('chat.star.on') : tr('chat.star.off');

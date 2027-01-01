@@ -184,6 +184,17 @@ window.Settings = (() => {
         row(T('settings.tkd'), T('settings.tkd.hint'), sw('tkd', t('settings.tkd.tip'), true), 'st-sub') +
         row(T('settings.bdg'), T('settings.bdg.hint'), sw('bdg', t('settings.bdg.tip'), true), 'st-sub')) +
       '<p class="st-note wp-note"></p>' +
+      // Comments on your profile (comments.js): who sees them (a switch: everyone, or only you), under it who can write (it
+      // goes while the switch is off: nobody else writes then), the notice, the bad-word mask, and who you blocked.
+      (window.Comments
+        ? group(T('settings.g.comments'),
+            row(T('settings.cmv'), T('settings.cmv.hint'), sw('cm-visible', t('settings.cmv.tip'), true)) +
+            row(T('settings.cmt'), T('settings.cmt.hint'),
+              `<span class="lb-seg ui-seg st-cmt-who" role="group" aria-label="${esc(t('settings.cmt.tip'))}"><button type="button" data-v="everyone" aria-pressed="false">${T('settings.cmt.everyone')}</button><button type="button" data-v="friends" aria-pressed="false">${T('settings.cmt.friends')}</button><button type="button" data-v="off" aria-pressed="false">${T('settings.cmt.off')}</button></span>`, 'st-sub st-cmt-sub') +
+            row(T('settings.cmtn'), T('settings.cmtn.hint'), sw('cm-notify', t('settings.cmtn.tip'), true)) +
+            row(T('settings.cmf'), T('settings.cmf.hint'), sw('cm-filter', t('settings.cmf.tip'), true)) +
+            row(T('settings.cmb'), T('settings.cmb.hint'), '', 'st-cmb') + '<div class="cm-blocks"></div>')
+        : '') +
       group(T('settings.g.friendsBoard'),
         row(T('settings.brd'), T('settings.brd.hint'), sw('brd', t('settings.brd.tip'), true)) +
         // Kept by the app on this computer, not by the API (Cloud.swift, the Windows app's cloud.js): off, no token counts
@@ -240,6 +251,11 @@ window.Settings = (() => {
       group(T('settings.g.updates'), '<div class="hk-info"></div>') +
       (pw
         ? group(T('settings.g.battery'), row(T('settings.power'), T('settings.power.hint', { threshold: pw.threshold, saver: pw.saver || 'Low Power Mode' }), sw('pwr-auto', t('settings.power.tip'), true)))
+        : '') +
+      // The Windows app's session host (host.cs): whether its chats and terminals end when the app closes. Only where the
+      // app sends it (the Mac's sessions are screen's).
+      (window.__hostSessions
+        ? group(T('settings.g.sessions'), row(T('settings.sessions.endOnQuit'), T('settings.sessions.endOnQuit.hint'), sw('hs-end', t('settings.sessions.endOnQuit.tip'), window.__hostSessions.endOnQuit)))
         : '') +
       // Clean Up (cleanup.js, Cleanup.swift): what the line on the map does when the Mac runs low on memory, and when a chat counts as idle.
       // Only where the app answers (it sends its settings first). The Windows app lists no worktrees (yet).
@@ -480,6 +496,7 @@ window.Settings = (() => {
     paintTheme();
     paintMascot();
     window.WebPriv?.mountSettings(page);
+    window.Comments?.mountSettings(page);
   }
 
   // What takes the keys when Settings shows (cloud.js showTab): in Account the e-mail sign-in's field if it's open,

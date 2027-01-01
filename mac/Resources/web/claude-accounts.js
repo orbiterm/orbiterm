@@ -20,12 +20,18 @@
   let renaming = null;
   let menuFor = null;
   let watch = null;
+  let busy = false; // an add or a sign-in asked for and not answered yet: a second click doesn't ask again
 
   const claudePools = () => (typeof limitsByAI === 'function' ? limitsByAI() : []).filter((a) => a.tool === 'Claude Code');
   const left = (w) => (typeof limitLeft === 'function' ? limitLeft(w) : null);
   const cls = (l) => (typeof limitClass === 'function' ? limitClass(l) : 'na');
   const when = (at, full) => (typeof resetAt === 'function' ? resetAt(at, full) : '');
   const hhmm = (ms) => I18N.fmtDate(new Date(ms), { hour: '2-digit', minute: '2-digit' });
+  // The "default" tag sits on the account new terminals open with. The Mac app says which one that is (`forNew`: the
+  // account picked last; a project with a pick of its own still opens with that one); an app that doesn't say it yet
+  // keeps the tag on Claude Code's own account, as before.
+  const remembers = () => !!(ACC && ACC.accounts && ACC.accounts.some((a) => a.forNew));
+  const tagged = (a) => (remembers() ? !!a.forNew : !!a.isDefault);
 
   async function load() {
     try {
@@ -109,7 +115,7 @@
     for (const { accs, pool } of blocks) {
       accs.forEach((a, i) => {
         const sub = [a.email, a.plan && t('accounts.plan', { plan: a.plan }), a.orgName].filter(Boolean).join(' · ');
-        html += `<div class="lp-acct"><div class="lp-top"><i class="ac" style="--ah:${E(a.hue)}">${E(a.initial)}</i><b>${E(a.label)}</b>${multi && a.isDefault ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</div>${sub ? `<div class="lp-sub">${E(sub)}</div>` : ''}`;
+        html += `<div class="lp-acct"><div class="lp-top"><i class="ac" style="--ah:${E(a.hue)}">${E(a.initial)}</i><b>${E(a.label)}</b>${multi && tagged(a) ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</div>${sub ? `<div class="lp-sub">${E(sub)}</div>` : ''}`;
         if (i === accs.length - 1) {
           const five = pool && windowRow(E(t('accounts.w.5h')), pool.fiveHour, t('accounts.w.5h.aria')), week = pool && windowRow(E(t('accounts.w.week')), pool.week, t('accounts.w.week.aria'));
           html += five || week ? five + week : `<div class="lp-sub">${E(t('accounts.noLimits'))}</div>`;
@@ -231,7 +237,7 @@
       }
       const sub = [a.email, a.plan, a.orgName].filter(Boolean).join(' · ') || (a.isDefault ? t('accounts.own') : t('accounts.notSignedIn'));
       // `note`: something the user should know about this account (Windows: its settings are a copy, no Developer Mode).
-      body += `<div class="hk-row st-row ac-row" data-id="${E(a.id)}"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}${a.isDefault && multi ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</b><small>${E(sub)}</small>${a.note ? `<small class="ac-note">${E(a.note)}</small>` : ''}</span>` +
+      body += `<div class="hk-row st-row ac-row" data-id="${E(a.id)}"><i class="ac lg" style="--ah:${E(a.hue)}">${E(a.initial)}</i><span class="st-l"><b>${E(a.label)}${tagged(a) && multi ? `<em class="st-tag">${E(t('accounts.default'))}</em>` : ''}</b><small>${E(sub)}</small>${a.note ? `<small class="ac-note">${E(a.note)}</small>` : ''}</span>` +
         (a.signedIn ? `<span class="ac-lim">${lim(poolOf(a))}</span>` : `<button type="button" class="st-btn ac-again" data-id="${E(a.id)}">${E(t('accounts.signIn'))}</button>`) +
         `<button type="button" class="st-btn ac-more" data-id="${E(a.id)}" aria-label="${E(t('accounts.more.aria', { name: a.label }))}" aria-haspopup="menu">•••</button></div>`;
     }
@@ -244,30 +250,48 @@
     } else {
       body += `<button type="button" class="hk-row st-row ac-add ac-open"><span class="st-l"><b>+ ${E(t(multi ? 'accounts.add.btn.many' : 'accounts.add.btn.one'))}</b><small>${E(t('accounts.add.btn.sub'))}</small></span></button>`;
     }
-    return `<section class="st-group st-accts"><h3 class="st-h">${E(t('accounts.group.title'))}</h3><div class="st-box">${body}</div>` +
-      `<p class="st-note">${E(t('accounts.group.note'))}</p></section>`;
+    // An add or a sign-in that failed after the form closed (or without it): under the box, which keeps its padding.
+    const err = !formOpen && formError ? `<p class="ac-err" role="alert">${E(formError)}</p>` : '';
+    return `<section class="st-group st-accts"><h3 class="st-h">${E(t('accounts.group.title'))}</h3><div class="st-box">${body}</div>${err}` +
+      `<p class="st-note">${E(t(remembers() ? 'accounts.group.note.last' : 'accounts.group.note'))}</p></section>`;
   }
 
   function bind(el) {
     const q = (s) => el.querySelector(s);
+    // Whether it went through. The answer can come after a repaint (the sign-in poll, Cancel): paint finds the group again.
     const act = async (msg) => {
+      let ok = true;
       try {
         ACC = await call(msg);
         formError = '';
       } catch (e) {
         formError = (e && e.message) || t('accounts.err.generic');
+        ok = false;
       }
       paint(el);
+      return ok;
     };
-    el.querySelectorAll('.ac-open').forEach((b) => (b.onclick = () => ((formOpen = true), paint(el), el.querySelector('.ac-name')?.focus())));
+    // An add or a sign-in: one at a time. On success the page asks for the sign-in's progress; on an error the focus goes
+    // back to the button that asked (`back`), and nothing repaints over the message.
+    const ask = async (msg, back) => {
+      if (busy) return;
+      busy = true;
+      try {
+        if (await act(msg)) poll();
+        else document.querySelector(`.mn-settings .st-accts ${back}`)?.focus();
+      } finally {
+        busy = false;
+      }
+    };
+    el.querySelectorAll('.ac-open').forEach((b) => (b.onclick = () => ((formOpen = true), (formError = ''), paint(el), document.querySelector('.mn-settings .ac-name')?.focus())));
     q('.ac-no') && (q('.ac-no').onclick = () => ((formOpen = false), (formError = ''), paint(el)));
     q('.ac-go') && (q('.ac-go').onclick = async () => {
       const label = q('.ac-name').value.trim();
       const hue = q('.sw i.on')?.dataset.h;
       if (!label) return ((formError = t('accounts.err.noName')), paint(el), el.querySelector('.ac-name')?.focus());
+      if (busy) return;
       formOpen = false;
-      await act({ type: 'add', label, hue });
-      poll(el);
+      await ask({ type: 'add', label, hue }, '.ac-open');
     });
     q('.ac-name') && (q('.ac-name').onkeydown = (e) => {
       // A block body: an on* handler that returns false cancels the key, and that would be every letter.
@@ -286,8 +310,8 @@
       };
     });
     el.querySelectorAll('.ac-cancel').forEach((b) => (b.onclick = () => act({ type: 'cancelSignIn', id: b.dataset.id })));
-    el.querySelectorAll('.ac-again').forEach((b) => (b.onclick = async () => (await act({ type: 'signIn', id: b.dataset.id }), poll(el))));
-    el.querySelectorAll('.ac-more').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), moreMenu(el, b))));
+    el.querySelectorAll('.ac-again').forEach((b) => (b.onclick = () => ask({ type: 'signIn', id: b.dataset.id }, `.ac-again[data-id="${CSS.escape(b.dataset.id)}"]`)));
+    el.querySelectorAll('.ac-more').forEach((b) => (b.onclick = (e) => (e.stopPropagation(), moreMenu(el, b, act))));
     if (q('.ac-rn')) {
       q('.ac-rn').focus();
       q('.ac-rn').select();
@@ -304,7 +328,8 @@
     }
   }
 
-  function moreMenu(el, btn) {
+  // `act` is bind's: the menu sends the colour and the removal through it.
+  function moreMenu(el, btn, act) {
     el.querySelector('.ac-menu')?.remove();
     const id = btn.dataset.id;
     const a = ACC.accounts.find((x) => x.id === id);
@@ -355,6 +380,8 @@
   }
 
   function paint(el) {
+    if (!el.isConnected) el = mount();
+    if (!el) return;
     el.outerHTML = groupHTML();
     const fresh = document.querySelector('.mn-settings .st-accts');
     if (fresh) bind(fresh);
@@ -376,6 +403,7 @@
   async function mountSettings(root) {
     const slot = (root || document).querySelector('.ca-mount, .st-accts');
     if (!slot || !H) return;
+    formError = ''; // an earlier visit's error doesn't come back
     await load();
     if (pendingAdd) {
       formOpen = true;

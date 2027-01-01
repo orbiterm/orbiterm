@@ -24,7 +24,7 @@ window.Messages = (() => {
     const xp = p.xp || Social.friend(p.id)?.xp;
     // A nickname you gave them shows instead of their name, as on Steam; their own name#tag on hover.
     const nick = p.id && Social.nick(p.id);
-    return `${Social.dot(p.presence)}<span${nick ? ` title="${esc(Social.handle(p))}"` : ''}>${esc(nick || Social.handle(p))}</span>${Social.adminMark({ admin: p.admin ?? Social.friend(p.id)?.admin }, 'only')}${xp ? Xp.badge(xp.level) : ''}`;
+    return `${Social.dot(p.presence, p.afk)}<span${nick ? ` title="${esc(Social.handle(p))}"` : ''}>${esc(nick || Social.handle(p))}</span>${Social.adminMark({ admin: p.admin ?? Social.friend(p.id)?.admin }, 'only')}${xp ? Xp.badge(xp.level) : ''}`;
   };
   const PEEK_MS = 12_000;
   // The nudge (nudge.ts): its mark, a chat bubble with two buzz lines, and Reduce Motion (the page's CSS and the native shake
@@ -33,6 +33,13 @@ window.Messages = (() => {
   const EXPAND_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 2.75h3.75v3.75M13.25 2.75 9 7M6.5 13.25H2.75V9.5M2.75 13.25 7 9"/></svg>';
   const expandBtn = () => `<button class="mb-x mb-expand" data-act="open" aria-label="${esc(t('messages.openChat'))}" title="${esc(t('messages.openChat'))}">${EXPAND_SVG}</button>`;
   const reducedMotion = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // A comment on your profile (comments.js): the speech bubble, and its words as the notice shows them. The API sends the
+  // text with every [spoiler] already covered by this mark and, when your bad-word filter is on, the bad words masked
+  // (the API's commentnotif.ts); here the mark is drawn as a covered chip.
+  const BUBBLE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 3h10a1.5 1.5 0 0 1 1.5 1.5v5.5A1.5 1.5 0 0 1 13 11.5H8.2L5 14v-2.5H3A1.5 1.5 0 0 1 1.5 10V4.5A1.5 1.5 0 0 1 3 3z"/></svg>';
+  const SPOILER_RE = /\u2588{3,}/g;
+  const quoteHTML = (text) => esc(text).replace(SPOILER_RE, `<i class="cm-spm" role="img" aria-label="${esc(t('messages.comment.spoiler'))}"></i>`);
+  const quoteText = (text) => String(text ?? '').replace(SPOILER_RE, t('messages.comment.spoiler'));
   const STRIP_MS = 6000; // a strip (the daily bonus, a friend online) goes sooner
   const NOTE_MS = 30_000; // a notification from the developer stays longer: it's rare, and it's for reading
   // A friend back after less than this offline isn't news: a dropped connection, a short sleep, the app restarting for
@@ -137,6 +144,23 @@ window.Messages = (() => {
     if (!['wait', 'clash', 'updated', 'restart', 'fired'].includes(p.kind)) peekTimer = setTimeout(autoHide, ['xp', 'online', 'rare'].includes(p.kind) ? STRIP_MS : p.kind === 'fire' ? FIRE_MS + 3000 : p.kind === 'note' ? NOTE_MS : PEEK_MS);
   }
 
+  // A comment on your profile: one card for all the unread ones, as Steam rolls them up: the newest, and "+N" for the
+  // others still unread (asked from the API now: the dashboard may have read some since this page loaded them).
+  async function commentCard(n) {
+    const p = n.params || {};
+    let more = 0;
+    try {
+      const r = await Social.loadNotes();
+      const list = (r && !r.error && r.notifications) || Social.notes()?.list || [];
+      more = list.filter((x) => x.kind === 'profile_comment' && !x.read && x.id !== n.id).length;
+    } catch {}
+    // Taken back meanwhile (the comment was deleted), or do-not-disturb went on.
+    const N = Social.notes();
+    if ((N && !N.list.some((x) => x.id === n.id)) || Social.dnd()) return;
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].kind === 'comment') queue.splice(i, 1);
+    showPeek({ kind: 'comment', id: n.id, by: p.by || null, name: (p.by && p.by.name) || p.name || '', text: typeof p.text === 'string' ? p.text : n.body || '', at: n.at || Date.now(), more });
+  }
+
   // What comes after a notice: a required update's restart first, then a chat that needs you, then two chats writing
   // the same file, then the queue.
   const nextPeek = () =>
@@ -155,6 +179,35 @@ window.Messages = (() => {
       sizeNotes();
       if (!takeover) nextPeek();
     }, 190);
+  }
+
+  // A shared env's pictures, drawn as the app draws them (EnvKit): the project's tile coloured from its share id, a person's face
+  // from theirs (the photo when there is one, else initials). FNV-1a over the id's UTF-8 bytes, as EnvKit.hash.
+  const envHash = (s) => {
+    let h = 2166136261;
+    for (const b of new TextEncoder().encode(String(s || ''))) h = Math.imul(h ^ b, 16777619) >>> 0;
+    return h;
+  };
+  const ENV_FACES = [[12, 3], [13, 5], [11, 3], [10, 2], [7, 6], [13, 9], [15, 7], [7, 12], [11, 6], [13, 14], [14, 12], [10, 3]];
+  const ENV_SHARE_SVG = '<svg class="env-ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="8.2" cy="12" r="3"/><path d="M11.2 12h8.3M16.6 12v2.6M19.5 12v3"/><path d="M4.2 7.3A9.2 9.2 0 0 1 18.6 5.4"/><path d="M18.9 2.6v3h-3"/><path d="M19.8 16.7A9.2 9.2 0 0 1 5.4 18.6"/><path d="M5.1 21.4v-3h3"/></svg>';
+  function envInvitePeek(p) {
+    const n = p.share, from = n.invitedBy || n.owner || {};
+    const f = from.id ? Social.friend(from.id) : null;
+    const pic = (f && f.avatar) || from.avatar;
+    const words = String(Social.handle(from) || '?').replace(/#\d+$/, '').trim().split(/\s+/).filter(Boolean);
+    const initials = (words.length > 1 ? words[0].charAt(0) + words[1].charAt(0) : (words[0] || '?').charAt(0)).toLocaleUpperCase(I18N.locale);
+    const [c1, c2] = ENV_FACES[envHash(from.id) % ENV_FACES.length];
+    const letter = (String(n.title || '').trim().charAt(0) || '?').toLocaleUpperCase(I18N.locale);
+    const counts = t('messages.envInvite.counts', { files: t('env.share.files', { count: (n.files || []).length }), vars: t('env.variables', { count: n.vars || 0 }) });
+    return (
+      `<div class="mb peek env in" role="group" aria-label="${esc(t('messages.envInvite.tag'))}">` +
+      `<div class="mb-env-top">${ENV_SHARE_SVG}<span>${esc(t('messages.envInvite.tag'))}</span>` +
+      `<time>${p.at ? esc(ago(p.at)) : ''}</time><button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}">×</button></div>` +
+      `<div class="mb-env-body"><span class="mb-env-pic" aria-hidden="true"><span class="env-av" style="--s:2.75rem;--c1:var(--a${c1});--c2:var(--a${c2})">${pic ? `<img alt="" src="${esc(pic)}">` : esc(initials)}</span>` +
+      `<span class="env-pt v${envHash(n.id) % 5}" style="--s:1.375rem">${esc(letter)}</span></span>` +
+      `<div><p>${I18N.html('messages.envInvite.text', { name: Social.handle(from), title: n.title })}</p><small>${esc(counts)}</small></div></div>` +
+      `<div class="mb-env-btns"><button data-act="envDecline">${esc(t('messages.envInvite.decline'))}</button><button class="go" data-act="envOpen">${esc(t('messages.envInvite.open'))}</button></div></div>`
+    );
   }
 
   function peekHTML(p) {
@@ -177,8 +230,12 @@ window.Messages = (() => {
       const n = p.note;
       body =
         head(t('messages.noteInvite.tag'), n.owner, p.at) +
-        `<div class="mb-text">${I18N.html('messages.noteInvite.text', { name: Social.handle(n.owner), title: n.title || t('messages.noteInvite.fallback') })}</div>` +
+        `<div class="mb-text">${I18N.html('messages.noteInvite.text', { name: Social.handle(n.owner), title: (window.notesSecrets ? window.notesSecrets.veil(n.title || '') : n.title) || t('messages.noteInvite.fallback') })}</div>` +
         `<div class="mb-actions"><button class="go" data-act="noteOpen">${esc(t('messages.accept'))}</button><button data-act="noteDecline">${esc(t('messages.decline'))}</button></div>`;
+    } else if (p.kind === 'envInvite') {
+      // A friend wants to share a project's env files with you (araştırma/ortak-env/mock, mock-04-invite-peek): Open (the app shows
+      // where the files would go; "Projeme ekle" there accepts) or decline.
+      return envInvitePeek(p);
     } else if (p.kind === 'nudge') {
       return nudgeHTML(p);
     } else if (p.kind === 'fired') {
@@ -199,6 +256,25 @@ window.Messages = (() => {
         `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}">×</button></div>` +
         `${news ? `<ul class="mb-news">${news}</ul>` : ''}` +
         `<div class="mb-foot"><small>${esc(t('messages.updated.foot'))}</small><span>${esc(t('messages.update.see'))}</span></div></div>`
+      );
+    } else if (p.kind === 'comment') {
+      // Someone wrote on your profile, as Steam's comment notification (araştırma/profil-imza/steam-bildirim.md): "COMMENT"
+      // (+N when more are unread), "Your profile", the writer's picture with the bubble on its corner, "X commented on your
+      // profile" and their words in quotes. A click opens your profile at its comments.
+      const name = p.name || t('messages.comment.someone');
+      const f = p.by && p.by.id ? Social.friend(p.by.id) : null;
+      const per = f ? person(p.by.id) : { name, short: name, avatar: (p.by && p.by.avatar) || null };
+      const line = t('messages.comment.line', { name: (f && f.nick) || name });
+      const more = p.more > 0 ? t('messages.comment.more', { count: p.more, n: p.more }) : '';
+      const said = quoteText(p.text);
+      return (
+        `<div class="mb peek cmt in" data-act="comments" role="group" title="${esc(t('messages.comment.title'))}" aria-label="${esc([line, said, more].filter(Boolean).join('. '))}"><div class="mb-border"></div>` +
+        `<div class="mb-head"><span class="mb-tag">${BUBBLE}${esc(t('messages.comment.tag'))}${p.more > 0 ? `<b class="mb-plus" title="${esc(more)}">+${p.more}</b>` : ''}</span>` +
+        `<span class="mb-who"><span>${esc(t('messages.comment.where'))}</span></span>` +
+        `<time class="mb-time" datetime="${esc(new Date(p.at).toISOString())}">${time(p.at)}</time>` +
+        `<button class="mb-x" data-act="close" title="${esc(t('messages.close'))}" aria-label="${esc(t('messages.close'))}">\u00d7</button></div>` +
+        `<div class="nd-one"><span class="nd-pic">${pic(per, 'fc-pic')}<i class="nd-mark" aria-hidden="true">${BUBBLE}</i></span>` +
+        `<span><b class="nd-line">${esc(line)}</b>${p.text ? `<small class="cm-quote"><q>${quoteHTML(p.text)}</q></small>` : ''}</span></div></div>`
       );
     } else if (p.kind === 'note') {
       // A notification from the developer (the admin page): a click opens the notifications on the dashboard.
@@ -382,12 +458,25 @@ window.Messages = (() => {
         hidePeek();
         return post({ type: 'openNotifications' });
       }
+      if (act === 'comments') {
+        hidePeek();
+        // The dashboard in front, on your profile at its comments (Swift; main.js on Windows).
+        return post({ type: 'openComments' });
+      }
       if (act === 'open') {
         const id = peekFriend();
         hidePeek();
         return id && Social.openChat(id);
       }
       if (act === 'send') return replyFromPeek(notes.querySelector('textarea'));
+      if (act === 'envOpen' || act === 'envDecline') {
+        const id = peek.share.id;
+        el.disabled = true;
+        Sfx.play(act === 'envOpen' ? 'accept' : 'decline');
+        hidePeek();
+        // The app does the rest: it answers the API and, for Open, shows where the files go (never a value in a page).
+        return void post({ type: 'envInvite', act: act === 'envOpen' ? 'open' : 'decline', id });
+      }
       if (act === 'noteOpen' || act === 'noteDecline') {
         const note = peek.note;
         el.disabled = true;
@@ -893,6 +982,7 @@ window.Messages = (() => {
     const r = Xp.rank(c.level);
     const up = (s) => String(s).toLocaleUpperCase(I18N.locale);
     const word = t(c.rankUp ? 'messages.takeover.rankUp' : 'messages.takeover.levelUp');
+    const letters = [...word];
     const article = /^[AEIOU]/.test(r.name) ? 'AN' : 'A';
     const subHTML = c.rankUp ? I18N.html('messages.takeover.now', { article, rank: up(r.name) }) : I18N.html('messages.takeover.level', { level: c.level });
     const sub = subHTML.replace(/<[^>]+>/g, '');
@@ -924,7 +1014,7 @@ window.Messages = (() => {
       `<div class="tk-veil"></div><div class="tk-noise"></div><canvas class="tk-confetti"></canvas><div class="tk-bars">${bars}</div>` +
       '<pre class="tk-log"></pre><div class="tk-center">' +
       (c.rankUp ? Xp.headband(c.level, 'tk-band') : '') +
-      '<div class="tk-title" data-text=""><span></span></div>' +
+      `<div class="tk-title" data-text="" style="--n:${Math.max(1, letters.length)}"><span></span></div>` +
       `<div class="tk-sub">${subHTML}</div>` +
       `<div class="tk-lv">${esc(lv)}</div></div><div class="tk-hint">${esc(t('messages.takeover.hint'))}</div><div class="tk-scan"></div>`;
     document.body.appendChild(el);
@@ -953,8 +1043,8 @@ window.Messages = (() => {
     const t0 = performance.now() + 380;
     const decrypt = () => {
       const p = Math.max(0, Math.min(1, (performance.now() - t0) / 560));
-      const fixed = Math.floor(p * word.length);
-      const text = [...word].map((ch, i) => (i < fixed || ch === ' ' ? ch : GLYPHS[(Math.random() * GLYPHS.length) | 0])).join('');
+      const fixed = Math.floor(p * letters.length);
+      const text = letters.map((ch, i) => (i < fixed || ch === ' ' ? ch : GLYPHS[(Math.random() * GLYPHS.length) | 0])).join('');
       span.textContent = text;
       title.dataset.text = text;
       if (p < 1) return at(40, decrypt);
@@ -1384,7 +1474,15 @@ window.Messages = (() => {
         return;
       case 'notification':
         Sfx.play('request');
-        if (!Social.dnd()) showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body });
+        if (Social.dnd()) return;
+        // A comment on your profile has its own card (not the developer's "NOTICE").
+        if (ev.notification.kind === 'profile_comment') return void commentCard(ev.notification);
+        showPeek({ kind: 'note', title: ev.notification.title, body: ev.notification.body });
+        return;
+      // The comment was deleted (or the notification taken back): its card goes with it.
+      case 'notification_gone':
+        for (let i = queue.length - 1; i >= 0; i--) if (queue[i].kind === 'comment' && queue[i].id === ev.id) queue.splice(i, 1);
+        if (peek && peek.kind === 'comment' && peek.id === ev.id) hidePeek();
         return;
       case 'request_gone':
         if (peek && peek.kind === 'request' && peek.request.id === ev.id) hidePeek();
@@ -1396,6 +1494,14 @@ window.Messages = (() => {
         return;
       case 'note.invite_gone':
         if (peek && peek.kind === 'noteInvite' && peek.note.id === ev.id) hidePeek();
+        return;
+      case 'env.invite':
+        if (!Social.envSharing || !ev.share || !ev.share.pending) return;
+        Sfx.play('request');
+        if (!Social.dnd()) showPeek({ kind: 'envInvite', share: ev.share, at: Date.now() });
+        return;
+      case 'env.invite_gone':
+        if (peek && peek.kind === 'envInvite' && peek.share.id === ev.id) hidePeek();
         return;
       case 'xp':
         return progress(ev);
@@ -1574,11 +1680,11 @@ window.Messages = (() => {
       return { id, me: true, name: m.name, tag: m.tag, short: m.name, presence: m.status || 'online', avatar: you && you.avatar, xp: you && you.xp, admin: m.admin };
     }
     const f = Social.friend(id);
-    if (f) return { id, name: f.name, tag: f.tag, nick: f.nick, short: f.nick || f.name, presence: f.presence || 'offline', avatar: f.avatar, xp: f.xp, badge: f.badge, admin: f.admin };
+    if (f) return { id, name: f.name, tag: f.tag, nick: f.nick, short: f.nick || f.name, presence: f.presence || 'offline', afk: f.afk, avatar: f.avatar, xp: f.xp, badge: f.badge, admin: f.admin };
     const name = convs.get(id)?.name || t('messages.chat.them');
     return { id, gone: true, name, short: name.replace(/#\d+$/, ''), presence: 'offline' };
   }
-  const stateLabel = (p) => Social.PRESENCE[p.presence]?.label || p.presence;
+  const stateLabel = (p) => Social.presenceLabel(p.presence, p.afk);
   // Their picture (GitHub's, or one of their own), else their initial in their rank's colour, as on the friends list.
   const pic = (p, cls) =>
     `<span class="${cls}" style="--rc:${Xp.rank(p.xp ? p.xp.level : 1).color}">` +
@@ -1907,7 +2013,7 @@ window.Messages = (() => {
     const others = (Social.state()?.friends || []).filter((x) => !tabs.includes(x.id) && Social.unreadOf(x));
     const sw = others.length
       ? `<span class="mb-switch-t">${esc(t('messages.switch.label'))}</span>` +
-        others.map((x) => `<button data-act="switch" data-id="${esc(x.id)}">${Social.dot(x.presence)}${esc(x.nick || x.name)} <i class="cnt hot">${Social.unreadOf(x)}</i></button>`).join('')
+        others.map((x) => `<button data-act="switch" data-id="${esc(x.id)}">${Social.dot(x.presence, x.afk)}${esc(x.nick || x.name)} <i class="cnt hot">${Social.unreadOf(x)}</i></button>`).join('')
       : '';
     const switcher = q('.mb-switch');
     if (switcher.__html !== sw) switcher.innerHTML = switcher.__html = sw;
@@ -1960,7 +2066,7 @@ window.Messages = (() => {
       .map((id) => {
         const p = person(id);
         const f = Social.friend(id);
-        return `<button data-act="tabpick" data-tab="${esc(id)}">${Social.dot(p.presence)} ${esc(p.short)}${f && Social.unreadOf(f) ? ` <i class="cnt hot">${Social.unreadOf(f)}</i>` : ''}</button>`;
+        return `<button data-act="tabpick" data-tab="${esc(id)}">${Social.dot(p.presence, p.afk)} ${esc(p.short)}${f && Social.unreadOf(f) ? ` <i class="cnt hot">${Social.unreadOf(f)}</i>` : ''}</button>`;
       })
       .join('');
     placeMenu(menu, btn.getBoundingClientRect().left, btn.getBoundingClientRect().bottom + 2);

@@ -1,0 +1,35 @@
+[package]
+name = "orbiterm-gpu"
+description = "Orbiterm's 3D: a small scene kit on wgpu, and its pictures inside GPUI windows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+parking_lot.workspace = true
+tracing.workspace = true
+wgpu = "30"
+tiny-skia = "0.11"
+ttf-parser.workspace = true
+serde_json.workspace = true
+pollster = "0.4"
+image.workspace = true
+half = "2"
+smallvec = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDictionary", "NSString", "NSValue", "NSObject"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFDictionary", "CFString", "CFNumber"] }
+objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "CVBase", "objc2-io-surface"] }
+# Only for its features: the pixel buffer's surface goes to Metal.
+objc2-io-surface = { version = "0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "objc2-core-foundation", "objc2"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }

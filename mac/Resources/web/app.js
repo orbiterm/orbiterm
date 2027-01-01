@@ -22,6 +22,8 @@ const CAT = {
   plan: { color: '#a99bc4', css: 'var(--lavender)', label: t('app.cat.plan'), station: t('app.station.plan') },
 };
 const CATS = Object.keys(CAT);
+// The engine's reason for "no live session" (totals.liveHint) to its line; no prototype, so no stray name matches.
+const QUIET_WHY = { __proto__: null, noFolder: 'app.call.quiet.why.noFolder', noEntries: 'app.call.quiet.why.noEntries', notInteractive: 'app.call.quiet.why.notInteractive', notRunning: 'app.call.quiet.why.notRunning' };
 const STATUS = {
   busy: { color: '#f88008', label: t('app.status.busy') },
   waiting: { color: '#ff2e63', label: t('app.status.waiting') },
@@ -816,12 +818,17 @@ function setDiscord(s) {
 // The top bar is every AI's, whichever chat is in front: the Windows app still reports that chat, and nothing here
 // follows it.
 function connect() {
-  window.__radar = { init: handleInit, state: handleState, events: (list) => list.forEach(onEvent), visibility: setVisibility, power: (on) => map('power', on), powerSave: setPowerSave, discord: setDiscord, mcp: (s) => { window.__mcp = s; window.dispatchEvent(new Event('mcpchange')); }, activeSession: () => {}, cloud: (c) => window.Cloud?.render(c), social: (ev) => (window.Social ? window.Social.event(ev) : (window.__socialQueue = window.__socialQueue || []).push(ev)), terminals: (list) => { TERMS = list; map('terminals', Streamer.terminals(list)); }, terminalGone: (id) => map('terminalGone', id), idle: (s) => { map('idle', s); setIdle(Number(s)); }, openUpdate: () => window.Cloud?.openUpdate(), openProfile: () => window.Cloud?.openProfile(), openFriend: (id) => window.Cloud?.openFriend(id), openView: (v) => window.GitView?.view(v), runaways: (list) => { RUNS = list; const runs = Streamer.runaways(list); window.Danger?.update(runs); map('runaways', runs); }, openDanger: () => window.Danger?.open(), memory: (m) => window.Cleanup?.memory(m), cleanup: (j) => window.Cleanup?.update(j), cleanupStep: (s) => window.Cleanup?.step(s), cleanupPrefs: (p) => window.Cleanup?.prefs(p), openCleanup: () => window.GitView?.view('cleanup') };
+  window.__radar = { init: handleInit, state: handleState, events: (list) => list.forEach(onEvent), visibility: setVisibility, power: (on) => map('power', on), powerSave: setPowerSave, hostSessions: (s) => { window.__hostSessions = s; window.Cloud?.renderHostSessions?.(); }, discord: setDiscord, mcp: (s) => { window.__mcp = s; window.dispatchEvent(new Event('mcpchange')); }, activeSession: () => {}, cloud: (c) => window.Cloud?.render(c), social: (ev) => (window.Social ? window.Social.event(ev) : (window.__socialQueue = window.__socialQueue || []).push(ev)), terminals: (list) => { TERMS = list; map('terminals', Streamer.terminals(list)); }, terminalGone: (id) => map('terminalGone', id), idle: (s) => { map('idle', s); setIdle(Number(s)); }, openUpdate: () => window.Cloud?.openUpdate(), openProfile: () => window.Cloud?.openProfile(), openComments: () => window.Comments?.showMine(), openFriend: (id) => window.Cloud?.openFriend(id), openView: (v) => window.GitView?.view(v), runaways: (list) => { RUNS = list; const runs = Streamer.runaways(list); window.Danger?.update(runs); map('runaways', runs); }, openDanger: () => window.Danger?.open(), memory: (m) => window.Cleanup?.memory(m), cleanup: (j) => window.Cleanup?.update(j), cleanupStep: (s) => window.Cleanup?.step(s), cleanupPrefs: (p) => window.Cleanup?.prefs(p), openCleanup: () => window.GitView?.view('cleanup') };
   // A friend's nudge while the dashboard is full screen (messages.js, Swift/main.js "nudgeShake"): the map's centre circle shakes.
   window.__radar.nudgeCore = () => window.Orbit?.nudge?.();
   // The chats list (chats.js): the app's snapshot of it, and ⌘B folding its saved chats.
   window.__radar.chats = (d) => window.__chats?.update(d);
   window.__radar.chatsFold = (on) => window.__chats?.fold(on);
+  // The sidebar's "Ortak env'ler" row (chats.js): names and counts of the shares and invites, kept for a list drawn later.
+  window.__radar.envHub = (d) => {
+    window.__envHub = d;
+    window.__chats?.env?.(d);
+  };
   native({ type: 'ready' });
   // A reloaded page in streamer mode: the app's chats list and windows stay in it too.
   native({ type: 'streamer', on: Streamer.on });
@@ -1423,11 +1430,11 @@ async function endSession(id) {
 
 function createCard() {
   const el = document.createElement('div');
-  el.className = 'card sl-mini';
+  el.className = 'card';
   el.__born = Date.now();
   el.innerHTML = `<div class="ch"><span class="lights"><i class="l-close"></i><i class="l-min"></i></span><b class="nm"></b><span class="kind"></span><span class="pill"></span></div>
 <div class="title"></div><div class="path"></div><div class="act"></div>
-<div class="ctx"><span>${esc(t('app.card.ctx'))}</span><div class="bar"><i></i></div><span class="cv"></span></div>
+<div class="ctx"><span>${esc(t('app.card.ctx'))}</span><div class="bar"><i></i></div><span class="ctxv"></span></div>
 <div class="kv"><span class="md"></span><span>${esc(t('app.card.tools'))} <b class="tl"></b></span><span>${esc(t('app.card.web'))} <b class="wb"></b></span><span>${esc(t('app.card.err'))} <b class="er"></b></span><span class="mem" hidden>${esc(t('app.card.mem'))} <b class="mm"></b></span><span class="cost"></span></div>
 <svg class="spark" viewBox="0 0 120 20" preserveAspectRatio="none"></svg><div class="ag"></div><div class="flags"></div>`;
   el.addEventListener('click', () => focusSession(el.dataset.key));
@@ -1440,11 +1447,6 @@ function createCard() {
     toggleCollapsed(el.dataset.key);
   });
   return el;
-}
-function pathHTML(s) {
-  const wt = s.wt;
-  if (!wt) return `<span class="p"><bdi>${esc(s.cwd + (s.branch ? `  ⎇ ${s.branch}` : ''))}</bdi></span>`;
-  return `<span class="p"><bdi>${esc(wt.main + (wt.sub ? '/' + wt.sub : ''))}</bdi></span><span class="wtchip">⎇ <span class="k">${esc(t('app.card.worktree'))}</span> ${esc(wt.branch)}</span>`;
 }
 function updateCard(el, s) {
   const q = (sel) => el.querySelector(sel);
@@ -1465,14 +1467,15 @@ function updateCard(el, s) {
   setText(pill, `${STATUS[s.status].label} ${s.status === 'ended' ? '' : clock(Date.now() - (s.statusSince || s.lastTs))}`);
   setText(q('.title'), s.title || s.lastPrompt || '—');
   q('.title').title = s.lastPrompt || '';
-  // A worktree's card shows its main repo's path (so a repo's cards read as one project) and a chip saying which worktree.
-  setHTML(q('.path'), pathHTML(s));
+  // The folder and its branch, as the first cards had them (a worktree's card: its own folder and branch).
+  const branch = s.branch || (s.wt && s.wt.branch) || '';
+  setText(q('.path'), s.cwd + (branch ? `  ⎇ ${branch}` : ''));
   setHTML(q('.act'), actionHTML(s));
   const pct = s.ctxMax ? Math.min(1, s.ctx / s.ctxMax) : 0;
   const bar = q('.bar > i');
   bar.style.width = (pct * 100).toFixed(1) + '%';
   bar.style.background = ctxCss(pct);
-  setText(q('.cv'), `${fmtTok(s.ctx)}${s.ctxMax ? ' / ' + fmtTok(s.ctxMax) : ''}`);
+  setText(q('.ctxv'), `${fmtTok(s.ctx)}${s.ctxMax ? ' / ' + fmtTok(s.ctxMax) : ''}`);
   setText(q('.md'), [s.model, s.effort].filter(Boolean).join(' · '));
   setText(q('.tl'), s.tools);
   setText(q('.wb'), s.web);
@@ -1482,7 +1485,8 @@ function updateCard(el, s) {
   const mem = q('.mem');
   if (mem) {
     const mt = memText(s);
-    mem.hidden = !mt.text;
+    // Only when it is heavy (2 GB and more, amber): the old card's line keeps its one row otherwise.
+    mem.hidden = !mt.text || !mt.heavy;
     setText(q('.mm'), mt.text);
     mem.classList.toggle('heavy', mt.heavy);
     mem.title = mt.title;
@@ -2020,8 +2024,10 @@ function renderCall() {
   renderTitle();
   setText($('m-call'), nW ? t('app.call.blocked', { n: nW }) : need.length ? t('app.call.waiting', { n: need.length }) : t('app.call.none'));
   const box = $('call');
+  // Why no session shows, when the engine can tell (Windows): a fixed list, so an unknown value names no key.
+  const why = !STATE.totals.live && QUIET_WHY[STATE.totals.liveHint];
   if (!need.length)
-    return placeholder(box, STATE.totals.live ? `${esc(t('app.call.quiet.live'))}<small>${esc(t('app.call.quiet.hint'))}</small>` : esc(t('app.call.quiet.none')), 'quiet');
+    return placeholder(box, STATE.totals.live ? `${esc(t('app.call.quiet.live'))}<small>${esc(t('app.call.quiet.hint'))}</small>` : why ? `${esc(t('app.call.quiet.none'))}<small>${esc(t(why))}</small>` : esc(t('app.call.quiet.none')), 'quiet');
   keyed(
     box,
     need,

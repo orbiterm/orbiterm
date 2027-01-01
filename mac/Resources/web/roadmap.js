@@ -193,29 +193,34 @@ window.Roadmap = (() => {
   // The head of the page: what this place is, and the people on it right now. A press goes to the Building column.
   // With fewer than two people on a task the number would read as "nobody cares", so the people who already shipped
   // speak instead (and the press goes to Shipped); with nothing to show at all, the box is left out.
-  function builders() {
-    const seen = [];
-    for (const it of [...B.building, ...B.review].sort((a, b) => !!b.mine - !!a.mine)) {
-      const n = it.mine ? 'you' : whoName(it);
-      if (!seen.includes(n)) seen.push(n);
+  // Each person once (by account where the API sent it, else by name#tag), with their picture. Keys carry a kind
+  // so a builder named "you" or "team" stays apart from the viewer and the team.
+  function people(items, you) {
+    const seen = new Map();
+    for (const it of items) {
+      const me = !!(you && it.mine);
+      const n = whoName(it);
+      const k = me ? 'me:' : it.team ? 'team:' : it.by?.id ? `id:${it.by.id}` : `name:${n}#${it.by?.tag ?? ''}`;
+      if (!seen.has(k)) seen.set(k, { n, me, pic: picOf(it) });
     }
-    return seen;
+    return [...seen.values()];
   }
+  const builders = () => people([...B.building, ...B.review].sort((a, b) => !!b.mine - !!a.mine), true);
   function listNames(a) {
-    const n = a.map((x) => (x === 'you' ? T('build.you') : x));
+    const n = a.map(({ n: x, me }) => (me ? T('build.you') : x));
     if (n.length > 4) return T('build.people.more', { names: n.slice(0, 3).join(', '), count: n.length - 3 });
     return new Intl.ListFormat(I18N.locale, { style: 'long', type: 'conjunction' }).format(n);
   }
   function peopleHTML() {
     const a = builders();
     const few = a.length < 2;
-    const done = [...new Set(B.shipped.map(whoName))];
+    const done = people(B.shipped, false);
     const total = B.shippedTotal ?? B.shipped.length;
     const who = few ? done : a;
     if (!who.length) return '';
     const line = esc(few ? T('build.people.few', { count: total }) : T('build.people.many', { count: a.length }));
     const sub = few ? esc(T('build.people.latest', { names: listNames(done) })) : esc(listNames(a));
-    const stack = `<span class="vb-stack" aria-hidden="true">${who.slice(0, 5).map((n) => av(n)).join('')}${who.length > 5 ? `<span class="vb-more">+${who.length - 5}</span>` : ''}</span>`;
+    const stack = `<span class="vb-stack" aria-hidden="true">${who.slice(0, 5).map((p) => av(p.n, 0, p.pic, p.me)).join('')}${who.length > 5 ? `<span class="vb-more">+${who.length - 5}</span>` : ''}</span>`;
     return (
       `<button type="button" class="vb-people" data-jump="${few ? 'shipped' : 'build'}" title="${esc(T(few ? 'build.people.seeBuilt' : 'build.people.seeBuilding'))}">${stack}<span><b>${line}</b><small>${sub}</small></span>` +
       '<svg class="vb-go" viewBox="0 0 7 12" aria-hidden="true"><path d="M1 1l5 5-5 5"/></svg></button>'
@@ -339,9 +344,21 @@ window.Roadmap = (() => {
   const takes = (n) => (n >= 1 && n <= 3 ? T(`build.takes.${n}`) : '');
   const onName = (p) => T(`build.on.${['mac', 'windows'].includes(p) ? p : 'both'}`);
   const days = (size) => (size === 3 ? 14 : 7);
-  const av = (n, s) => `<span class="bld-av${n === 'you' ? ' you' : ''}"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true">${n === 'you' ? esc(T('build.you').slice(0, 1).toUpperCase()) : esc(String(n || '?')[0].toLocaleUpperCase(I18N.locale))}</span>`;
+  // The letter stays under the picture: one that can't load is taken away (mount) and the letter shows.
+  // `me` draws the viewer's own "you" letter, whatever the name.
+  const av = (n, s, pic, me) => `<span class="bld-av${me ? ' you' : ''}"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true">${me ? esc(T('build.you').slice(0, 1).toUpperCase()) : esc(String(n || '?')[0].toLocaleUpperCase(I18N.locale))}${pic ? `<img alt="" src="${esc(pic)}">` : ''}</span>`;
   const nobody = (s) => `<span class="bld-nobody"${s ? ` style="--s:${s}px"` : ''} aria-hidden="true"></span>`;
   const whoName = (it) => (it.team ? 'Atalay' : it.by?.name || T('build.someone'));
+  // The builder's picture as the API built it (build.ts byOf), only a web address.
+  const picOf = (it) => (!it.team && /^https?:\/\//.test(it.by?.avatar || '') ? it.by.avatar : '');
+  const ppTip = (it) => esc(T('build.person.profile', { name: handle(it.by) }));
+  // On a card (itself a button) the builder is a plain span a click on opens their profile; the sheet has a real button.
+  const ppCard = (it, inner) => (!it.team && it.by?.id ? `<span class="bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}">${inner}</span>` : inner);
+  const personHTML = (it, name, sub) => {
+    // Inside a button only phrasing content: a span, a flex item here, so it lays out as the div did.
+    const inner = `${av(whoName(it), 36, picOf(it))}<span><b>${esc(name)}</b><small>${esc(sub)}</small></span>`;
+    return !it.team && it.by?.id ? `<button type="button" class="bld-person bld-pp" data-pp="${esc(it.by.id)}" title="${ppTip(it)}" aria-label="${ppTip(it)}">${inner}</button>` : `<div class="bld-person">${inner}</div>`;
+  };
   const hasPr = (it) => !!(it.pr || it.prUrl);
   const prLink = (it) => it.prUrl || (it.pr ? `${REPO}/pull/${it.pr}` : REPO);
 
@@ -427,17 +444,17 @@ window.Roadmap = (() => {
       who = it.locked
         ? `${ICON.lock}${esc(T('build.card.locked'))}`
         : it.asked
-          ? `${av('you')}<b>${esc(T('build.card.asked'))}</b>· ${others ? `${esc(T('build.card.others', { count: others }))} · ` : ''}${esc(T('build.card.waiting'))}`
+          ? `${av('', 0, '', true)}<b>${esc(T('build.card.asked'))}</b>· ${others ? `${esc(T('build.card.others', { count: others }))} · ` : ''}${esc(T('build.card.waiting'))}`
           : `${nobody()}${esc(T('build.card.nobody'))}${it.asks ? ` · ${esc(T('build.card.askedN', { count: it.asks }))}` : ''}${it.first ? `<span class="bld-tag">${esc(T('build.card.firstTask'))}</span>` : ''}`;
     } else if (kind === 'build') {
       m = esc(it.team ? T('build.card.team') : it.day > 0 ? T('build.card.day', { day: it.day, days: it.days }) : T('build.card.pickedToday'));
-      who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
+      who = ppCard(it, you ? `${av('', 0, picOf(it), true)}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it), 0, picOf(it))}<b>${esc(whoName(it))}</b>`);
     } else if (kind === 'review') {
       m = esc(it.pr ? T('build.card.pr', { pr: it.pr }) : T('build.card.reviewNoPr'));
-      who = you ? `${av('you')}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
+      who = ppCard(it, you ? `${av('', 0, picOf(it), true)}<b>${esc(T('build.you'))}</b>` : `${av(whoName(it), 0, picOf(it))}<b>${esc(whoName(it))}</b>`);
     } else {
       m = esc(it.version ? T('build.card.shippedIn', { version: it.version }) : T('build.card.merged'));
-      who = `${av(whoName(it))}<b>${esc(whoName(it))}</b>`;
+      who = ppCard(it, `${av(whoName(it), 0, picOf(it))}<b>${esc(whoName(it))}</b>`);
     }
     return (
       `<button type="button" class="bld-card${you ? ' you' : ''}${kind === 'open' && it.locked ? ' locked' : ''}" data-sel="${it.id}">` +
@@ -580,7 +597,7 @@ window.Roadmap = (() => {
       const by = it.by ? handle(it.by) : T('build.someone');
       return {
         inner:
-          `<div class="bld-person">${av(nm, 36)}<div><b>${esc(by)}</b><small>${esc(it.version ? T('build.shippedSheet.in', { version: it.version }) : T('build.shippedSheet.next'))}</small></div></div>` +
+          personHTML(it, by, it.version ? T('build.shippedSheet.in', { version: it.version }) : T('build.shippedSheet.next')) +
           `<h4>${esc(T('build.sheet.details'))}</h4><dl class="bld-group"><div><dt>${esc(T(it.version ? 'build.sheet.shippedIn' : 'build.sheet.shipsIn'))}</dt><dd>${esc(it.version || T('build.sheet.nextUpdate'))}</dd></div>${it.pr ? `<div><dt>${esc(T('build.sheet.pr'))}</dt><dd>#${it.pr}</dd></div>` : ''}</dl>`,
         foot: hasPr(it) ? `<a class="bld-btn big" href="${prLink(it)}" target="_blank" rel="noopener noreferrer">${ICON.gh}${esc(T('build.seePr'))}</a>` : '',
       };
@@ -589,7 +606,7 @@ window.Roadmap = (() => {
     const note = [day(it.grantedAt), kind === 'build' ? T('build.note.prBy', { date: day(it.dueAt) }) : day(it.prAt || it.reviewAt), it.pr ? T('build.note.pr', { pr: it.pr }) : '', ''];
     const merged = it.by?.merges;
     const inner =
-      `<div class="bld-person">${av(nm, 36)}<div><b>${esc(it.by ? handle(it.by) : T('build.someone'))}</b><small>${esc(merged ? T('build.person.merged', { count: merged }) : T('build.person.first'))}</small></div></div>` +
+      personHTML(it, it.by ? handle(it.by) : T('build.someone'), merged ? T('build.person.merged', { count: merged }) : T('build.person.first')) +
       ups +
       `<h4>${esc(T('build.progress'))}</h4><ol class="bld-group">${[T('build.step.picked'), stw('build'), stw('review'), stw('shipped')]
         .map((w, k) => `<li class="step ${k < at ? 'done' : k === at ? 'now' : ''}"><i>${k < at ? ICON.check : ''}</i>${w}<small>${k <= at ? esc(note[k]) : ''}</small></li>`)
@@ -878,7 +895,7 @@ window.Roadmap = (() => {
   // The same control in the sheet drawn again: by what it does (its data-*), the close button by its class.
   function focusSel(n) {
     if (n.classList.contains('bld-x')) return '.bld-x';
-    const q = ['act', 'ust', 'tick', 'uid', 'sel', 'text']
+    const q = ['act', 'ust', 'tick', 'uid', 'sel', 'pp', 'text']
       .filter((k) => n.dataset?.[k] != null)
       .map((k) => `[data-${k}="${CSS.escape(n.dataset[k])}"]`)
       .join('');
@@ -955,6 +972,8 @@ window.Roadmap = (() => {
   function onClick(e) {
     const opt = e.target.closest('.rm-opt');
     if (opt) return vote(Number(opt.dataset.id));
+    const pp = e.target.closest('[data-pp]');
+    if (pp) return window.Cloud?.openProfile({ id: pp.dataset.pp, from: 'roadmap', picEl: pp.querySelector('.bld-av') });
     const a = e.target.closest('[data-act]')?.dataset;
     if (a?.act === 'idea') return window.Cloud?.openFeedback();
     const j = e.target.closest('[data-jump]');
@@ -1054,6 +1073,7 @@ window.Roadmap = (() => {
       `<section class="panel cv-rm"><header><span class="tag">${esc(T('roadmap.tag'))}</span><span class="meta">${esc(T('roadmap.meta.vote'))}</span></header>` +
       '<div class="body rm-body"></div><div class="bld-layer"></div></section>';
     el.addEventListener('click', onClick);
+    el.addEventListener('error', (e) => e.target.matches?.('.bld-av img') && e.target.remove(), true);
     el.addEventListener('change', onChange);
     el.addEventListener('input', onInput);
     el.addEventListener('keydown', onKey);

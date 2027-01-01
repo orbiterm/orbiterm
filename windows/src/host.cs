@@ -7,7 +7,9 @@
 // keeps the end of its output, so a window that attaches after a restart starts from what was on screen. The host ends
 // by itself a little after its last session, once no app is connected; every session's processes are in a job object
 // that ends them with the host. Ending a session (End Session) hangs it up first, as closing a terminal window does, and
-// ends what's still there in three seconds with the job.
+// ends what's still there in three seconds with the job. A session left with no app for four hours, nothing typed into
+// it nor printed by it, is ended the same way (Orphan); and an app that asked for it (Settings: end the background
+// sessions when the app closes) takes every session with it when it goes without quitting (End Task, a crash).
 //
 // C# 5 only: that's what .NET Framework's compiler takes.
 
@@ -163,10 +165,17 @@ sealed class Client
 {
     readonly NamedPipeServerStream pipe;
     readonly BlockingCollection<string> outbox = new BlockingCollection<string>();
+    // What waits for it, in bytes as the strings hold it (UTF-16: two a character): 16 MB, well past the longest line
+    // (a replay, MaxTail characters JSON-escaped) and past what a reader that keeps up ever leaves waiting.
     long queued;
-    const long MaxQueued = 64L << 20;
+    const long MaxQueued = 16L << 20;
+    // Settings' "end the background sessions when the app closes" ("policy"): this app gone without quitting (End Task, a
+    // crash) and no other app connected, the sessions end with it.
+    public volatile bool EndOnDrop;
 
     public Client(NamedPipeServerStream pipe) { this.pipe = pipe; }
+
+    static long Size(string line) { return line.Length * 2L; }
 
     public void Start()
     {
@@ -176,7 +185,7 @@ sealed class Client
 
     public void Send(string line)
     {
-        if (Interlocked.Add(ref queued, line.Length) > MaxQueued) { Close(); return; }
+        if (Interlocked.Add(ref queued, Size(line)) > MaxQueued) { Close(); return; }
         try { outbox.Add(line); } catch (InvalidOperationException) { }
     }
 
@@ -187,7 +196,7 @@ sealed class Client
         {
             foreach (var line in outbox.GetConsumingEnumerable())
             {
-                Interlocked.Add(ref queued, -line.Length);
+                Interlocked.Add(ref queued, -Size(line));
                 var bytes = utf8.GetBytes(line + "\n");
                 pipe.Write(bytes, 0, bytes.Length);
                 if (outbox.Count == 0) pipe.Flush();
@@ -252,10 +261,15 @@ sealed class Session
 
     // The end of the output, for a window that attaches later; the terminal modes the program set (the cursor keys,
     // bracketed paste, the mouse, the alternate screen) go after it, as their sequences may be long cut off.
+    // Half a million characters (a megabyte; thousands of lines): every attach copies it a few times, and copies that big
+    // go to the large object heap, which .NET Framework never compacts.
     readonly StringBuilder tail = new StringBuilder();
     readonly Dictionary<int, bool> modes = new Dictionary<int, bool>();
     string carry = "";
-    const int MaxTail = 2000000, KeptTail = 1500000;
+    const int MaxTail = 500000, KeptTail = 375000;
+    // When something was last typed into it or printed by it (Host.EndOrphans).
+    long lastIO;
+    public long LastIO { get { return Interlocked.Read(ref lastIO); } }
     static readonly Regex Mode = new Regex("\u001b\\[\\?([0-9;]+)([hl])");
     static readonly int[] Restored = { 1, 25, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 2004, 9001 };
 
@@ -305,7 +319,7 @@ sealed class Session
             Native.CloseHandle(pi.hThread);
             var s = new Session
             {
-                Id = id, Meta = meta, Pid = pi.dwProcessId, Cols = cols, Rows = rows, StartedAt = Now(),
+                Id = id, Meta = meta, Pid = pi.dwProcessId, Cols = cols, Rows = rows, StartedAt = Now(), lastIO = Now(),
                 pc = pc, process = pi.hProcess, job = job,
                 input = new FileStream(inWrite, FileAccess.Write, 1),
                 output = new FileStream(outRead, FileAccess.Read, 1),
@@ -344,8 +358,10 @@ sealed class Session
 
     void ReadOutput()
     {
-        var bytes = new byte[65536];
-        var chars = new char[65536 + 8];
+        // 8 KB a read: its string and the JSON line made of it stay under the large object heap's 85 KB, but for output
+        // that is nearly all escape sequences.
+        var bytes = new byte[8192];
+        var chars = new char[8192 + 8];
         var decoder = new UTF8Encoding(false).GetDecoder();
         while (true)
         {
@@ -363,6 +379,7 @@ sealed class Session
 
     void Output(string text)
     {
+        Interlocked.Exchange(ref lastIO, Now());
         lock (Gate)
         {
             tail.Append(text);
@@ -463,6 +480,7 @@ sealed class Session
     public void Write(string data)
     {
         if (string.IsNullOrEmpty(data)) return;
+        Interlocked.Exchange(ref lastIO, Now());
         var bytes = new UTF8Encoding(false).GetBytes(data);
         if (Interlocked.Add(ref inboxBytes, bytes.Length) > MaxInbox)
         {
@@ -526,6 +544,16 @@ static class Host
     static long lastSeen = Session.Now();
     // How long the host stays with nothing to do: no session, no app connected.
     const long Linger = 20000;
+    // How long a session waits with no app connected and nothing typed or printed before it's ended (EndOrphans). Four
+    // hours; ATL_HOST_ORPHAN_MS, when set, for the selfcheck (tests/host.selfcheck.js).
+    static readonly long Orphan = OrphanTime();
+
+    static long OrphanTime()
+    {
+        long ms;
+        var v = Environment.GetEnvironmentVariable("ATL_HOST_ORPHAN_MS");
+        return v != null && long.TryParse(v, out ms) && ms > 0 ? ms : 4L * 3600 * 1000;
+    }
 
     public static void Run(string name)
     {
@@ -549,18 +577,43 @@ static class Host
         {
             Thread.Sleep(2000);
             bool idle;
-            lock (sessions) lock (clients) idle = sessions.Count == 0 && clients.Count == 0;
+            List<Session> alone = null;
+            lock (sessions) lock (clients)
+            {
+                idle = sessions.Count == 0 && clients.Count == 0;
+                if (clients.Count == 0 && sessions.Count > 0) alone = new List<Session>(sessions.Values);
+            }
             if (idle && Session.Now() - Interlocked.Read(ref lastSeen) > Linger) Environment.Exit(0);
+            if (alone != null) EndOrphans(alone, Session.Now());
         }
+    }
+
+    // With no app connected: a session nothing was typed into nor printed by for Orphan, counted from the later of that
+    // and the last app leaving, is ended as End Session ends one (hung up, the rest gone three seconds on with its job).
+    // Then the host, with nothing left, goes too (Watch). A chat ended this way can still be resumed from the app's list.
+    static void EndOrphans(List<Session> all, long now)
+    {
+        long left = Interlocked.Read(ref lastSeen);
+        foreach (var s in all)
+            if (now - Math.Max(s.LastIO, left) > Orphan) s.End();
     }
 
     public static void Gone(Client c)
     {
-        lock (clients) clients.Remove(c);
+        int others;
+        lock (clients)
+        {
+            clients.Remove(c);
+            others = clients.Count;
+        }
         List<Session> all;
         lock (sessions) all = new List<Session>(sessions.Values);
         foreach (var s in all) lock (s.Gate) s.Attached.Remove(c);
         Interlocked.Exchange(ref lastSeen, Session.Now());
+        // An app that asked for it, gone without quitting and with no other app here: its sessions go with it. A quit or
+        // an update's restart turns this off first (sessionhost.js), so its sessions stay.
+        if (c.EndOnDrop && others == 0)
+            foreach (var s in all) s.End();
     }
 
     public static void Ended(Session s, int code)
@@ -655,6 +708,14 @@ static class Host
                 s = Find(id);
                 if (s != null) s.End();
                 break;
+            // Settings' "end the background sessions when the app closes", for this app's line (Client.EndOnDrop). No
+            // answer: an older host doesn't know it and would leave a request waiting.
+            case "policy":
+            {
+                object v;
+                c.EndOnDrop = m.TryGetValue("endOnDrop", out v) && v is bool && (bool)v;
+                break;
+            }
         }
     }
 }

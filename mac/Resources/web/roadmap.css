@@ -117,8 +117,16 @@
 .bld-code { font: 600 12px var(--font); }
 
 /* people: a filled circle is someone, a dashed one is nobody yet */
-.bld-av { display: inline-grid; flex: none; place-items: center; width: var(--s, 22px); height: var(--s, 22px); border-radius: 50%; background: var(--bld-avatar); color: var(--accent-soft); font: 700 calc(var(--s, 22px) * 0.45) var(--read); }
+.bld-av { position: relative; overflow: hidden; display: inline-grid; flex: none; place-items: center; width: var(--s, 22px); height: var(--s, 22px); border-radius: 50%; background: var(--bld-avatar); color: var(--accent-soft); font: 700 calc(var(--s, 22px) * 0.45) var(--read); }
 .bld-av.you { background: var(--accent); color: var(--ink); }
+/* the letter is only for a picture that can't load: a see-through one mustn't show it */
+.bld-av:has(img) { color: transparent; }
+.bld-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+/* the builder: a press opens their profile */
+.bld-pp { display: inline-flex; align-items: center; gap: inherit; cursor: pointer; }
+.bld-pp:hover b { text-decoration: underline; }
+button.bld-person { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+button.bld-person:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
 .bld-nobody { display: inline-block; flex: none; width: var(--s, 22px); height: var(--s, 22px); border: 1.5px dashed var(--txt3); border-radius: 50%; }
 
 /* the page's head: what this place is, and who is on it right now */

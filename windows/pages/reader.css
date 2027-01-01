@@ -1,0 +1,81 @@
+/* The speed reader (reader.js, the Mac's SpeedReader.swift): over the terminal area of one pane, opaque, in the theme's terminal
+   colours. Playing it shows the word alone; paused, SwiftRead's pause screen (a top bar, the centre line with its neighbours,
+   the text flowing above and below, a slider and the buttons). The sizes and places are the Mac view's. */
+#hud #readbtn { flex: none; align-items: center; height: 20px; padding: 0 7px; color: var(--accent-soft, #ffb057); font-size: 10px; font-weight: 700; }
+#hud #readbtn[hidden] { display: none; }
+#hud #readbtn.on { border-color: var(--accent, #f88008); background: var(--accent, #f88008); color: var(--code-bg, #251200); }
+
+#reader {
+  --rd-bg: var(--code-bg, #251200);
+  --rd-fg: var(--code-fg, #f5ebe0);
+  --rd-accent: var(--accent, #f88008);
+  /* The text colour blended 55 % toward the background: the icons. */
+  --rd-dim: color-mix(in srgb, var(--rd-fg) 45%, var(--rd-bg));
+  position: fixed; z-index: 15; overflow: hidden; box-sizing: border-box; outline: none; user-select: none; -webkit-user-select: none;
+  background: var(--rd-bg); color: var(--rd-fg); cursor: default;
+  font-family: Georgia, "Times New Roman", serif;
+  opacity: 0; transition: opacity 0.12s ease-out;
+}
+#reader.on { opacity: 1; }
+#reader .rd-abs { position: absolute; }
+#reader .rd-word, #reader .rd-ctx, #reader .rd-flowword, #reader .rd-empty, #reader .rd-dots { white-space: pre; letter-spacing: 1.5px; line-height: normal; }
+#reader .rd-word { position: absolute; transform: translateY(-50%); pointer-events: none; }
+#reader .rd-word .f { color: var(--rd-accent); }
+#reader .rd-word.flat, #reader .rd-word.flat .f, #reader .rd-dots.flat { color: var(--rd-accent); }
+#reader .rd-dots { position: absolute; transform: translate(-50%, -50%); pointer-events: none; animation: rd-blink 1s step-end infinite; }
+#reader .rd-empty { position: absolute; transform: translate(-50%, -50%); color: var(--rd-dim); pointer-events: none; }
+#reader .rd-blink { position: absolute; transform: translate(-50%, -50%); pointer-events: none; animation: rd-blink 1s step-end infinite; letter-spacing: 1.5px; }
+@keyframes rd-blink { 0%, 49.9% { opacity: 1; } 50%, 100% { opacity: 0.15; } }
+
+/* The pause screen: fades in on pause. */
+#reader .rd-pause { position: absolute; inset: 0; opacity: 0; transition: opacity 0.25s ease-in-out; pointer-events: none; }
+#reader:not(.playing) .rd-pause { opacity: 1; }
+#reader:not(.playing) .rd-pause .rd-ctx, #reader:not(.playing) .rd-pause .rd-flowword { pointer-events: auto; cursor: pointer; }
+#reader .rd-ctx { position: absolute; transform: translate(-50%, -50%); opacity: 0.5; }
+#reader .rd-flow { position: absolute; overflow: hidden; display: flex; flex-direction: column; }
+#reader .rd-flow.above { justify-content: flex-end; }
+#reader .rd-flow.below { justify-content: flex-start; }
+#reader .rd-flowin { flex: none; display: flex; flex-wrap: wrap; align-items: flex-start; row-gap: 0; }
+#reader .rd-flowword { height: 24px; line-height: 24px; font-size: 16px; opacity: 0.5; }
+#reader .rd-br { flex: 0 0 100%; height: 0; }
+#reader .code { font-family: "Cascadia Mono", Consolas, monospace; }
+#reader .bold { font-weight: 700; }
+
+/* The bars: hidden while playing except under the mouse; faded in on pause. */
+#reader .rd-bar { position: absolute; left: 0; right: 0; }
+#reader .rd-bar.top { top: 0; height: 64px; }
+#reader .rd-bar.bottom { bottom: 0; height: 110px; }
+#reader .rd-bc { opacity: 1; transition: opacity 0.25s ease-in-out; }
+#reader.playing .rd-bar .rd-bc { opacity: 0; }
+#reader.playing .rd-bar:hover .rd-bc { opacity: 1; }
+#reader .rd-topin { position: absolute; left: 24px; right: 24px; top: 26px; height: 28px; display: flex; align-items: center; gap: 18px;
+  font: 500 13px "Segoe UI", system-ui, sans-serif; white-space: nowrap; letter-spacing: 0; }
+#reader .rd-topin .lbl { color: var(--rd-dim); }
+#reader .rd-topin .val { color: var(--rd-fg); }
+#reader .rd-topin .rem { color: var(--rd-dim); font-style: italic; }
+#reader .rd-topin .writing { color: var(--rd-accent); }
+#reader .rd-topin .grp { display: flex; align-items: center; gap: 6px; }
+#reader .rd-topin .sp { flex: 1; }
+#reader .rd-chev { display: flex; flex-direction: column; }
+#reader .rd-ib { display: inline-grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: none; color: var(--rd-dim); cursor: pointer; font: inherit; }
+#reader .rd-ib:hover { color: var(--rd-fg); }
+#reader .rd-ib:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 1px; }
+#reader .rd-ib.chev { width: 18px; height: 10px; }
+#reader .rd-ib.chev svg { width: 8px; height: 8px; }
+#reader .rd-ib.x { width: 28px; height: 28px; }
+#reader .rd-ib.x svg { width: 12px; height: 12px; }
+#reader .rd-ib.big { width: 32px; height: 32px; }
+#reader .rd-ib.big svg { width: 20px; height: 20px; }
+#reader .rd-ib svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+#reader .rd-ib svg .solid { fill: currentColor; stroke: none; }
+#reader .rd-slider { position: absolute; height: 24px; cursor: pointer; touch-action: none; }
+#reader .rd-slider .track { position: absolute; top: 11px; height: 2px; background: var(--rd-dim); }
+#reader .rd-slider .fill { position: absolute; top: 11px; height: 2px; background: var(--rd-fg); }
+#reader .rd-slider .knob { position: absolute; top: 6px; width: 12px; height: 12px; border-radius: 50%; background: var(--rd-fg); }
+#reader .rd-btns { position: absolute; display: flex; align-items: center; justify-content: flex-end; gap: 14px; height: 32px; }
+#reader .rd-hint { position: absolute; transform: translate(-50%, -50%); color: var(--rd-dim); font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: 1.3px; text-transform: uppercase; pointer-events: none; white-space: nowrap; }
+
+@media (prefers-reduced-motion: reduce) {
+  #reader, #reader .rd-pause, #reader .rd-bc { transition: none; }
+  #reader .rd-dots, #reader .rd-blink { animation: none; }
+}

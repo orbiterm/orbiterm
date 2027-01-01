@@ -47,10 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         installMonitors()
         if !Trackpad.start() { NSLog("Orbiterm: trackpad finger tracking unavailable; ⌃ and the middle mouse button open the Ring") }
+        // Asleep is away from the keyboard: friends can't fire at it (Social.sleeping holds it after the wake until input).
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { Social.shared.sleeping() }
+        }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
             Trackpad.start()
             // Sleep kills the live line to the API without a word; open a fresh one.
-            MainActor.assumeIsolated { Social.shared.kick() }
+            MainActor.assumeIsolated { Social.shared.woke() }
         }
         engine.start()
         McpHub.shared.onChange = { [weak self] in self?.controller.pushMcp() }
@@ -88,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         McpHub.shared.stop()
         Cloud.shared.installOnQuit()
+        FeedbackFiles.cleanUp()
     }
 
     private var finishingWindow: NSPanel?
@@ -232,6 +237,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // ⌘V, ⌘C, ⌘X and ⌘A in the message panels (MessagePanel.editKey).
             if event.type == .keyDown, MessagePanel.editKey(event) { return nil }
+            // ⌘V with files or a picture on the clipboard while the feedback window is open: its attachments (FeedbackFiles).
+            if event.type == .keyDown, FeedbackFiles.pasteKey(event) { return nil }
             // A pinned terminal over another app: the app isn't active, so the menu's keys (⌘C ⌘V ⌘W ⌘F…) don't fire
             // by themselves. Offer them to the menu, which keeps the user's remapped shortcuts.
             if event.type == .keyDown, !NSApp.isActive, event.modifierFlags.contains(.command),
@@ -388,6 +395,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         add(edit, L("menu.copy"), #selector(NSText.copy(_:)), "c")
         keyed(edit, "envFiles", L("menu.envFiles"), #selector(envFiles), target: self)
         keyed(edit, "copyReply", L("menu.copyReply"), #selector(copyReply), target: self)
+        keyed(edit, "speedRead", L("menu.speedRead"), #selector(speedRead), target: self)
         add(edit, L("menu.paste"), #selector(NSText.paste(_:)), "v")
         add(edit, L("menu.selectAll"), #selector(NSText.selectAll(_:)), "a")
         // As in iTerm2: find in the terminal in front (its find bar), and clear it.
@@ -542,6 +550,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The chat window in front: its env files, over the terminal (or back).
     @objc private func envFiles() { (NSApp.keyWindow?.delegate as? ChatWindowController)?.toggleEnv() }
     @objc private func copyReply() { (NSApp.keyWindow?.delegate as? ChatWindowController)?.copyLastReply() }
+    /// The chat window in front: the last reply, one word at a time, over the pane with the keyboard.
+    @objc private func speedRead() { (NSApp.keyWindow?.delegate as? ChatWindowController)?.toggleSpeedRead() }
     @objc private func showShortcuts() { controller.overlay.showShortcuts(at: NSEvent.mouseLocation) }
     @objc private func showDashboard() { controller.showDashboard() }
     @objc private func reloadDashboard() { controller.reloadPages() }

@@ -1,0 +1,25 @@
+[package]
+name = "orbiterm-ui-settings"
+description = "Orbiterm's settings, themes and shortcuts screens"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-model.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-engine.workspace = true
+orbiterm-notes.workspace = true
+orbiterm-term.workspace = true
+orbiterm-usage.workspace = true
+orbiterm-ui.workspace = true
+async-channel.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+# Which families are monospaced (Settings' list for the terminals).
+[target.'cfg(target_os = "macos")'.dependencies]
+core-text = "21"

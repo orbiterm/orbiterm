@@ -1,0 +1,22 @@
+[package]
+name = "orbiterm-engine"
+description = "The watcher: every Claude, Codex, Antigravity and Cursor session on this computer, what it does and whose turn it is"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-usage.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+async-channel.workspace = true
+chrono.workspace = true
+libc.workspace = true
+notify.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+md-5 = "0.10"
+memchr = "2"

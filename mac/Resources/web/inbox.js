@@ -9,6 +9,9 @@
 // Center's. Opening the view reads everything (YouTube's bell): the dots stay while it's open. No sound, no dismiss, no
 // "mark all read": news to read, not a to-do list. The design: ~/Desktop/orbiterm-zil-tasarim/spec.md. Its look:
 // notifications.css.
+// A comment on your profile is Steam's comment notification (araştırma/profil-imza/steam-bildirim.md): the writer's picture,
+// "X commented on your profile", their words in quotes; all of them one row (the newest, "+N" for the others still unread),
+// and a click on it opens your profile at its comments.
 // What has no history on the server is kept here, newest 20 each: your level-ups (nf.levels) and the friend requests
 // accepted (nf.friends); and the friends' moments the feed told of (nf.feed), as the server keeps only today's flames
 // and a week of badges.
@@ -141,6 +144,55 @@ window.Inbox = (() => {
     `<span class="nf-av" style="--rc:${p.rc}">${p.avatar ? `<img alt="" src="${esc(p.avatar)}">` : esc(p.name.trim().charAt(0).toUpperCase() || '?')}</span>` +
     (sub ? `<span class="nf-sub">${sub}</span>` : '');
 
+  // ---------- a comment on your profile ----------
+  // Who wrote it: a friend as the app knows them, anyone else by the name and picture the notification carries.
+  function cmWho(n) {
+    const p = (n && n.params) || {};
+    const by = p.by && typeof p.by === 'object' ? p.by : { name: p.name };
+    const w = who(by);
+    if (!w.avatar && by.avatar) w.avatar = by.avatar;
+    return w;
+  }
+  // Its words as the notification carries them: every [spoiler] already covered by the API (a mark stands for it, drawn as a
+  // covered chip), and the bad words masked while your filter is on (the API masks them too; this follows the switch at once).
+  const SPOILER_RE = /\u2588{3,}/g;
+  function cmText(n) {
+    const p = (n && n.params) || {};
+    const s = typeof p.text === 'string' ? p.text : String((n && n.body) || '');
+    return window.Comments?.prefs().filter !== false && window.Profanity ? Profanity.mask(s) : s;
+  }
+  const cmPlain = (n) => cmText(n).replace(SPOILER_RE, t('messages.comment.spoiler'));
+  const cmQuote = (n) => {
+    const s = cmText(n);
+    return s ? `<q>${esc(s).replace(SPOILER_RE, `<i class="cm-spm" role="img" aria-label="${esc(t('messages.comment.spoiler'))}"></i>`)}</q>` : '';
+  };
+  const cmMore = (it) => (it.more > 0 ? t('messages.comment.more', { count: it.more, n: it.more }) : '');
+  // A shared env's pictures, drawn as the app draws them (EnvKit): the project's tile coloured from its share id, a person's face from
+  // theirs (the photo when there is one, else initials). FNV-1a over the id's UTF-8 bytes, as EnvKit.hash.
+  const envHash = (s) => {
+    let h = 2166136261;
+    for (const b of new TextEncoder().encode(String(s || ''))) h = Math.imul(h ^ b, 16777619) >>> 0;
+    return h;
+  };
+  const ENV_FACES = [[12, 3], [13, 5], [11, 3], [10, 2], [7, 6], [13, 9], [15, 7], [7, 12], [11, 6], [13, 14], [14, 12], [10, 3]];
+  const envInitials = (name) => {
+    const w = String(name || '?').trim().split(/\s+/).filter(Boolean);
+    return (w.length > 1 ? w[0].charAt(0) + w[1].charAt(0) : (w[0] || '?').charAt(0)).toLocaleUpperCase(I18N.locale);
+  };
+  const envTile = (share, size, waiting) =>
+    `<span class="env-pt v${envHash(share.id) % 5}${waiting ? ' wait' : ''}" style="--s:${size}rem">${esc((String(share.title || '').trim().charAt(0) || '?').toLocaleUpperCase(I18N.locale))}</span>`;
+  const envFace = (p, raw, size) => {
+    const [c1, c2] = ENV_FACES[envHash(raw && raw.id) % ENV_FACES.length];
+    const pic = p.avatar || (raw && raw.avatar);
+    return `<span class="env-av" style="--s:${size}rem;--c1:var(--a${c1});--c2:var(--a${c2})">${pic ? `<img alt="" src="${esc(pic)}">` : esc(envInitials(p.name))}</span>`;
+  };
+  const ENV_SVG = (d) => `<svg class="env-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const ENV_ICON = {
+    share: ENV_SVG('<circle cx="8.2" cy="12" r="3"/><path d="M11.2 12h8.3M16.6 12v2.6M19.5 12v3"/><path d="M4.2 7.3A9.2 9.2 0 0 1 18.6 5.4"/><path d="M18.9 2.6v3h-3"/><path d="M19.8 16.7A9.2 9.2 0 0 1 5.4 18.6"/><path d="M5.1 21.4v-3h3"/>'),
+    doc: ENV_SVG('<path d="M14 3H7.5A2.5 2.5 0 0 0 5 5.5v13A2.5 2.5 0 0 0 7.5 21h9a2.5 2.5 0 0 0 2.5-2.5V8z"/><path d="M14 3v3.5A1.5 1.5 0 0 0 15.5 8H19"/>'),
+    lock: ENV_SVG('<rect x="5" y="10.5" width="14" height="10.5" rx="2.6"/><path d="M8.2 10.5V7.8a3.8 3.8 0 0 1 7.6 0v2.7"/><path d="M12 14.6v2.4"/>'),
+  };
+
   // ---------- the items ----------
   let C = null; // cloud.js's side: S, wnUnread, releases, richText, …
   let host = null, view = null, liveEl = null;
@@ -167,7 +219,20 @@ window.Inbox = (() => {
     // News: the developer's notes, and every release you have.
     const N = window.Social ? Social.notes() : null;
     const fresh = C.fresh();
-    if (N) for (const n of N.list) out.push({ id: `n:${n.id}`, kind: 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n });
+    // Comments on your profile are one row, as Steam rolls a thread's notifications up: the newest, and how many more are unread.
+    const cms = [];
+    if (N) {
+      for (const n of N.list) {
+        const it = { id: `n:${n.id}`, kind: 'dev', f: 'news', at: +new Date(n.at), unread: fresh.has(n.id) || !n.read, note: n };
+        if (n.kind === 'profile_comment') cms.push(it);
+        else out.push(it);
+      }
+    }
+    if (cms.length) {
+      cms.sort((a, b) => b.at - a.at);
+      const news = cms.filter((k) => k.unread).length;
+      out.push({ id: 'cm', kind: 'comment', f: 'friends', at: cms[0].at, unread: news > 0, note: cms[0].note, all: cms, more: Math.max(0, news - 1) });
+    }
     const rels = (window.WhatsNew?.on && C.releases()) || [];
     const cur = rels.length ? C.current(rels) : null;
     for (const r of rels) {
@@ -215,6 +280,8 @@ window.Inbox = (() => {
     }
     // A shared note a friend invited you to: stays here until you answer it.
     for (const n of window.Social?.noteInvites?.() || []) out.push({ id: `ni:${n.id}`, kind: 'noteInvite', f: 'friends', at: +new Date(n.updatedAt) || Date.now(), unread: true, inv: n });
+    // A shared env a friend invited you to: the same, stays until you answer it.
+    for (const n of window.Social?.envInvites?.() || []) out.push({ id: `ei:${n.id}`, kind: 'envInvite', f: 'friends', at: +new Date(n.updatedAt) || Date.now(), unread: true, inv: n });
     out.sort((a, b) => b.at - a.at);
     // An update waiting to go in: pinned above them all, never filtered out.
     if (S.update && window.WhatsNew) out.unshift({ id: 'u', kind: 'update', f: 'news', at: 0, unread: false, rel: S.update, pinned: true });
@@ -306,6 +373,7 @@ window.Inbox = (() => {
       case 'release': return t('inbox.release.here', { version: it.rel.version });
       case 'update': return t('inbox.release.ready', { version: it.rel.version });
       case 'dev': return it.note.title || t('inbox.dev.from');
+      case 'comment': return t('messages.comment.line', { name: cmWho(it.note).name });
       case 'badge': {
         const tn = tierName(it.b);
         return t('inbox.badge.earned', { badge: `${badgeName(it.b)}${tn ? ` · ${tn}` : ''}` });
@@ -315,7 +383,8 @@ window.Inbox = (() => {
       case 'friend': return friendTitle(it);
       case 'stack': return stackTitle(it);
       case 'goal': return t('inbox.goal.title');
-      case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.owner).name, title: it.inv.title || t('inbox.noteInvite.fallback') });
+      case 'noteInvite': return t('inbox.noteInvite.title', { name: who(it.inv.invitedBy || it.inv.owner).name, title: veilNote(it.inv.title) || t('inbox.noteInvite.fallback') });
+      case 'envInvite': return t('inbox.envInvite.title', { name: who(it.inv.invitedBy || it.inv.owner).name, title: it.inv.title });
     }
     return '';
   }
@@ -327,6 +396,10 @@ window.Inbox = (() => {
       }
       case 'update': return t('inbox.release.restart');
       case 'dev': return String(it.note.body || '').split(/\n\s*\n/)[0];
+      case 'comment': {
+        const said = cmPlain(it.note);
+        return said ? `\u201c${said}\u201d` : '';
+      }
       case 'badge': return it.b.rare != null ? t(rare(it.b.rare) ? 'inbox.badge.prev.rare' : 'inbox.badge.prev', { pct: pct(it.b.rare) }) : it.b.how || '';
       case 'level': {
         const nx = nextRank(it.lv.level);
@@ -337,6 +410,7 @@ window.Inbox = (() => {
       case 'stack': return stackNames(it);
       case 'goal': return t('inbox.goal.prev', { hours: num(it.line.hours) });
       case 'noteInvite': return guest() ? t('inbox.noteInvite.signIn.prev') : t('inbox.noteInvite.prev');
+      case 'envInvite': return guest() ? t('inbox.noteInvite.signIn.prev') : t('inbox.envInvite.prev');
     }
     return '';
   }
@@ -346,11 +420,17 @@ window.Inbox = (() => {
     switch (it.kind) {
       case 'release': case 'update': return `<span class="nf-ic nf-ic-ver" aria-hidden="true">${esc(shortVer(it.rel.version))}</span>`;
       case 'dev': return '<span class="nf-ic nf-ic-dev" aria-hidden="true"><img src="logo.png" alt=""></span>';
+      case 'comment': return `<span class="nf-ic" aria-hidden="true">${av(cmWho(it.note), `<i class="nf-cmb">${window.Comments ? Comments.ICON.bubble : ''}</i>`)}</span>`;
       case 'badge': return `<span class="nf-ic nf-ic-badge" aria-hidden="true">${art(it.b.id, it.b.tier, 46)}</span>`;
       case 'level': return `<span class="nf-ic nf-ic-lvl" aria-hidden="true">${it.lv.level}</span>`;
       case 'week': return `<span class="nf-ic nf-ic-week${it.w.place <= 3 ? ` m${it.w.place}` : ''}" aria-hidden="true">#${it.w.place}</span>`;
       case 'goal': return '<span class="nf-ic nf-ic-goal" aria-hidden="true">🏆</span>';
       case 'noteInvite': return `<span class="nf-ic" aria-hidden="true">${av(who(it.inv.owner), '✎')}</span>`;
+      case 'envInvite': {
+        // The project's tile, still dashed until it's yours, with the sender's face on its corner.
+        const from = it.inv.invitedBy || it.inv.owner;
+        return `<span class="nf-ic" aria-hidden="true">${envTile(it.inv, 2.5)}<span class="nf-sub nf-sub-face">${envFace(who(from), from, 1.375)}</span></span>`;
+      }
       case 'stack': {
         const ppl = [];
         for (const k of it.kids) if (!ppl.some((p) => p.id === k.line.who?.id)) ppl.push(who(k.line.who));
@@ -368,11 +448,12 @@ window.Inbox = (() => {
   function rowHTML(it, { d = 0, enter = false, kid = false, extra = '' } = {}) {
     const title = titleOf(it), prev = prevOf(it);
     const voted = it.kind === 'release' && arranged(it.rel).top.some((l) => l.voted);
-    const label = `${it.unread ? `${t('inbox.unread')}. ` : ''}${title}. ${prev}${it.at ? `. ${fullTime(it.at)}` : ''}`;
+    const more = it.kind === 'comment' ? cmMore(it) : '';
+    const label = `${it.unread ? `${t('inbox.unread')}. ` : ''}${title}. ${prev}${more ? `. ${more}` : ''}${it.at ? `. ${fullTime(it.at)}` : ''}`;
     return `<button type="button" class="nf-row${it.unread ? ' unread' : ''}${enter ? ' enter' : ''}" data-id="${esc(it.id)}" style="--nf-k:${kOf(it)};--d:${d}" aria-current="false"${extra} aria-label="${esc(label)}">` +
       `<span class="nf-dot" aria-hidden="true"></span>${icon(it, kid)}<span class="nf-main"><span class="nf-head"><span class="nf-title">${esc(title)}</span>` +
-      `<time class="nf-time">${rowTime(it.at)}</time></span><span class="nf-prev">${esc(prev)}</span>` +
-      `${voted ? `<span class="nf-chip">${STAR}${esc(t('inbox.voted'))}</span>` : ''}</span></button>`;
+      `<time class="nf-time">${rowTime(it.at)}</time></span><span class="nf-prev">${it.kind === 'comment' ? cmQuote(it.note) : esc(prev)}</span>` +
+      `${voted ? `<span class="nf-chip">${STAR}${esc(t('inbox.voted'))}</span>` : ''}${more ? `<span class="nf-chip nf-plus" title="${esc(more)}">+${it.more}</span>` : ''}</span></button>`;
   }
   // A stack: closed, one card with two plates peeking under it; open, a header line and its rows (inert while closed).
   const stackHead = (it) =>
@@ -423,6 +504,22 @@ window.Inbox = (() => {
       `<div class="nf-from"><span class="nf-ic nf-ic-dev"><img src="logo.png" alt=""></span><span><b>Atalay</b><small>${esc(t('inbox.dev.role'))}</small></span></div>` +
       `<h2 class="nf-note-title">${C.richText(x.title || '')}</h2>${x.body ? `<div class="nf-note-text">${C.richText(x.body)}</div>` : ''}` +
       `<div class="nf-actions">${button('glass', 'feedback', t('inbox.dev.feedback'))}</div>`;
+  }
+
+  // Someone wrote on your profile (the API's `profile_comment`): who, and their words in quotes, the newest first (the ones
+  // still unread lit), and the way to the comments. A click on the row goes there right away (onClick); this is what the
+  // keyboard and the first opening show.
+  function commentSheet(it) {
+    const card = (k, i) => {
+      const p = cmWho(k.note), said = cmQuote(k.note);
+      return `<div class="nf-moment nf-cm${k.unread ? ' unread' : ''}" style="--d:${i};--m:${p.rc}">${av(p)}<div><p><b>${esc(p.name)}</b>${window.Social?.adminMark ? Social.adminMark(p, 'only') : ''}</p>` +
+        `${said ? `<p class="nf-cm-q">${said}</p>` : ''}<small><span class="nf-when">${esc(agoShort(k.at))}</span></small></div></div>`;
+    };
+    const more = cmMore(it);
+    return eyebrow(it, t('comments.inbox.eyebrow')) +
+      `<h2 class="nf-note-title nf-top">${esc(titleOf(it))}</h2>${more ? `<div class="nf-line"><span>${esc(more)}</span></div>` : ''}` +
+      `<div class="nf-moments">${(it.all || []).slice(0, 12).map(card).join('')}</div>` +
+      `<div class="nf-actions">${button('glass', 'comments', t('comments.inbox.open'))}</div>`;
   }
 
   function badgeSheet(it) {
@@ -545,22 +642,45 @@ window.Inbox = (() => {
       `<div class="nf-next" style="margin-top:1.25rem">${I18N.html('inbox.goal.line', { h })}<div class="nf-bar-xp" style="--m:var(--accent-rgb)"><i style="width:100%"></i></div></div>` +
       `<div class="nf-actions">${button('glass', 'board', t('inbox.board'))}</div>`;
   }
+  // A shared note's name shows its passwords and keys as dots, as the notes do (notes-secrets.js).
+  function veilNote(title) {
+    return window.notesSecrets ? window.notesSecrets.veil(title || '') : title;
+  }
   // No account on this computer (only a hacker name): a shared note's invite waits, and opening it asks for the sign-in.
   const guest = () => window.Account?.state?.()?.signedIn === false;
   // A shared note's invite: who shared it, who else is in it, and the two answers.
   function noteInviteSheet(it) {
     const n = it.inv, people = (n.members || []).filter((m) => !m.owner).map((m) => (m.invited ? t('inbox.noteInvite.invited', { name: m.name }) : m.name));
-    return eyebrow(it, t('inbox.noteInvite.eyebrow')) + `<h2 class="nf-note-title nf-top">${esc(n.title || t('inbox.noteInvite.untitled'))}</h2>` +
+    return eyebrow(it, t('inbox.noteInvite.eyebrow')) + `<h2 class="nf-note-title nf-top">${esc(veilNote(n.title) || t('inbox.noteInvite.untitled'))}</h2>` +
       `<p class="nf-note-body">${esc(t('inbox.noteInvite.wants', { name: who(n.owner).name }))} ` +
       `${people.length ? `${esc(t('inbox.noteInvite.also', { names: names(people) }))} ` : ''}${esc(t('inbox.noteInvite.accept'))}</p>` +
       `<p class="nf-note-body">${esc(t('inbox.noteInvite.stored'))}</p>` +
       `<div class="nf-actions">${guest() ? button('glass', 'noteSignIn', t('inbox.noteInvite.signIn'), ` data-note="${esc(n.id)}"`) : button('glass', 'noteAccept', t('inbox.noteInvite.acceptBtn'), ` data-note="${esc(n.id)}"`)}${button('glass', 'noteDecline', t('inbox.noteInvite.decline'), ` data-note="${esc(n.id)}"`)}</div>`;
   }
+  // A shared env's invite (araştırma/ortak-env/mock, mock-04-invite-bell): the sender handing the project over, who wants to share
+  // what, its files, and the two answers. Opening it is done by the app (it asks which folder the files go to; "Projeme ekle" there
+  // accepts): a page never holds an env value.
+  function envInviteSheet(it) {
+    const n = it.inv, from = n.invitedBy || n.owner, p = who(from), files = (n.files || []).map((f) => f.path).filter(Boolean);
+    const counts = { files: t('env.share.files', { count: files.length }), vars: t('env.variables', { count: n.vars || 0 }) };
+    const two = (n.members || []).filter((m) => !m.invited).length <= 1;
+    const data = ` data-env="${esc(n.id)}"`;
+    return `<div class="nf-env">` +
+      `<div class="nf-env-meta">${ENV_ICON.share}<b>${esc(t('inbox.envInvite.eyebrow'))}</b>${it.at ? `<time datetime="${new Date(it.at).toISOString()}">${fullTime(it.at)}</time>` : ''}</div>` +
+      `<div class="nf-env-hero" aria-hidden="true">${envFace(p, from, 4.25)}<svg class="nf-env-arc" viewBox="0 0 72 40"><path class="dash" d="M4 30 C 20 4, 52 4, 68 30"/><path d="M62 24l6 6-8 2"/></svg>${envTile(n, 4.25, true)}</div>` +
+      `<h2 class="nf-env-title">${I18N.html('inbox.envInvite.heading', { name: p.name, title: n.title })}</h2>` +
+      `<p class="nf-env-text">${esc(t((two ? 'inbox.envInvite.text.two' : 'inbox.envInvite.text.many') + (window.__platform === 'win32' ? '.win' : ''), counts))}</p>` +
+      (files.length ? `<div class="nf-env-files">${files.map((f) => `<span class="nf-env-chip">${ENV_ICON.doc}${esc(f)}</span>`).join('')}</div>` : '') +
+      `<div class="nf-actions nf-env-btns">${guest() ? button('primary', 'envSignIn', t('inbox.envInvite.signIn'), data) : button('primary', 'envOpen', t('inbox.envInvite.open'), data)}${button('glass', 'envDecline', t('inbox.envInvite.decline'), data)}</div>` +
+      `<p class="nf-env-safe">${ENV_ICON.lock}<span>${esc(t('inbox.envInvite.stored'))}</span></p></div>`;
+  }
   function sheet(it) {
     switch (it.kind) {
+      case 'envInvite': return envInviteSheet(it);
       case 'noteInvite': return noteInviteSheet(it);
       case 'release': case 'update': return releaseSheet(it);
       case 'dev': return devSheet(it);
+      case 'comment': return commentSheet(it);
       case 'badge': return badgeSheet(it);
       case 'level': return levelSheet(it);
       case 'friend': return friendSheet(it);
@@ -792,6 +912,28 @@ window.Inbox = (() => {
           }),
         });
       }
+      case 'envSignIn': {
+        const id = b.dataset.env, box = b.closest('.nf-actions');
+        if (!box || !window.Notes?.mountSignIn) return;
+        box.innerHTML = '';
+        box.classList.add('si-inline');
+        return void window.Notes.mountSignIn(box, {
+          why: 'open',
+          onDone: () => {
+            window.webkit?.messageHandlers?.radar?.postMessage({ type: 'envInvite', act: 'open', id });
+            st.sel = null;
+            reading(false);
+            render();
+          },
+        });
+      }
+      case 'envOpen':
+      case 'envDecline': {
+        // The app answers the API and, for Open, shows where the files go.
+        window.webkit?.messageHandlers?.radar?.postMessage({ type: 'envInvite', act: b.dataset.act === 'envOpen' ? 'open' : 'decline', id: b.dataset.env });
+        b.disabled = true;
+        return;
+      }
       case 'noteAccept':
       case 'noteDecline': {
         const id = b.dataset.note, me = Social.state()?.me?.id;
@@ -805,6 +947,7 @@ window.Inbox = (() => {
           render();
         });
       }
+      case 'comments': return window.Comments?.showMine();
       case 'roadmap': return window.GitView?.view('roadmap');
       case 'board': return window.GitView?.view('board');
       case 'inventory': return window.GitView?.view('profile');
@@ -864,6 +1007,8 @@ window.Inbox = (() => {
       return g.querySelector('.nf-gh-t')?.focus({ preventScroll: true });
     }
     select(r.dataset.id, false);
+    // A comment's row opens your profile at its comments, as Steam's comment notification does (showMine reads them).
+    if (r.dataset.id === 'cm') return void window.Comments?.showMine();
     if (narrow()) reading(true);
   }
   // A stack opened or closed in place, so it moves (a redraw would show it already there).
@@ -962,7 +1107,7 @@ window.Inbox = (() => {
   // don't: they light the Friends filter only.
   function unseen() {
     if (isOpen) return 0;
-    let n = levels().filter((l) => l.at > seenAt).length + weeksKept().filter((w) => w.at > seenAt).length + (window.Social?.noteInvites?.() || []).length;
+    let n = levels().filter((l) => l.at > seenAt).length + weeksKept().filter((w) => w.at > seenAt).length + (window.Social?.noteInvites?.() || []).length + (window.Social?.envInvites?.() || []).length;
     const B = window.Badges?.mine();
     if (B && B.badges) {
       n += B.badges.filter((b) => b.tier && b.earnedAt && +new Date(b.earnedAt) > seenAt && Date.now() - +new Date(b.earnedAt) < BADGE_DAYS * DAY).length;
@@ -1036,7 +1181,7 @@ window.Inbox = (() => {
     });
     window.Social?.on((ev) => {
       // cloud.js renders on a note itself, after this.
-      if (ev.type === 'notification' && ev.notification) live.add(`n:${ev.notification.id}`);
+      if (ev.type === 'notification' && ev.notification) live.add(ev.notification.kind === 'profile_comment' ? 'cm' : `n:${ev.notification.id}`);
       if (ev.type === 'badge') badgeLive = true;
       if (ev.type === 'feed' && ev.line && keepLines([ev.line])) {
         live.add(`f:${ev.line.id}`);

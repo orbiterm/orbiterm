@@ -1,0 +1,28 @@
+[package]
+name = "orbiterm-ui-messages"
+description = "Orbiterm's friends and messages screens"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+orbiterm-base.workspace = true
+orbiterm-cloud.workspace = true
+orbiterm-ui.workspace = true
+gpui.workspace = true
+gpui-base.workspace = true
+fancy-regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+regex.workspace = true
+uuid.workspace = true
+unicode-normalization = "0.1"
+unicode-segmentation = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }

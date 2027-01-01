@@ -50,6 +50,8 @@ final class ChatHUD: ObservableObject {
     /// The env view (EnvView.swift) is over the terminal, and it holds changes not saved: the header's env button.
     @Published var envOpen = false
     @Published var envUnsaved = false
+    /// A friend changed the shared env of this window's folder and it was not looked at yet (EnvSync.hasUnseen): a dot on the env button.
+    @Published var envDot = false
     /// False while the window is hidden, so its clocks stop ticking.
     @Published var visible = false
     /// The dashboard's streamer mode (Streamer.swift): the header and the footer show made-up names.
@@ -153,6 +155,7 @@ struct ChatHeaderView: View {
     let onTogglePin: () -> Void
     let onEnd: () -> Void
     let onCopyReply: () -> Void
+    let onSpeedRead: () -> Void
     let onToggleFavorite: () -> Void
     let onToggleEnv: () -> Void
 
@@ -168,7 +171,7 @@ struct ChatHeaderView: View {
                     TitleRow(hud: hud, now: tl.date, status: status, hex: hex)
                         .frame(height: 32)
                     HUDRow(hud: hud, now: tl.date, hex: hex, onTogglePin: onTogglePin, onEnd: onEnd,
-                           onCopyReply: onCopyReply, onToggleFavorite: onToggleFavorite, onToggleEnv: onToggleEnv)
+                           onCopyReply: onCopyReply, onSpeedRead: onSpeedRead, onToggleFavorite: onToggleFavorite, onToggleEnv: onToggleEnv)
                         .frame(height: 30)
                         .zIndex(1)
                 }
@@ -346,6 +349,7 @@ private struct HUDRow: View {
     let onTogglePin: () -> Void
     let onEnd: () -> Void
     let onCopyReply: () -> Void
+    let onSpeedRead: () -> Void
     let onToggleFavorite: () -> Void
     let onToggleEnv: () -> Void
 
@@ -379,13 +383,15 @@ private struct HUDRow: View {
             if hud.status != "terminal" && !hud.paneSplit {
                 HUDButton(symbol: "doc.on.doc", active: false,
                           help: L("chat.help.copyReply"), hex: hex, action: onCopyReply)
+                HUDButton(symbol: "", label: L("chat.reader.button"), active: false,
+                          help: L("chat.help.speedRead"), hex: hex, action: onSpeedRead)
             }
             if !hud.paneSplit || hud.envOpen {
             HUDButton(symbol: "", label: "env", active: hud.envOpen,
                       help: hud.envOpen ? L("chat.help.envBack")
                           : L("chat.help.env")
                               + (hud.envUnsaved ? L("chat.help.envUnsaved") : ""),
-                      hex: ThemeStore.shared.hex("--amber"), badge: hud.envUnsaved, action: onToggleEnv)
+                      hex: ThemeStore.shared.hex("--amber"), badge: hud.envUnsaved || hud.envDot, action: onToggleEnv)
             }
             // With tabs, each chat tab carries its own star (PaneTabBar), and with split panes each pane's bar does; the
             // window's star is for a single chat.
@@ -995,6 +1001,10 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private var env: EnvModel?
     private var envHost: EnvHostingView?
     private var envSub: AnyCancellable?
+    /// The speed reader (SpeedReader.swift): over one pane, one at a time per window.
+    private var reader: SpeedReaderHostingView?
+    private weak var readerPane: ChatTerminalView?
+    private var envShareSub: AnyCancellable?
 
     /// `claudeArgs` nil opens a plain terminal in `cwd`.
     init(cwd: String, claudeArgs: [String]?, sessionId: String?, title: String, fontSize: CGFloat, frame: NSRect,
@@ -1164,10 +1174,17 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
             onTogglePin: { [weak self] in self?.togglePin() },
             onEnd: { [weak self] in self?.endChat() },
             onCopyReply: { [weak self] in self?.copyLastReply() },
+            onSpeedRead: { [weak self] in self?.toggleSpeedRead() },
             onToggleFavorite: { [weak self] in self?.toggleFavorite() },
             onToggleEnv: { [weak self] in self?.toggleEnv() }))
         let ticker = NSHostingView(rootView: ChatTickerView(hud: hud))
         glowing = [header, ticker, paneArea, tabBar]
+        // The env button's dot: a friend changed this folder's shared env since the env view was last opened.
+        envShareSub = EnvSync.shared.$rev.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            guard let self else { return }
+            let dot = !self.envShown && EnvSync.shared.hasUnseen(folder: self.currentFolder)
+            if self.hud.envDot != dot { self.hud.envDot = dot }
+        }
 
         for v in [container, beam] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
@@ -1318,6 +1335,85 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         showCopied(text)
+    }
+
+    /// The reply of the AI in pane `tv` and whether it is still working, for the speed reader. Claude's from its transcript,
+    /// the others' from their own record (the engine finds the file; never McpEngine.logPath here, it waits on this thread).
+    private func speedReadText(of tv: ChatTerminalView, _ done: @escaping (String?, Bool) -> Void) {
+        let b = briefFor(tv)
+        let busy = (b ?? (hud.paneSplit ? nil : hud.brief))?.status == "busy"
+        if let b, b.id.hasPrefix("ai:") {
+            let kind: String
+            switch b.name {
+            case "Codex": kind = "codex"
+            case "Antigravity": kind = "agy"
+            case "Cursor": kind = "cursor"
+            default: return done(nil, busy)
+            }
+            guard let engine = manager?.engine else { return done(nil, busy) }
+            engine.logPath(ofOther: b.id) { path in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var text: String?
+                    if let path {
+                        switch kind {
+                        case "codex": text = McpReply.codex(path)
+                        case "agy": text = McpReply.agy(path)
+                        default: text = McpReply.cursor(path)
+                        }
+                    }
+                    DispatchQueue.main.async { done(text, busy) }
+                }
+            }
+            return
+        }
+        guard let sid = b.map({ $0.convId ?? $0.id }) ?? (hud.paneSplit ? nil : sessionId) else { return done(nil, busy) }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = LastReply.text(sessionId: sid)
+            DispatchQueue.main.async { done(text, busy) }
+        }
+    }
+
+    /// The reader's button and shortcut: the last reply of the pane's AI, one word at a time over that pane; pressed again
+    /// it closes. Only that pane changes.
+    func toggleSpeedRead(of tv: ChatTerminalView? = nil) {
+        if let r = reader {
+            let pane = readerPane
+            let same = tv == nil || tv === pane
+            reader = nil
+            readerPane = nil
+            r.dismiss()
+            if let pane, pane.window != nil, !pane.isHiddenOrHasHiddenAncestor { focus(pane) }
+            if same { return }
+        }
+        guard !envShown else { return NSSound.beep() }
+        let pane = tv ?? focusedTerminal
+        guard pane.window != nil else { return NSSound.beep() }
+        let model = SpeedReaderModel()
+        switch briefFor(pane)?.name {
+        case "Codex": model.ai = "codex"
+        case "Antigravity": model.ai = "agy"
+        case "Cursor": model.ai = "cursor"
+        default: break
+        }
+        model.source = { [weak self, weak pane] done in
+            guard let self, let pane else { return done(nil, false) }
+            self.speedReadText(of: pane, done)
+        }
+        let host = SpeedReaderHostingView(rootView: SpeedReaderView(model: model))
+        host.model = model
+        host.sizingOptions = []
+        host.frame = pane.bounds
+        host.autoresizingMask = [.width, .height]
+        host.onClosed = { [weak self, weak host, weak pane] in
+            guard let self, let host, self.reader === host else { return }
+            self.reader = nil
+            self.readerPane = nil
+            if let pane, pane.window != nil, !pane.isHiddenOrHasHiddenAncestor { self.focus(pane) }
+        }
+        pane.addSubview(host)
+        reader = host
+        readerPane = pane
+        host.present()
     }
 
     private func showCopied(_ text: String) {
@@ -1773,6 +1869,9 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         let ts = terminals(in: tab)
         return focusHistory.last { t in ts.contains { $0 === t } } ?? ts.first ?? terminal
     }
+
+    /// The folders of the panes of this window (the main terminal's and every extra one).
+    var openFolders: [String] { [(shellPid > 0 ? Proc.cwd(shellPid) : nil) ?? cwd] + extras.map { $0.currentFolder } }
 
     /// Where a new terminal "here" opens: the folder the shell of the pane in front is in now (it may have cd'd).
     var currentFolder: String {
@@ -2399,6 +2498,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         envHost?.isHidden = false
         paneArea.isHidden = true
         hud.envOpen = true
+        hud.envDot = false
+        EnvSync.shared.viewOpened(folder: currentFolder)
         window?.makeFirstResponder(envHost)
         if let w = window {
             NSAccessibility.post(element: w, notification: .announcementRequested, userInfo: [.announcement: L("chat.env.announce"), .priority: NSAccessibilityPriorityLevel.low.rawValue])
@@ -2438,7 +2539,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         alert.addButton(withTitle: L("chat.dontSave"))
         alert.addButton(withTitle: L("common.cancel"))
         switch alert.runModal() {
-        case .alertFirstButtonReturn: return m.save()
+        case .alertFirstButtonReturn: return m.saveFlushed()
         case .alertSecondButtonReturn: return true
         default: return false
         }
@@ -2479,7 +2580,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         alert.addButton(withTitle: L("common.cancel"))
         alert.beginSheetModal(for: w) { r in
             MainActor.assumeIsolated {
-                if r == .alertFirstButtonReturn { if m.save() { then() } } else if r == .alertSecondButtonReturn { then() }
+                if r == .alertFirstButtonReturn { if m.saveFlushed() { then() } } else if r == .alertSecondButtonReturn { then() }
             }
         }
     }
@@ -2772,6 +2873,7 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
         bar.onMenu = { [weak self, weak tv] in tv.flatMap { self?.paneMenu($0) } }
         bar.onFavorite = { [weak self] in self?.toggleTabFavorite($0) }
         bar.onCopy = { [weak self, weak tv] in if let tv { self?.copyLastReply(of: tv) } }
+        bar.onRead = { [weak self, weak tv] in if let tv { self?.toggleSpeedRead(of: tv) } }
         bar.onEnv = { [weak self, weak tv] in
             guard let self, let tv else { return }
             self.focus(tv)
@@ -3169,6 +3271,8 @@ final class ChatWindowController: NSWindowController, NSWindowDelegate, LocalPro
     private func focus(_ tv: ChatTerminalView) {
         // The env view is over the terminals: the keys go there, never to a terminal nobody sees.
         if envShown { window?.makeFirstResponder(envHost); return }
+        // The speed reader is over this pane: the keys go to it.
+        if let r = reader, readerPane === tv, r.superview != nil { window?.makeFirstResponder(r); return }
         window?.makeFirstResponder(tv)
         focusChanged()
     }

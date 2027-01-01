@@ -16,6 +16,7 @@
   "shortcutsWheel": "Ring",
   "envFiles": "Env dosyaları",
   "copyReply": "Claude'un son yanıtını kopyala",
+  "speedRead": "Son cevabı hızlı oku",
   "closePane": "Sekmeyi veya bölmeyi kapat",
   "closeWindow": "Terminal penceresini kapat",
   "undoClose": "Kapatmayı geri al",

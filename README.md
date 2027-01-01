@@ -5,7 +5,7 @@
 <h1 align="center">Orbiterm</h1>
 
 <p align="center">
-  A HUD for running many AI coding sessions (Claude Code, Codex, Antigravity) on a Mac or on Windows: every session on a
+  A HUD for running many AI coding sessions (Claude Code, the Codex CLI, the Antigravity CLI) on a Mac or on Windows: every session on a
   live orbit map, each chat in its own window that keeps running in the background, terminals as flying cars, and
   friends with messages and levels.
 </p>
@@ -28,9 +28,11 @@
 
 - **Every Claude Code session on one screen.** Busy, waiting for you and asking for approval each have their colour;
   subagents, tool calls, the files they touch, web research, tokens and spend (at API list prices) update live.
-- **Codex and Antigravity too.** Their sessions are planets of their own, read from their own logs: working, waiting
-  for your approval or your turn, what you asked and the command they run; Antigravity's subagents show as workers, as
-  Claude's do. Gemini, OpenCode, Aider, Cursor's agent, Copilot and other AI coding tools in a terminal are planets too.
+- **Codex and Antigravity too.** Their command-line tools (`codex` and the `agy` Antigravity CLI) run in a terminal;
+  Codex Desktop's tasks and the Antigravity IDE's sessions aren't supported yet. Their sessions are planets of their
+  own, read from their own logs: working, waiting for your approval or your turn, what you asked and the command they
+  run; Antigravity's subagents show as workers, as Claude's do. Gemini, OpenCode, Aider, Cursor's agent, Copilot and
+  other AI coding tools in a terminal are planets too.
 - **Each chat in its own window.** Closing the window only hides it; the chat keeps running. On the Mac, chats end when
   you quit the app, and after an update's restart or a crash their windows come back and Claude, Codex or Antigravity
   picks up the same conversation. On Windows they run in a session host apart from the app, so they keep working after
@@ -47,15 +49,16 @@
   week.
 
 macOS 13 or later, Apple Silicon and Intel; Windows 10 or 11, 64-bit (the Windows app is in [`windows/`](windows/)).
-Works with Claude Code, Codex and Antigravity; not affiliated with Anthropic, OpenAI or Google.
+Works with Claude Code, Codex's CLI and the Antigravity CLI; not affiliated with Anthropic, OpenAI or Google.
 
 ## Privacy
 
 The full Privacy Notice and the Terms of Use are at https://orbiterm.dev/privacy/ and https://orbiterm.dev/terms/ (Turkish: https://orbiterm.dev/tr/gizlilik/ and https://orbiterm.dev/tr/kosullar/). In short:
 
-- The dashboard reads Claude Code's own files on your Mac (`~/.claude`: the session list and transcripts), and Codex's
+- The dashboard reads Claude Code's own files on your computer (`~/.claude`: the session list and transcripts; on Windows
+  `%USERPROFILE%\.claude`, its session list in `%USERPROFILE%\.claude\sessions`), and Codex's
   and Antigravity's own logs (`~/.codex/sessions`, `~/.gemini/antigravity-cli`), read only.
-  None of it leaves your Mac: no prompts, no code, no transcripts, no file names. The one exception is your token
+  None of it leaves your computer: no prompts, no code, no transcripts, no file names. The one exception is your token
   counts, for the Tokens leaderboard: for each day, AI tool, model (its name as the tool records it, a custom one's
   too) and effort level, the input, output, cache-read, cache-write and reasoning tokens and how many replies, never
   what was in them. They're sent at most every five minutes with a random ID for this computer's counts, and the

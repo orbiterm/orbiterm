@@ -502,8 +502,10 @@ window.Profile = (() => {
     const nick = isFriend ? (prof?.nick ?? f?.nick ?? null) : null;
     // The card shows what everybody sees: a stranger has no status dot (an admin's moderation console shows the real one), and
     // someone else's "invisible" is drawn as offline.
-    const presence = isSelf ? (Social?.state()?.me?.status || 'offline') : (isFriend ? (prof?.presence || f?.presence || 'offline') : null);
+    const presence = isSelf ? (Social?.state()?.me?.status || 'offline') : (isFriend ? (f?.presence || prof?.presence || 'offline') : null);
     const cardPresence = presence === 'invisible' && !isSelf ? 'offline' : presence;
+    // Away by itself (the API's afk), not picked: "AFK". A friend's only: your own card shows the status you picked.
+    const afk = isFriend && !!f?.afk;
     const themeId = prof?.theme ?? seed?.theme ?? null;
 
     host.classList.add('pv-body');
@@ -548,7 +550,9 @@ window.Profile = (() => {
           ? `<span class="pv-state">${esc(t('profile.requestSent'))}</span>`
           : relation === 'asked'
             ? `<button type="button" class="bd-primary" data-pv-act="accept">${PV_ICONS.check}${esc(t('profile.accept'))}</button>`
-            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}${esc(t('profile.addFriend'))}</button>`)) + '</div>';
+            : `<button type="button" class="bd-primary" data-pv-act="add">${PV_ICONS.add}${esc(t('profile.addFriend'))}</button>`) +
+        // Someone who isn't a friend has the menu too, for Block (comments.js).
+        (!isFriend && window.Comments ? `<button type="button" class="bd-glassbtn pv-more" data-pv-act="more" aria-label="${esc(t('profile.more'))}" title="${esc(t('profile.more'))}">${PV_ICONS.more}</button>` : '')) + '</div>';
 
     const xpObj = prof?.xp || src.xp || null;
     const totalXp = prof?.totalXp ?? (typeof src.xp === 'number' ? src.xp : src.xp?.total) ?? 0;
@@ -579,7 +583,7 @@ window.Profile = (() => {
     const picHTML = avatar
       ? `<img class="me-pic" alt="" src="${esc(avatar)}">`
       : `<span class="me-pic pp-mono" aria-hidden="true">${esc(name.trim().charAt(0).toUpperCase() || '?')}</span>`;
-    const dotHTML = cardPresence ? Social.dot(cardPresence) : '';
+    const dotHTML = cardPresence ? Social?.dot?.(cardPresence, afk) ?? '' : '';
     // On the team (the API's `admin: true`, never the name): the root# plate and "Orbiterm team" under the name. The profile's
     // answer decides once it's here; until then the row or friend it was opened from (yours: the social state's `me`).
     const admin = (prof ? prof.admin : isSelf ? Social?.state()?.me?.admin : (seed || f || {}).admin) === true;
@@ -612,7 +616,7 @@ window.Profile = (() => {
       ? `<p class="pp-status"><span class="pp-pres">${esc(Social?.PRESENCE[cardPresence]?.label || cardPresence)}</span>${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}` +
         `<span class="pp-acct">${A?.signedIn ? `${esc(t('profile.signedIn'))}${A.github ? ` · GitHub ${esc(A.github)}` : ''}` : esc(t('profile.notSignedIn'))}</span></p>`
       : isFriend
-        ? `<p class="pp-status">${cardPresence ? `<span class="pp-pres">${esc(Social?.PRESENCE[cardPresence]?.label || cardPresence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
+        ? `<p class="pp-status">${cardPresence ? `<span class="pp-pres">${Social?.dot?.(cardPresence, afk) ?? ''} ${esc(Social?.presenceLabel?.(cardPresence, afk) || Social?.PRESENCE?.[cardPresence]?.label || cardPresence)}</span>` : ''}${joinedStr ? `<span class="pp-joined">${esc(t('profile.joined', { date: joinedStr }))}</span>` : ''}${sinceStr ? `<span class="pp-acct">${esc(t('profile.friendsSince', { date: sinceStr }))}</span>` : ''}</p>`
         : '';
 
     const heroHTML =
@@ -663,7 +667,7 @@ window.Profile = (() => {
         `${modOn ? window.Mod.consoleHTML(prof, currentId, modCtx) : ''}<div class="me-top">${heroHTML}</div>` +
         `<div class="me-main">${showMainHours ? '<div class="me-more"></div>' : lockHTML}` +
         `${isFriend ? `<div class="pv-h2h-host" data-id="${esc(currentId)}"></div>` : ''}` +
-        `<div class="pv-gh-host"></div><div class="me-inv"></div><div class="pv-tok-host">${tokSection}</div>` +
+        `<div class="pv-gh-host"></div><div class="me-inv"></div><div class="pv-tok-host">${tokSection}</div><div class="pv-cm-host"></div>` +
         `${isSelf ? `<div class="me-how">${howSection}</div>` : ''}</div></div>`;
       window.Badges?.mountShowcase(host.querySelector('.me-show'), host.querySelector('.me-inv'), targetKey, { skipFetch: true });
     } else {
@@ -724,6 +728,8 @@ window.Profile = (() => {
     // GitHub's calendar (github-calendar.js): after the hours and head to head, before the badges. `prof.github` is null
     // when this viewer sees nothing (off, not linked, shadowed, or the server has no GitHub token): then nothing is drawn.
     window.GhCal?.mount(host.querySelector('.pv-gh-host'), targetKey, prof?.github || null, isSelf);
+    // The comments under the rest (comments.js): it asks the API itself and draws nothing where you can't see them.
+    window.Comments?.mount(host.querySelector('.pv-cm-host'), targetKey, { isSelf, isFriend, name });
     if (isFriend) {
       const h2hEl = host.querySelector('.pv-h2h-host');
       const meObj = { name: Social?.state()?.me?.name || t('profile.you'), avatar: A?.avatar || null, level: prof?.level || 1 };
@@ -905,13 +911,27 @@ window.Profile = (() => {
     m.style.top = `${Math.max(8, Math.min(r.bottom + 6, innerHeight - 100))}px`;
     const curNick = window.Social?.nick(currentId) || '';
     const isFriend = !!window.Social?.friend(currentId);
+    // Block / Unblock (comments.js): they can't comment on you, message you or ask you to be friends; they still see your profile.
+    const blockLabel = () => esc(t(window.Comments?.isBlocked(currentId) ? 'comments.unblock' : 'comments.block', { name: person.name }));
     m.innerHTML = (isFriend
       ? `<button type="button" role="menuitem" data-pvm="nick">${esc(curNick ? t('profile.menu.changeNick') : t('profile.menu.setNick'))}</button>` +
         `<button type="button" role="menuitem" class="danger" data-pvm="remove">${esc(t('profile.menu.remove'))}</button>`
-      : '');
+      : '') + (window.Comments ? `<button type="button" role="menuitem" class="danger" data-pvm="block">${blockLabel()}</button>` : '');
+    // The list of who you blocked may not be here yet: the item says so once it is.
+    window.Comments?.loadBlocks().then(() => {
+      const b = m.querySelector('[data-pvm="block"]');
+      if (b && m.isConnected) b.textContent = t(window.Comments.isBlocked(currentId) ? 'comments.unblock' : 'comments.block', { name: person.name });
+    });
     m.onclick = async (ev) => {
       const item = ev.target.closest('[data-pvm]');
       if (!item) return;
+      if (item.dataset.pvm === 'block') {
+        m.remove();
+        const id = currentId;
+        const already = window.Comments.isBlocked(id);
+        await window.Comments.setBlocked({ id, name: person.name, tag: person.tag, avatar: person.avatar }, !already);
+        return;
+      }
       if (item.dataset.pvm === 'nick') {
         m.innerHTML =
           `<form class="pv-nick-pop"><input type="text" maxlength="32" placeholder="${esc(t('profile.nick.placeholder', { name: person.name }))}" value="${esc(curNick)}">` +

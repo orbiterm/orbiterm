@@ -16,6 +16,7 @@
   "shortcutsWheel": "Ring",
   "envFiles": "Env files",
   "copyReply": "Copy Claude's last reply",
+  "speedRead": "Speed-read the last reply",
   "closePane": "Close the tab or pane",
   "closeWindow": "Close the terminal window",
   "undoClose": "Undo close",

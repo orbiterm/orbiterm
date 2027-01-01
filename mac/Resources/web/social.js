@@ -20,7 +20,10 @@ window.Social = (() => {
     invisible: { label: t('social.presence.invisible'), hint: t('social.presence.invisible.hint') },
     offline: { label: t('social.presence.offline'), hint: '' },
   };
-  const dot = (p) => `<i class="pdot p-${p || 'offline'}" title="${PRESENCE[p || 'offline'].label}"></i>`;
+  // A friend away by itself (the API's `afk`: no input on any of their computers for 5 min, or asleep) reads "AFK"; the away they
+  // picked reads "away". An older API sends no `afk`: plain away then.
+  const presenceLabel = (p, afk) => (afk && p === 'idle' ? t('social.presence.afk') : PRESENCE[p || 'offline']?.label || p);
+  const dot = (p, afk) => `<i class="pdot p-${p || 'offline'}" title="${presenceLabel(p, afk)}"></i>`;
   // The app's own id for a message (a random UUID): its row in the chat, and a message sent twice counts once.
   const uuid = () => {
     const b = crypto.getRandomValues(new Uint8Array(16));
@@ -124,6 +127,22 @@ window.Social = (() => {
     });
   }
 
+  // Shared env: the invites waiting for you (the corner notice and the bell). `v1/env/shares` lists the shares you own, are in and are
+  // invited to (a page may read this list and nothing under it: no value can reach a page); live `env.*` events keep it up. Where the
+  // app can't share env yet (the Windows app, until its port: preload.js `__envSharing`) the invites aren't shown either.
+  const ENV_SHARING = window.__platform !== 'win32' || window.__envSharing === true;
+  let EI = []; // invites waiting: ShareView with pending: true
+  function loadEnvInvites() {
+    if (!ENV_SHARING) return Promise.resolve({ shares: [] });
+    return api('GET', 'v1/env/shares').then((r) => {
+      if (r && !r.error && Array.isArray(r.shares)) {
+        EI = r.shares.filter((n) => n.pending);
+        emit({ type: 'envInvites' });
+      }
+      return r;
+    });
+  }
+
   const friend = (id) => (S ? S.friends.find((f) => f.id === id) : null);
   // What this app can show, told to the API on every connect (POST v1/social/caps; the API's live.ts CAPS): friends' nudge and
   // fire buttons grey out with "needs to update" for an app that doesn't say it (an older one), so nobody spends ORB for nothing.
@@ -158,7 +177,7 @@ window.Social = (() => {
   function event(ev) {
     if (!ev || !ev.type) return;
     // (Re)connected: anything that happened while the line was down is in a fresh snapshot.
-    if (ev.type === 'hello') loadNotes(), loadNoteInvites(), loadOrb(), announceCaps();
+    if (ev.type === 'hello') loadNotes(), loadNoteInvites(), loadEnvInvites(), loadOrb(), announceCaps();
     // Your ORB changed (an earn, a grant, an attack's cost or refund) or the economy's numbers did: kept before anything else.
     if (ev.type === 'orb' && ev.orb) (O = { ...(O || {}), ...ev.orb }), (orbAt = Date.now());
     // The price or the rules changed (CONTRACT v3): /v1/orb/me and the friends list again.
@@ -190,6 +209,15 @@ window.Social = (() => {
           NS = [ev.note, ...(NS || []).filter((n) => n.id !== ev.note.id)];
         }
         break;
+      case 'env.invite':
+        if (ENV_SHARING && ev.share && !EI.some((n) => n.id === ev.share.id)) EI.unshift(ev.share);
+        break;
+      case 'env.invite_gone':
+        EI = drop(EI, ev.id);
+        break;
+      case 'env.added':
+        if (ev.share) EI = drop(EI, ev.share.id);
+        break;
       case 'note.removed':
       case 'note.unshared':
         if (NS) NS = drop(NS, ev.id);
@@ -211,6 +239,7 @@ window.Social = (() => {
         if (!f) break;
         ev.was = f.presence || 'offline'; // so a view can tell a friend coming online from a status change
         f.presence = ev.presence;
+        f.afk = !!ev.afk;
         break;
       }
       case 'status':
@@ -239,6 +268,8 @@ window.Social = (() => {
         if ('revengeUntil' in ev) f.attack.revengeUntil = ev.revengeUntil;
         // Your cooldown on them: cleared (staging's reset) or the longer one after you cancelled (attack.ts).
         if ('cooldownUntil' in ev) f.attack.cooldownUntil = ev.cooldownUntil;
+        // Really away from the keyboard (or asleep), whatever status they picked: no fire, a fire back neither (attack.js).
+        if ('afk' in ev) f.attack.afk = !!ev.afk;
         break;
       }
       // A fired attack's line in a chat, live (the API sends it 10 s after the fire, once the blast came): the friend's row says
@@ -404,6 +435,7 @@ window.Social = (() => {
 
   return {
     PRESENCE,
+    presenceLabel,
     dot,
     adminMark,
     handle,
@@ -419,6 +451,9 @@ window.Social = (() => {
     sharing: SHARING,
     noteInvites: () => (SHARING ? NI : []),
     sharedNotes: () => NS || [],
+    envSharing: ENV_SHARING,
+    envInvites: () => (ENV_SHARING ? EI : []),
+    loadEnvInvites,
     loadNoteInvites,
     // Accept a shared note's invite: the answer has the note (`{ note }`); it is on every computer of the account.
     acceptNote: (id) =>
@@ -435,12 +470,19 @@ window.Social = (() => {
     notes: () => N,
     loadNotes,
     unreadNotes: () => (N ? N.unread : 0),
-    // All of yours read (the notifications view is open).
-    readNotes: () =>
-      api('POST', 'v1/notifications/read', {}).then((r) => {
+    // All of yours read (the notifications view is open), or only the ones given by id (the comments' ones, once your
+    // profile is open at its comments).
+    readNotes: (ids) =>
+      api('POST', 'v1/notifications/read', ids ? { ids } : {}).then((r) => {
         if (!r.error && N) {
-          N.list.forEach((n) => (n.read = true));
-          N.unread = 0;
+          const only = ids && new Set(ids);
+          let n = 0;
+          N.list.forEach((x) => {
+            if (x.read || (only && !only.has(x.id))) return;
+            x.read = true;
+            n++;
+          });
+          N.unread = only ? Math.max(0, N.unread - n) : 0;
           emit({ type: 'notes' });
         }
         return r;

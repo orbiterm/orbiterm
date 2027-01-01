@@ -801,6 +801,8 @@ window.Account = (() => {
     // Only a picked one, as the size: a computer without that font refuses it (TerminalFont.swift) and keeps its own,
     // without sending it back.
     { key: 'terminalFont', cat: 'appearance', def: undefined, set: (v) => cloud({ type: 'terminalFont', family: v }) },
+    // Only once picked in the reader (the app answers nothing before): the default isn't a change.
+    { key: 'reader.wpm', cat: 'other', def: 275, show: (v) => `${v} WPM`, set: (v) => (Number.isInteger(v) && v >= 25 && v <= 2000 ? cloud({ type: 'readerWpm', wpm: v }) : false) },
     { key: 'sound', cat: 'appearance', def: false, set: (v) => window.__sound?.set(v) },
     { key: 'language', cat: 'appearance', def: 'system', late: true, show: langName, set: (v) => (['system', ...I18N.languages().map((l) => l.code)].includes(v) && v !== I18N.setting ? I18N.setLanguage(v) : undefined) },
     {
@@ -889,7 +891,7 @@ window.Account = (() => {
   }
 
   async function collect() {
-    const [ui, list, sav, font, st, keys, nai] = await Promise.all([
+    const [ui, list, sav, font, st, keys, nai, rd] = await Promise.all([
       themeCall({ type: 'ui' }),
       themeCall({ type: 'list' }),
       saversCall({ type: 'state' }),
@@ -897,6 +899,7 @@ window.Account = (() => {
       cloud({ type: 'state' }),
       keysCall({ type: 'list' }),
       notesCall({ type: 'state' }),
+      cloud({ type: 'readerWpm' }),
     ]);
     if (list && list.themes) themeNames = Object.fromEntries(list.themes.map((t) => [t.id, t.name]));
     const shortcuts = keys && Array.isArray(keys.shortcuts) ? Object.fromEntries(keys.shortcuts.filter((a) => a.changed).map((a) => [a.id, a.combo])) : undefined;
@@ -912,6 +915,7 @@ window.Account = (() => {
       updateRightAway: st ? !!st.updateRightAway : undefined,
       terminalFontSize: font && font.chosen ? font.size : undefined,
       terminalFont: font && font.family ? font.family : undefined,
+      'reader.wpm': rd && Number.isInteger(rd.wpm) ? rd.wpm : undefined,
       sound: window.__sound ? window.__sound.on() : undefined,
       language: I18N.setting,
       'mascot.enabled': typeof window.__mascotEnabled === 'boolean' ? window.__mascotEnabled : undefined,

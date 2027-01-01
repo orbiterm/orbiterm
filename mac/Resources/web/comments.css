@@ -1,0 +1,153 @@
+/* Comments on a profile (comments.js): a box under the rest of the profile in the same look as the AI tools and GitHub boxes
+   (the rank's colour in the border, the dark glass inside), Steam's order: the box to write in, then the newest first.
+   The link-leaving box, the settings rows and the notification icon are here too. Movement 120-160 ms, none with reduced motion. */
+
+.pv-cm-host:empty,
+.pv-cm-host:has(> .pv-cm[hidden]) { display: none; }
+.pv-cm { position: relative; display: flex; flex-direction: column; gap: 0.875rem; min-width: 0; padding: 0.875rem 1.25rem 1rem; border: 1px solid rgba(var(--rc, var(--accent-rgb)), 0.2); border-radius: 4px; background: rgba(0, 0, 0, 0.28); }
+.pv-cm[hidden] { display: none; }
+.pv-cm h2 { margin: 0; color: var(--accent); font: 700 11px/14px var(--font); letter-spacing: 0.16em; }
+.pv-cm h2 span { margin-left: 0.5rem; color: var(--txt3); font: 13px/18px var(--font-sans); letter-spacing: 0; font-variant-numeric: tabular-nums; }
+
+/* the box to write in */
+.cm-compose { position: relative; }
+.cm-box { position: relative; display: flex; flex-direction: column; border: 1px solid rgba(var(--accent-rgb), 0.3); border-radius: 4px; background: rgba(0, 0, 0, 0.3); transition: border-color 0.12s; }
+.cm-box:focus-within { border-color: var(--accent); }
+.cm-text { display: block; width: 100%; min-height: 3.25rem; max-height: 10.5rem; padding: 0.625rem 0.75rem 0.25rem; border: 0; outline: 0; resize: none; background: transparent; color: var(--hi); font: 13px/18px var(--font-sans); }
+.cm-text::placeholder { color: var(--txt3); }
+.cm-bar { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.5rem 0.5rem 0.5rem; }
+.cm-emoji-btn { display: grid; flex: none; width: 1.75rem; height: 1.75rem; padding: 0; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--dim); cursor: pointer; }
+.cm-emoji-btn:hover, .cm-emoji-btn[aria-expanded="true"] { background: rgba(var(--accent-rgb), 0.16); color: var(--hi); }
+.cm-emoji-btn svg { width: 1.125rem; height: 1.125rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.cm-err { flex: 1; min-width: 0; color: var(--red); font: 12px/16px var(--font-sans); overflow-wrap: anywhere; }
+.cm-count { margin-left: auto; color: var(--txt3); font: 11px/1 var(--font); font-variant-numeric: tabular-nums; }
+.cm-err:empty + .cm-count { margin-left: auto; }
+.cm-count.over { color: var(--red); }
+.cm-post { flex: none; height: 1.75rem; padding: 0 0.875rem; font-size: 12px; }
+.cm-post:disabled { opacity: 0.4; cursor: default; }
+/* the emoji box is placed by comments.js (placeEmoji): beside the emoji button like Steam's popup, fixed to the window */
+.cm-compose .mb-emoji { z-index: 95; }
+.cm-why { margin: 0; padding: 0.625rem 0.75rem; border: 1px dashed rgba(var(--accent-rgb), 0.28); border-radius: 4px; color: var(--dim); font: 13px/18px var(--font-sans); }
+
+/* the comments */
+.cm-list { display: flex; flex-direction: column; }
+.cm-c { display: grid; grid-template-columns: 2.25rem minmax(0, 1fr); gap: 0 0.75rem; padding: 0.75rem 0; border-top: 1px solid rgba(var(--accent-rgb), 0.12); }
+.cm-c:first-child { border-top: 0; padding-top: 0; }
+.cm-c.pending { opacity: 0.85; }
+.cm-av { display: block; width: 2.25rem; height: 2.25rem; padding: 0; overflow: hidden; border: 0; border-radius: 2px; background: none; cursor: pointer; }
+.cm-av.sm { width: 1.75rem; height: 1.75rem; flex: none; cursor: default; }
+.cm-av img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.cm-mono { display: grid; width: 100%; height: 100%; place-items: center; background: linear-gradient(135deg, rgba(var(--rc, var(--accent-rgb)), 0.6), rgba(var(--rc, var(--accent-rgb)), 0.2)); color: var(--hi); font: 700 15px/1 var(--font-sans); }
+.cm-main { min-width: 0; }
+.cm-main header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.5rem; min-height: 1.125rem; }
+.cm-who { display: inline-flex; align-items: baseline; gap: 0.25rem; max-width: 100%; padding: 0; border: 0; background: none; color: var(--hi); font: inherit; cursor: pointer; }
+.cm-who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.cm-who i { color: var(--txt3); font: normal 11px/1 var(--font); }
+.cm-who:hover b { text-decoration: underline; }
+.cm-main time { color: var(--txt3); font: 12px/18px var(--font-sans); }
+.cm-pend { padding: 0 0.375rem; border: 1px solid rgba(var(--accent-rgb), 0.4); border-radius: 3px; color: var(--accent-soft); font: 700 10px/16px var(--font); letter-spacing: 0.08em; text-transform: uppercase; }
+.cm-acts { display: flex; gap: 0.25rem; margin-left: auto; opacity: 0; transition: opacity 0.12s; }
+.cm-c:hover .cm-acts, .cm-c:focus-within .cm-acts { opacity: 1; }
+@media (hover: none) { .cm-acts { opacity: 1; } }
+.cm-act { display: inline-flex; align-items: center; gap: 0.25rem; height: 1.5rem; padding: 0 0.5rem; border: 0; border-radius: 4px; background: transparent; color: var(--dim); font: 12px/1 var(--font-sans); cursor: pointer; }
+.cm-act:hover { background: rgba(var(--accent-rgb), 0.16); color: var(--hi); }
+.cm-act[data-cm="del"]:hover { color: var(--red); }
+.cm-act svg { width: 0.875rem; height: 0.875rem; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* the text of one comment: only what comments.js makes (b u i s, headings, spoiler, line, link) */
+.cm-body { margin-top: 0.125rem; color: var(--txt); font: 13px/19px var(--font-sans); overflow-wrap: anywhere; word-break: break-word; }
+.cm-body b { color: var(--hi); }
+.cm-body s { opacity: 0.8; }
+.cm-h { display: block; margin: 0.25rem 0; color: var(--hi); font-weight: 700; }
+.cm-h1 { font-size: 20px; line-height: 26px; }
+.cm-h2 { font-size: 17px; line-height: 23px; }
+.cm-h3 { font-size: 14px; line-height: 20px; }
+.cm-h + br { display: none; }
+.cm-hr { height: 0; margin: 0.5rem 0; border: 0; border-top: 1px solid rgba(var(--accent-rgb), 0.3); }
+.cm-link { color: var(--accent-soft); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: rgba(var(--accent-rgb), 0.5); }
+.cm-link:hover { color: var(--accent); }
+.cm-spoiler { border-radius: 2px; background: var(--txt3); cursor: pointer; }
+.cm-spoiler .cm-sp-in { opacity: 0; transition: opacity 0.12s; }
+.cm-spoiler.on { background: rgba(var(--accent-rgb), 0.14); cursor: text; }
+.cm-spoiler.on .cm-sp-in { opacity: 1; }
+.cm-spoiler:not(.on) a { pointer-events: none; }
+.cm-spoiler:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.cm-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+.cm-empty { margin: 0; color: var(--dim); font: 13px/18px var(--font-sans); }
+.cm-more { height: 1.75rem; padding: 0 0.75rem; border: 1px solid rgba(var(--accent-rgb), 0.35); border-radius: 4px; background: transparent; color: var(--accent-soft); font: 600 12px/1 var(--font-sans); cursor: pointer; }
+.cm-more:hover { border-color: var(--accent); color: var(--hi); }
+.cm-more:disabled { opacity: 0.5; cursor: default; }
+.cm-more.quiet { border-color: transparent; color: var(--dim); }
+.cm-more.quiet:hover { color: var(--hi); }
+
+/* Steam's "View all N comments" (top right) and its page controls */
+.cm-viewall { position: absolute; top: 0.75rem; right: 1.25rem; padding: 0; border: 0; background: none; color: var(--accent-soft); font: 12px/18px var(--font-sans); cursor: pointer; }
+.cm-viewall:hover { color: var(--hi); text-decoration: underline; }
+.cm-viewall[hidden] { display: none; }
+.cm-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.cm-pg { display: inline-grid; min-width: 1.75rem; height: 1.75rem; padding: 0 0.375rem; place-items: center; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--accent-soft); font: 600 12px/1 var(--font-sans); font-variant-numeric: tabular-nums; cursor: pointer; }
+button.cm-pg:hover:not(:disabled) { border-color: rgba(var(--accent-rgb), 0.45); color: var(--hi); }
+.cm-pg.cur { border-color: rgba(var(--accent-rgb), 0.55); background: rgba(var(--accent-rgb), 0.16); color: var(--hi); cursor: default; }
+.cm-pg:disabled { opacity: 0.35; cursor: default; }
+.cm-pg-gap { padding: 0 0.125rem; color: var(--txt3); font: 12px/1 var(--font-sans); }
+
+/* "View all": the sheet, fifty a page */
+.cm-allwrap { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(var(--deep-rgb), 0.6); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: slidein 0.14s ease-out; }
+.cm-all { display: flex; flex-direction: column; width: min(720px, 100%); max-height: min(86vh, 900px); padding: 0; border-color: rgba(var(--accent-rgb), 0.5); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), 0 0 22px rgba(var(--accent-rgb), 0.18); }
+.cm-all-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 1.25rem; border-bottom: 1px solid rgba(var(--accent-rgb), 0.2); }
+.cm-all-h { color: var(--accent); font: 700 11px/14px var(--font); letter-spacing: 0.16em; }
+.cm-all-body { display: flex; flex-direction: column; gap: 0.875rem; min-height: 0; padding: 0.875rem 1.25rem 1rem; overflow-y: auto; }
+.cm-allwrap.busy .cm-list { opacity: 0.55; }
+
+/* the report's reasons */
+/* Over the View all sheet (.cm-allwrap, 90), whose comments open it too; under the delete question (96). */
+.cm-menu { width: 200px; z-index: 95; }
+.cm-menu-h { padding: 4px 9px 6px; color: var(--dim); font: 11px/14px var(--font-sans); }
+
+/* leaving the app: Steam's link filter */
+.cm-scrim { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(var(--deep-rgb), 0.6); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); animation: slidein 0.14s ease-out; }
+.cm-leave { width: min(420px, 100%); border-color: rgba(var(--accent-rgb), 0.5); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), 0 0 22px rgba(var(--accent-rgb), 0.18); }
+.cm-leave p { margin-bottom: 10px; }
+.cm-lv-url { display: block; max-height: 6.5rem; margin: 0 0 14px; padding: 8px 10px; overflow: auto; border: 1px solid rgba(var(--accent-rgb), 0.25); border-radius: 4px; background: rgba(0, 0, 0, 0.35); color: var(--hi); font: 12px/16px var(--font); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.cm-leave a.mn-btn { display: inline-flex; align-items: center; height: 26px; padding: 0 12px; text-decoration: none; }
+
+/* Settings > Privacy: the people you blocked */
+.st-cmb { border-bottom: 0; }
+.cm-blocks { padding: 0 0 4px; }
+.cm-blocks .st-note { margin: 4px 14px 10px; }
+.cm-brow { display: flex; align-items: center; gap: 10px; padding: 6px 14px; }
+.cm-bname { display: flex; flex: 1; align-items: baseline; gap: 4px; min-width: 0; color: var(--hi); }
+.cm-bname b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-bname i { color: var(--txt3); font: normal 11px/1 var(--font); }
+
+/* the bell: a comment on your profile, as Steam's comment notification: the writer's picture with the bubble on its corner,
+   their words in quotes, "+N" for the others still unread */
+.nf-cmb { display: grid; place-items: center; color: var(--accent); }
+.nf-cmb svg { width: 0.8125rem; height: 0.8125rem; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.nf-prev q, .nf-cm-q q { quotes: "\201C" "\201D"; }
+.nf-chip.nf-plus { background: rgba(var(--accent-rgb), 0.14); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45); color: var(--accent); font-variant-numeric: tabular-nums; }
+.nf-moment.nf-cm { grid-template-columns: 3rem minmax(0, 1fr); align-items: start; }
+.nf-moment.nf-cm.unread { box-shadow: var(--nf-edge), inset 0 0 0 1px rgba(var(--accent-rgb), 0.42); }
+.nf-moment .nf-cm-q { margin-top: 0.25rem; color: var(--txt2); overflow-wrap: anywhere; }
+/* what a [spoiler] covers never rides in a notification: a covered chip stands for it */
+.cm-spm { display: inline-block; width: 3.2em; height: 0.82em; margin: 0 1px; border-radius: 2px; background: var(--txt3); vertical-align: -0.06em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-scrim, .cm-allwrap, .cm-acts, .cm-spoiler .cm-sp-in, .cm-box { animation: none; transition: none; }
+}
+@media (max-width: 640px) {
+  .pv-cm { padding-inline: 0.875rem; }
+  .cm-viewall { right: 0.875rem; }
+  .cm-all-top, .cm-all-body { padding-inline: 0.875rem; }
+  .cm-c { grid-template-columns: 2rem minmax(0, 1fr); gap: 0 0.5rem; }
+  .cm-av { width: 2rem; height: 2rem; }
+}
+
+/* deleting a comment: the question first */
+.cm-ask { width: min(380px, 100%); border-color: rgba(var(--red-rgb), 0.5); box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65), 0 0 22px rgba(var(--red-rgb), 0.16); }
+.cm-ask b { display: block; margin-bottom: 14px; color: var(--hi); font-size: 1.08em; font-weight: 600; }
+
+/* your own profile with comments off: the note and the way to the setting */
+.cm-why .cm-why-link { display: inline; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; text-decoration: underline; cursor: pointer; }
+.cm-why .cm-why-link:hover { color: var(--hi); }

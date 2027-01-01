@@ -45,6 +45,8 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     static var onOpenFriend: ((String) -> Void)?
     /// A notification from the developer was clicked.
     static var onOpenNotifications: (() -> Void)?
+    /// The notice of a comment on your profile was clicked (the main window shows your profile at its comments).
+    static var onOpenComments: (() -> Void)?
     /// The danger alarm (a runaway process): Details, and END IT (its pid and start, as the page had them).
     static var onOpenDanger: (() -> Void)?
     static var onEndRunaway: ((Int32, Double) -> Void)?
@@ -570,8 +572,13 @@ final class MessagePanel: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         case "openShared":
             guard let id = body["id"] as? String, !id.isEmpty, id.count <= 64 else { return }
             Self.onOpenShared?(id)
+        // A shared env's invite in the corner notice: the app answers the API and shows where the files go (EnvSync.invite).
+        case "envInvite":
+            if let id = body["id"] as? String, let act = body["act"] as? String, ["open", "decline"].contains(act) { EnvSync.shared.invite(id, act) }
         case "openNotifications":
             Self.onOpenNotifications?()
+        case "openComments":
+            Self.onOpenComments?()
         case "openDanger":
             Self.onOpenDanger?()
         case "endRunaway":
