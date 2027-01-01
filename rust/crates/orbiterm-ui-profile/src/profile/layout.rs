@@ -109,7 +109,7 @@ impl ProfilePage {
         self.console.clone().filter(|_| Mode::global(cx).read(cx).on).map(IntoElement::into_any_element)
     }
 
-    /// The right side: hours, head to head, GitHub's calendar, badges, tokens, comments, how XP works.
+    /// The right side: hours, head to head, their layout, GitHub's calendar, badges, tokens, comments, how XP works.
     pub(super) fn main(&mut self, person: &Person, room: Room, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let me = person.me;
         let mut main = div().flex().flex_col().gap(u(20.0)).min_w_0().flex_1();
@@ -137,6 +137,7 @@ impl ProfilePage {
                 None => div().into_any_element(),
             });
         }
+        main = main.children(self.their_layout(person, room, cx));
         if let Some(calendar) = self.calendar.clone().filter(|g| g.read(cx).shown()) {
             calendar.update(cx, |g, _| g.rc = person.rc);
             main = main.child(calendar);

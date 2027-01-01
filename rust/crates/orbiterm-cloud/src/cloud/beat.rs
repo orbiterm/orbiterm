@@ -40,6 +40,9 @@ impl Cloud {
         if let Some(t) = h.theme().filter(|t| (1..=40).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')) {
             m["theme"] = json!(t);
         }
+        if let Some(l) = h.layout() {
+            m["layout"] = l;
+        }
         // -1: she is off, else her Mischief level; a profile shows it.
         m["mascot"] = json!(h.mascot().filter(|x| (0..=3).contains(x)).unwrap_or(-1));
         m["tools"] = json!(activity::tools());

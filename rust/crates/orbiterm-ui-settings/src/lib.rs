@@ -2,7 +2,7 @@
 //!
 //! How the app uses it:
 //! - `init(cx)` once, after `orbiterm_ui::init`; `set_host(...)` with what only the app can do (see `Host`).
-//! - `open_settings`, `open_themes`, `open_cheatsheet` open the screens; `accounts_popover` is the view for a popover.
+//! - `open_settings`, `open_looks`, `open_themes`, `open_cheatsheet` open the screens; `accounts_popover` is the view for a popover.
 //! - The one thing it tells the rest of the app is `Changed` on `bus(cx)` (an entity to subscribe to). Every change also refreshes
 //!   the windows at once, so what is open redraws.
 //! - `redraw(cx)` when something only the app knows moved: Discord came or went, Viktoria's download went on.
@@ -22,6 +22,7 @@ mod general;
 pub mod icons;
 mod keys;
 pub mod kit;
+pub mod layouts;
 mod links;
 mod notices;
 mod page;
@@ -249,9 +250,14 @@ pub fn settings_open(cx: &App) -> bool {
     page::is_open(cx)
 }
 
-/// Opens the Themes page (the icons' bar has it).
-pub fn open_themes(window: &mut Window, cx: &mut App) {
+/// Opens the page with the layouts and the themes, on the tab last looked at (the icons' bar has it).
+pub fn open_looks(window: &mut Window, cx: &mut App) {
     themes_page::open(window, cx);
+}
+
+/// The same page on its themes, with Viktoria over them.
+pub fn open_themes(window: &mut Window, cx: &mut App) {
+    themes_page::open_themes(window, cx);
 }
 
 /// Settings > Claude with the form for one more account open.

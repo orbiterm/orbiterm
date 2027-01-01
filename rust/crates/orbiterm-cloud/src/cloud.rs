@@ -44,6 +44,10 @@ pub trait Host: Send + Sync + 'static {
     fn theme(&self) -> Option<String> {
         None
     }
+    /// The layout as their profile shows it, to be copied from there.
+    fn layout(&self) -> Option<Value> {
+        None
+    }
     /// The mascot's level, 0 to 3; None: she is off.
     fn mascot(&self) -> Option<i64> {
         None

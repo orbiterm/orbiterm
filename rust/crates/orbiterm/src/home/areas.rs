@@ -1,7 +1,7 @@
 //! A column or a row of panels as a view of its own: a frame of the map draws the map only, and the panels are drawn again
 //! when the dashboard says something in them changed.
 
-use super::layout::Area;
+use crate::ui::layout::Area;
 use super::Home;
 use gpui::prelude::*;
 use gpui::*;

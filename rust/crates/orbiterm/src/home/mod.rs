@@ -1,9 +1,8 @@
 //! The dashboard, the first tab: what the sessions search, read, write and spend, and which of them waits for you. The orbit
-//! map's place is in the middle; the panels around it are moved, hidden and sized by the user (`layout`).
+//! map's place is in the middle; the panels around it are moved, hidden and sized by the user (`orbiterm_ui::layout`).
 
 mod areas;
 pub mod column;
-pub mod layout;
 mod map_panel;
 pub(crate) mod moving;
 pub(crate) mod panels;
@@ -13,11 +12,11 @@ pub use ticker::Ticker;
 use crate::hub::{Hub, HubEvent};
 use crate::pages::Page;
 use crate::ui::{self, c, ca, em, menu, one_line};
+use crate::ui::layout::{Area, Layout};
 use crate::ui::scope::cpx;
 use crate::workspace::HOME;
 use gpui::prelude::*;
 use gpui::*;
-use layout::{Area, Layout};
 use moving::{LineDrag, PanelDrag};
 use orbiterm_base::{now_ms, prefs, t, tp};
 use orbiterm_model::streamer;

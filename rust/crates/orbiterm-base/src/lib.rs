@@ -11,6 +11,7 @@ pub mod folders;
 pub mod git;
 pub mod i18n;
 pub mod json;
+pub mod layouts;
 pub mod mask;
 pub mod paths;
 pub mod prefs;

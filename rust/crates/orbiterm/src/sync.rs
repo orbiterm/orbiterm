@@ -5,12 +5,12 @@
 
 mod question;
 
-use crate::home::layout::{self, Layout};
+use crate::ui::layout::Layout;
 use crate::ui::online::Online;
 use crate::ui::{layer, sound};
 use crate::{TRIAL, joins, look};
 use gpui::*;
-use orbiterm_base::{i18n, prefs, t, themes};
+use orbiterm_base::{i18n, layouts, prefs, t, themes};
 use orbiterm_cloud::account::{self, SYNC_AFTER, SYNC_RETRY, Sync, SyncHost, SyncItem, put_language};
 use orbiterm_model::aicolors;
 use orbiterm_model::shortcuts::{Platform, Shortcuts};
@@ -48,7 +48,7 @@ const VIEWS: [(&str, &[Field]); 3] = [
 ];
 
 /// Kept here under these names: a change of one goes out at once.
-const WATCHED: [&str; 19] = [
+const WATCHED: [&str; 20] = [
     "theme",
     "uiFont",
     "uiScale",
@@ -67,11 +67,12 @@ const WATCHED: [&str; 19] = [
     "updateRightAway",
     "worktreeNudge",
     "notesAI",
-    layout::KEY,
+    layouts::BOARD,
+    layouts::SHELF,
 ];
 
 fn items() -> Vec<SyncItem> {
-    let one = |key: &str, cat: &str, default: Value| SyncItem { key: key.into(), cat: cat.into(), default, account_wins: key == "layout.dashboard", late: key == "language" };
+    let one = |key: &str, cat: &str, default: Value| SyncItem { key: key.into(), cat: cat.into(), default, account_wins: [layouts::BOARD, layouts::SHELF].contains(&key), late: key == "language" };
     let mut out = vec![
         one("theme", "appearance", json!("atalay")),
         one("uiFont", "appearance", json!("mono")),
@@ -88,7 +89,8 @@ fn items() -> Vec<SyncItem> {
         one(KEYS, "keys", json!({})),
         one(RING, "keys", if MAC { json!(4) } else { json!("ctrl") }),
         one(ESC, "keys", json!(false)),
-        one("layout.dashboard", "layout", Value::Null),
+        one(layouts::BOARD, "layout", Value::Null),
+        one(layouts::SHELF, "layout", Value::Null),
         one("ui.sidebarHidden", "layout", json!(false)),
     ];
     for (view, fields) in VIEWS {
@@ -146,7 +148,8 @@ impl Here {
                 (ESC, json!(Shortcuts::esc_closes())),
                 (RING, if MAC { json!(Shortcuts::ring_fingers()) } else { json!(Shortcuts::ring_mouse()) }),
                 (KEYS, Shortcuts::new(Platform::current()).list().into_iter().filter(|r| r.changed).map(|r| (r.id, json!(r.combo))).collect::<Map<_, _>>().into()),
-                ("layout.dashboard", prefs::get(layout::KEY).unwrap_or_default()),
+                (layouts::BOARD, prefs::get(layouts::BOARD).unwrap_or_default()),
+                (layouts::SHELF, prefs::get(layouts::SHELF).unwrap_or_default()),
                 ("ui.sidebarHidden", on("sidebarHidden", false)),
                 ("chats.worktreeNudge", on("worktreeNudge", true)),
                 ("notes.ai", json!(ai::mode().name())),
@@ -213,7 +216,7 @@ impl SyncHost for Here {
             "reader.wpm" => whole(25, 2000),
             "language" => text == "system" || i18n::LANGUAGES.iter().any(|l| l.code == text),
             "mascot.mischief" => whole(0, 3),
-            "layout.dashboard" => value.is_object() || value.is_null(),
+            layouts::BOARD | layouts::SHELF => value.is_object() || value.is_null(),
             "aiColors" | "rtk" | "caveman" => value.is_boolean() && !TRIAL && self.read(key).is_some(),
             // Who may read the notes is the user's call on each computer: another one can turn it down, never up.
             "notes.ai" => {
@@ -298,7 +301,8 @@ fn set(key: &str, value: &Value, cx: &mut App) {
             }
             settings::changed(Changed::Pref("updateRightAway"), cx);
         }
-        "layout.dashboard" => Layout::global(cx).update(cx, |l, cx| l.import(Some(value).filter(|v| v.is_object()), cx)),
+        layouts::BOARD => Layout::global(cx).update(cx, |l, cx| l.import(Some(value).filter(|v| v.is_object()), cx)),
+        layouts::SHELF => Layout::global(cx).update(cx, |l, cx| l.import_shelf(Some(value).filter(|v| v.is_object()), cx)),
         "ui.sidebarHidden" => crate::window::fold_chats(on, cx),
         k if k == ESC => {
             Shortcuts::set_esc_closes(on);

@@ -1,39 +1,92 @@
-//! The Themes page: every theme as a small picture of the app, the one kept marked; a click keeps another.
+//! The Themes page, in two tabs: the layouts (`layouts`) and the themes, each one a small picture of the app with the one in use
+//! marked. A click puts another on.
 
 use crate::appearance::{MASCOT_CREDIT, mascot_on, mascot_ready, mascot_slot, mischief, mischief_names, set_mascot, set_mischief};
-use crate::kit::u;
+use crate::kit::{segments, u};
+use crate::layouts;
 use gpui::prelude::*;
 use gpui::*;
 use orbiterm_base::themes::{self, Theme};
-use orbiterm_base::{t, tp};
+use orbiterm_base::{prefs, t, tp};
 use orbiterm_ui::line::CssFont;
 use orbiterm_ui::motion::{ms, toward};
 use orbiterm_ui::pages::{self, Page};
-use orbiterm_ui::{c, ca, hair, layer, mono, panel_numbered, shape, sound};
+use orbiterm_ui::{c, c_of, ca, hair, layer, mono, panel_numbered, shape, sound};
 use std::time::Duration;
 
-const COLUMNS: usize = 4;
-/// A card's height with the gap under it: the picture, the name and what is between them.
-const CARD: f32 = 190.0;
+/// The tab last looked at, for the next time the page opens.
+const TAB: &str = "themes.tab";
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Layouts,
+    Themes,
+}
 
 pub struct ThemesPage {
     focus: FocusHandle,
+    tab: Tab,
     scroll: ScrollHandle,
     /// The card the pointer or the arrows are on.
     lit: Option<usize>,
-    _sub: Subscription,
+    _subs: [Subscription; 2],
 }
 
 pub fn open(window: &mut Window, cx: &mut App) {
     pages::show("themes", window, cx, |_, cx| cx.new(ThemesPage::new));
 }
 
+/// On its themes, whatever tab was last.
+pub fn open_themes(window: &mut Window, cx: &mut App) {
+    prefs::set(TAB, "themes");
+    open(window, cx);
+    // One that was open already hears of it.
+    crate::redraw(cx);
+}
+
 impl ThemesPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let bus = crate::bus(cx);
+        let layout = orbiterm_ui::layout::Layout::global(cx);
         // Viktoria's download moves without a setting changing.
-        let sub = cx.observe(&bus, |_, _, cx| cx.notify());
-        ThemesPage { focus: cx.focus_handle(), scroll: ScrollHandle::new(), lit: None, _sub: sub }
+        let subs = [cx.observe(&bus, |p, _, cx| p.look(cx)), cx.observe(&layout, |_, _, cx| cx.notify())];
+        ThemesPage { focus: cx.focus_handle(), tab: kept_tab(), scroll: ScrollHandle::new(), lit: None, _subs: subs }
+    }
+
+    fn look(&mut self, cx: &mut Context<Self>) {
+        self.turn(kept_tab(), cx);
+        cx.notify();
+    }
+
+    fn turn(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        (self.tab, self.lit) = (tab, None);
+        self.scroll.set_offset(Point::default());
+        prefs::set(TAB, if tab == Tab::Layouts { "layouts" } else { "themes" });
+        cx.notify();
+    }
+
+    /// The pointer came over a card or left it.
+    pub(crate) fn point(&mut self, i: usize, over: bool, cx: &mut Context<Self>) {
+        let now = if over { Some(i) } else { self.lit.filter(|l| *l != i) };
+        if self.lit != now {
+            self.lit = now;
+            cx.notify();
+        }
+    }
+
+    /// Puts on what the card shows.
+    fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Themes => self.keep(i, cx),
+            Tab::Layouts => {
+                if let Some(id) = layouts::ids(cx).get(i) {
+                    layouts::wear(id, cx);
+                }
+            }
+        }
     }
 
     fn keep(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -46,29 +99,23 @@ impl ThemesPage {
         }
     }
 
-    /// The arrows start at the theme kept, then move from card to card.
-    fn step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        let all = themes::all();
-        let kept = all.iter().position(|t| t.spec.id == themes::chosen().spec.id).unwrap_or(0);
-        let at = self.lit.map_or(kept, |i| i.saturating_add_signed(by).min(all.len().saturating_sub(1)));
+    /// The arrows start at the one in use, then move from card to card.
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        let (ids, now): (Vec<String>, String) = match self.tab {
+            Tab::Themes => (themes::all().iter().map(|t| t.spec.id.clone()).collect(), themes::chosen().spec.id.clone()),
+            Tab::Layouts => (layouts::ids(cx), orbiterm_ui::layout::Layout::global(cx).read(cx).on().to_owned()),
+        };
+        let kept = ids.iter().position(|id| *id == now).unwrap_or(0);
+        let at = self.lit.map_or(kept, |i| i.saturating_add_signed(by).min(ids.len().saturating_sub(1)));
         self.lit = Some(at);
-        // Into view, no further than needed.
-        let row = f32::from(u(CARD).to_pixels(window.rem_size())) * (at / COLUMNS) as f32;
-        let (seen, tall) = (-f32::from(self.scroll.offset().y), f32::from(self.scroll.bounds().size.height));
-        let end = row + f32::from(u(CARD).to_pixels(window.rem_size()));
-        if row < seen {
-            self.scroll.set_offset(point(px(0.0), px(-row)));
-        } else if end > seen + tall {
-            self.scroll.set_offset(point(px(0.0), px(tall - end)));
-        }
+        self.scroll.scroll_to_item(at);
         cx.notify();
     }
 
     /// One theme: its picture and its name, the kept one framed in its own accent.
     fn card(&self, i: usize, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (on, lit) = (theme.spec.id == themes::chosen().spec.id, self.lit == Some(i));
-        let own = color_of(theme, "accent");
-        let border = if on { own } else if lit { c("accent") } else { white().opacity(0.1) };
+        let own = c_of(theme, "accent");
         div()
             .id(("theme", i))
             .flex()
@@ -78,28 +125,9 @@ impl ThemesPage {
             .cursor(shape::pointer())
             .role(Role::Button)
             .aria_label(if on { format!("{} \u{b7} {}", theme.spec.name, t("cloud.themes.active")) } else { theme.spec.name.clone() })
-            .on_hover(cx.listener(move |p, over: &bool, _, cx| {
-                let now = if *over { Some(i) } else { p.lit.filter(|l| *l != i) };
-                if p.lit != now {
-                    p.lit = now;
-                    cx.notify();
-                }
-            }))
+            .on_hover(cx.listener(move |p, over: &bool, _, cx| p.point(i, *over, cx)))
             .on_click(cx.listener(move |p, _, _, cx| p.keep(i, cx)))
-            // The one kept has a second line around its frame, in its own accent.
-            .child({
-                let shot = div()
-                    .relative()
-                    .m(px(-1.0))
-                    .border_1()
-                    .rounded(u(7.0))
-                    .border_color(if on { own } else { transparent_black() })
-                    .when(on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), own.opacity(0.45)).blur_radius(px(16.0))]))
-                    .when(lit && !on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("accent").opacity(0.45)).blur_radius(px(14.0))]))
-                    .transition(ms(150))
-                    .child(preview(theme).border_color(border).transition(ms(150).only(&[Fading::Border])));
-                toward("lift", if lit { -1.0 } else { 0.0 }, Duration::from_millis(150), move |y| shot.top(px(y)).into_any_element())
-            })
+            .child(framed(preview(theme), own, on, lit))
             .child(
                 div()
                     .flex()
@@ -127,15 +155,29 @@ impl Focusable for ThemesPage {
     }
 }
 
-/// A colour of a theme that isn't the one showing.
-fn color_of(theme: &Theme, token: &str) -> Hsla {
-    let x = theme.rgb(token);
-    Rgba { r: x.r as f32, g: x.g as f32, b: x.b as f32, a: 1.0 }.into()
+/// A card's picture in its frame: the one in use has a second line around it, in its `own` accent.
+pub(crate) fn framed(picture: Div, own: Hsla, on: bool, lit: bool) -> AnyElement {
+    let border = if on { own } else if lit { c("accent") } else { white().opacity(0.1) };
+    let shot = div()
+        .relative()
+        .m(px(-1.0))
+        .border_1()
+        .rounded(u(7.0))
+        .border_color(if on { own } else { transparent_black() })
+        .when(on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), own.opacity(0.45)).blur_radius(px(16.0))]))
+        .when(lit && !on, |d| d.shadow(vec![BoxShadow::new(px(0.0), px(0.0), c("accent").opacity(0.45)).blur_radius(px(14.0))]))
+        .transition(ms(150))
+        .child(picture.border_color(border).transition(ms(150).only(&[Fading::Border])));
+    toward("lift", if lit { -1.0 } else { 0.0 }, Duration::from_millis(150), move |y| shot.top(px(y)).into_any_element()).into_any_element()
+}
+
+fn kept_tab() -> Tab {
+    if prefs::string(TAB).as_deref() == Some("themes") { Tab::Themes } else { Tab::Layouts }
 }
 
 /// The little picture of the app in a theme's own colours.
 fn preview(theme: &Theme) -> Div {
-    let tc = |token: &str| color_of(theme, token);
+    let tc = |token: &str| c_of(theme, token);
     let accent = tc("accent");
     let says = |text: &'static str, token: &str| div().text_color(tc(token)).child(text);
     let bold = |text: &'static str, token: &str| says(text, token).font_weight(FontWeight::BOLD);
@@ -289,10 +331,23 @@ fn mascot(cx: &App) -> Div {
 
 impl Render for ThemesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let all = themes::all();
-        let meta = tp("cloud.themes.meta", &[("count", &all.len().to_string())]);
-        let meta = if cfg!(windows) { format!("{meta} \u{b7} {}", t("cloud.themes.orbitKeeps")) } else { meta };
-        let cards = all.iter().enumerate().map(|(i, theme)| self.card(i, theme, cx)).collect::<Vec<_>>();
+        let (meta, cards): (String, Vec<AnyElement>) = match self.tab {
+            Tab::Layouts => {
+                let ids = layouts::ids(cx);
+                (tp("layout.meta", &[("count", &ids.len().to_string())]), ids.into_iter().enumerate().map(|(i, id)| layouts::card(i, id, self.lit == Some(i), cx)).collect())
+            }
+            Tab::Themes => {
+                let all = themes::all();
+                let meta = tp("cloud.themes.meta", &[("count", &all.len().to_string())]);
+                let meta = if cfg!(windows) { format!("{meta} \u{b7} {}", t("cloud.themes.orbitKeeps")) } else { meta };
+                (meta, all.iter().enumerate().map(|(i, theme)| self.card(i, theme, cx).into_any_element()).collect())
+            }
+        };
+        let columns: usize = if self.tab == Tab::Layouts { 3 } else { 4 };
+        let page = cx.weak_entity();
+        let names = [(Tab::Layouts, t("layout.tab").into()), (Tab::Themes, t("cloud.view.themes").into())];
+        let tabs = segments("themes-tabs", Some(&self.tab), &names, true, move |tab, _, cx| _ = page.update(cx, |p, cx| p.turn(*tab, cx)));
+        let tabs = div().flex().flex_none().px(u(18.0)).py(u(10.0)).border_b_1().border_color(hair()).child(tabs);
         let grid = div()
             .id("themes-body")
             .flex_1()
@@ -301,29 +356,38 @@ impl Render for ThemesPage {
             .track_scroll(&self.scroll)
             .px(u(14.0))
             .py(u(12.0))
-            .child(div().grid().grid_cols(COLUMNS as u16).gap_x(u(16.0)).gap_y(u(20.0)).children(cards));
+            .grid()
+            .grid_cols(columns as u16)
+            .content_start()
+            .gap_x(u(16.0))
+            .gap_y(u(20.0))
+            .children(cards);
         div()
             .id("themes")
             .key_context("Themes")
             .track_focus(&self.focus)
             .size_full()
             .text_color(c("txt"))
-            .on_key_down(cx.listener(|p, ev: &KeyDownEvent, window, cx| {
+            .on_key_down(cx.listener(move |p, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
                 match k.key.as_str() {
                     _ if k.modifiers.modified() => return,
-                    "left" => p.step(-1, window, cx),
-                    "right" => p.step(1, window, cx),
-                    "up" => p.step(-(COLUMNS as isize), window, cx),
-                    "down" => p.step(COLUMNS as isize, window, cx),
+                    "left" => p.step(-1, cx),
+                    "right" => p.step(1, cx),
+                    "up" => p.step(-(columns as isize), cx),
+                    "down" => p.step(columns as isize, cx),
                     "enter" if p.focus.is_focused(window) => match p.lit {
-                        Some(i) => p.keep(i, cx),
+                        Some(i) => p.pick(i, cx),
+                        None => return,
+                    },
+                    "backspace" | "delete" if p.tab == Tab::Layouts && p.focus.is_focused(window) => match p.lit.and_then(|i| layouts::ids(cx).get(i).cloned()) {
+                        Some(id) => layouts::forget(&id, cx),
                         None => return,
                     },
                     _ => return,
                 }
                 cx.stop_propagation();
             }))
-            .child(panel_numbered(t("cloud.view.themes"), meta, Some(1)).size_full().child(mascot(cx)).child(grid))
+            .child(panel_numbered(t("cloud.view.themes"), meta, Some(1)).size_full().child(tabs).when(self.tab == Tab::Themes, |d| d.child(mascot(cx))).child(grid))
     }
 }

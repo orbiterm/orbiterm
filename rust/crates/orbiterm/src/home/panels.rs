@@ -4,7 +4,7 @@ mod feed;
 mod spend;
 
 use spend::*;
-use super::layout::Area;
+use crate::ui::layout::Area;
 use super::{Home, shown, who};
 use crate::ui::{self, c, ca, chart, em, fmt, mono, one_line};
 use crate::ui::scope::cpx;

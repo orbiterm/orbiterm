@@ -10,5 +10,17 @@
   "menu.right": "RIGHT COLUMN",
   "menu.bottom": "BOTTOM ROW",
   "menu.reset": "reset layout",
-  "menu.tip": "drag a strip to move · drag the lines to size"
+  "menu.tip": "drag a strip to move · drag the lines to size",
+  "tab": "layouts",
+  "meta_one": "{count} layout · click to use it",
+  "meta_other": "{count} layouts · click to use one",
+  "orbit.name": "Orbit",
+  "orbit.about": "the map in the middle, everything around it",
+  "copyOf": "copied from {name}",
+  "worn": "{name} layout is on",
+  "copied": "Layout copied from {name}",
+  "forget": "Remove this copy",
+  "forgotten": "Copy removed",
+  "full": "You have 12 copied layouts. Remove one in Themes, then copy this one.",
+  "undo": "Undo"
 }

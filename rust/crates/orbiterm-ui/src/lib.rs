@@ -24,6 +24,7 @@ pub mod headband;
 pub mod hub;
 pub mod icons;
 pub mod layer;
+pub mod layout;
 pub mod line;
 pub mod menu;
 pub mod moderation;
@@ -70,7 +71,12 @@ pub fn init(cx: &mut App) {
 
 /// A theme colour by its token ("accent", "txt2", "panel").
 pub fn c(token: &str) -> Hsla {
-    let c = themes::current().rgb(token);
+    c_of(&themes::current(), token)
+}
+
+/// The same of a theme that isn't the one showing.
+pub fn c_of(theme: &themes::Theme, token: &str) -> Hsla {
+    let c = theme.rgb(token);
     Rgba { r: c.r as f32, g: c.g as f32, b: c.b as f32, a: 1.0 }.into()
 }
 

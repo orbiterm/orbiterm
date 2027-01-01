@@ -5,12 +5,13 @@ use crate::hub::{Hub, HubEvent};
 use crate::ui::online::Online;
 use crate::{quit, sharing, vendor, window};
 use gpui::*;
-use orbiterm_base::{proc, themes};
+use orbiterm_base::{layouts, proc, themes};
 use orbiterm_cloud::cloud::{Cloud, Host, UsageBatch};
 use orbiterm_cloud::social::can;
 use orbiterm_cloud::{activity, network};
 use orbiterm_usage::token_ledger::{Batch, TokenLedger};
 use parking_lot::Mutex;
+use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +46,10 @@ fn key(b: &UsageBatch) -> String {
 impl Host for AppHost {
     fn theme(&self) -> Option<String> {
         Some(themes::chosen().spec.id.clone())
+    }
+
+    fn layout(&self) -> Option<Value> {
+        Some(layouts::said())
     }
 
     fn mascot(&self) -> Option<i64> {

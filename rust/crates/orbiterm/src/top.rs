@@ -1,8 +1,8 @@
 //! The bar at the top: the clock, the day's counters, every AI's limits, what goes by, and the buttons.
 
-use crate::home::layout::{Area, Layout};
 use crate::hub::{Hub, HubEvent};
 use crate::ui::{self, c, ca, em, fmt, icons, layer};
+use crate::ui::layout::{Area, Layout};
 use crate::ui::scope::cpx;
 use crate::{me, sync};
 use gpui::prelude::*;

@@ -1,7 +1,7 @@
 //! A narrow window (`@media (max-width: 920px)`): the map and the panels one under the other, each as tall as it is there, with
 //! nothing to move. The page that scrolls them is the window's (`window/frame.rs`).
 
-use super::layout::Area;
+use crate::ui::layout::Area;
 use super::{GAP, Home, areas};
 use crate::ui::scope::cpx;
 use gpui::prelude::*;

@@ -62,7 +62,7 @@ pub fn places() -> Vec<Place> {
         place(roadmap::KEY, "rocket", "git.ab.roadmap", roadmap::open, |cx| roadmap::badge(cx).map_or(0, |(n, _)| n)),
         place("friends", "organization", "git.ab.friends", joins::friends, joins::unread),
         place(leaderboard::KEY, "trophy", "git.ab.board", leaderboard::open, none),
-        place("themes", "symbol-color", "git.ab.themes", orbiterm_ui_settings::open_themes, none),
+        place("themes", "symbol-color", "git.ab.themes", orbiterm_ui_settings::open_looks, none),
         place(inbox::KEY, "bell", "git.ab.notifications", inbox::open, inbox::unread),
         Place { foot: true, ..place("feedback", "feedback", "git.ab.feedback", joins::feedback, none) },
     ]

@@ -34,6 +34,7 @@ pub mod slides;
 mod staging;
 pub mod stats;
 mod story;
+mod their_layout;
 mod wrap;
 pub mod wrapped;
 

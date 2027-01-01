@@ -10,5 +10,17 @@
   "menu.right": "SAĞ SÜTUN",
   "menu.bottom": "ALT SIRA",
   "menu.reset": "düzeni sıfırla",
-  "menu.tip": "taşımak için şeridi sürükle · boyutlandırmak için çizgileri sürükle"
+  "menu.tip": "taşımak için şeridi sürükle · boyutlandırmak için çizgileri sürükle",
+  "tab": "düzenler",
+  "meta_one": "{count} düzen · kullanmak için tıkla",
+  "meta_other": "{count} düzen · kullanmak için tıkla",
+  "orbit.name": "Orbit",
+  "orbit.about": "harita ortada, her şey etrafında",
+  "copyOf": "{name} adlı kişiden kopyalandı",
+  "worn": "{name} düzeni açık",
+  "copied": "Düzen kopyalandı: {name}",
+  "forget": "Bu kopyayı kaldır",
+  "forgotten": "Kopya kaldırıldı",
+  "full": "12 kopyan var. Temalar sayfasından birini kaldır, sonra bunu kopyala.",
+  "undo": "Geri al"
 }

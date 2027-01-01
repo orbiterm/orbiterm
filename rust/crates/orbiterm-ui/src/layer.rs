@@ -1,8 +1,9 @@
 //! What lies over a window: a sheet with a screen of its own in the middle, and short notes at the bottom.
 
-use super::{backdrop::{self, BackdropExt}, c, ca, ease, em, mono, crt::{Crt, OFF, crt}, scope::{self, cpx}};
+use super::{backdrop::{self, BackdropExt}, c, ca, controls::{Look, button}, ease, em, icon_button, icons, mono, crt::{Crt, OFF, crt}, scope::{self, cpx}};
 use gpui::prelude::*;
 use gpui::*;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 struct Sheet {
@@ -38,12 +39,18 @@ struct Toast {
     /// Which of the texts it is: only the last one's timer takes it away.
     id: usize,
     text: SharedString,
+    act: Option<Act>,
     leaves: bool,
     /// The window it is about; without one in front, all of them.
     window: Option<WindowId>,
 }
 
+/// A button in the note: what it says and does.
+type Act = (SharedString, Rc<dyn Fn(&mut Window, &mut App)>);
+
 const TOAST_STAYS: Duration = Duration::from_millis(2400);
+/// One with a button: time to read it and to reach it.
+const ACT_STAYS: Duration = Duration::from_secs(8);
 const TOAST_FADES: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
@@ -205,18 +212,27 @@ pub fn catch_focus(window: &mut Window, cx: &mut App) -> bool {
 
 /// A short note at the bottom of the window in front (`#toast`) that goes away by itself. There is one: a new one takes its place.
 pub fn toast(text: impl Into<SharedString>, cx: &mut App) {
-    let text = text.into();
+    note(text.into(), None, cx);
+}
+
+/// The same with a button that takes back what it tells of. It stays longer, and goes when pressed.
+pub fn toast_undo(text: impl Into<SharedString>, label: impl Into<SharedString>, undo: impl Fn(&mut Window, &mut App) + 'static, cx: &mut App) {
+    note(text.into(), Some((label.into(), Rc::new(undo))), cx);
+}
+
+fn note(text: SharedString, act: Option<Act>, cx: &mut App) {
+    let stays = if act.is_some() { ACT_STAYS } else { TOAST_STAYS };
     let window = cx.active_window().map(|w| w.window_id());
     let layers = cx.global::<Global_>().0.clone();
     let id = layers.update(cx, |l, _| {
         l.next += 1;
         let shown = l.toast.as_ref().filter(|t| !t.leaves && t.window == window).map_or(l.next, |t| t.shown);
-        l.toast = Some(Toast { shown, id: l.next, text, leaves: false, window });
+        l.toast = Some(Toast { shown, id: l.next, text, act, leaves: false, window });
         l.next
     });
     cx.refresh_windows();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(TOAST_STAYS).await;
+        cx.background_executor().timer(stays).await;
         let last = cx.update(|cx| {
             let last = layers.update(cx, |l, _| l.toast.as_mut().filter(|t| t.id == id).map(|t| t.leaves = true).is_some());
             if last {
@@ -236,7 +252,13 @@ pub fn toast(text: impl Into<SharedString>, cx: &mut App) {
     .detach();
 }
 
-/// The same for something that went wrong; today's page shows both alike.
+/// Takes the note away at once.
+fn untoast(id: usize, cx: &mut App) {
+    cx.global::<Global_>().0.clone().update(cx, |l, _| l.toast.take_if(|t| t.id == id));
+    cx.refresh_windows();
+}
+
+/// `toast` for something that went wrong; today's page shows both alike.
 pub fn toast_error(text: impl Into<SharedString>, cx: &mut App) {
     toast(text, cx);
 }
@@ -332,7 +354,20 @@ pub fn layers(window: &Window, cx: &App) -> Vec<AnyElement> {
 }
 
 fn said(t: &Toast) -> AnyElement {
+    let id = t.id;
+    let act = t.act.clone().filter(|_| !t.leaves).map(|(label, run)| {
+        let undo = button("toast-act", label, Look::Plain).h(em(1.9)).on_click(move |_, window, cx| {
+            untoast(id, cx);
+            run(window, cx);
+        });
+        let close = icon_button("toast-close", icons::CLOSE, orbiterm_base::t("common.close")).on_click(move |_, _, cx| untoast(id, cx));
+        div().flex().flex_none().items_center().gap(cpx(6.0)).child(undo).child(close)
+    });
     let note = div()
+        .flex()
+        .items_center()
+        .gap(cpx(12.0))
+        .when(act.is_some(), |d| d.occlude())
         .py(cpx(6.0))
         .px(cpx(12.0))
         .border_1()
@@ -341,7 +376,8 @@ fn said(t: &Toast) -> AnyElement {
         .text_color(c("txt"))
         .text_size(em(1.0))
         .line_height(relative(1.35))
-        .child(t.text.clone())
+        .child(div().min_w_0().child(t.text.clone()))
+        .children(act)
         .backdrop(backdrop::MENU.0, backdrop::MENU.1, px(0.0));
     let leaves = t.leaves;
     let note = div().child(note).with_animation((if leaves { "toast-out" } else { "toast-in" }, t.shown), Animation::new(TOAST_FADES).with_easing(ease::ease), move |d, k| {
