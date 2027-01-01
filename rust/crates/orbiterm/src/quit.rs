@@ -9,6 +9,7 @@ use crate::{cleanup, mcp, server};
 use gpui::*;
 use crate::hub::Hub;
 use orbiterm_base::{prefs, t, tp};
+use orbiterm_model::names::ChatNames;
 use orbiterm_term::{host, session};
 use orbiterm_ui_env as env;
 use orbiterm_ui_git::fileedit as files;
@@ -28,8 +29,12 @@ static ASKED: OnceLock<async_channel::Sender<()>> = OnceLock::new();
 
 /// The Dock's Quit, a logout and the like come here as well as ⌘Q.
 pub fn init(cx: &mut App) {
-    // Once everybody who hears of the end has set what it wants kept.
-    cx.on_app_quit(|_| async { prefs::flush() }).detach();
+    // Once everybody who hears of the end has set what it wants kept. A chat renamed just now still gets into its transcript.
+    cx.on_app_quit(|_| async {
+        ChatNames::flush();
+        prefs::flush();
+    })
+    .detach();
     let (tx, asked) = async_channel::bounded(1);
     if ASKED.set(tx).is_err() {
         return;

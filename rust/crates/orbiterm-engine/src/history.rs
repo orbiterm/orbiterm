@@ -110,7 +110,10 @@ impl State {
             .filter(|i| !i.cwd.is_empty() && (!i.title.is_empty() || !i.last_prompt.is_empty()))
             .map(|i| {
                 let mut i = i.clone();
-                i.orig_title = i.title.clone();
+                // Already there: the AI's title under a /rename one.
+                if i.orig_title.is_empty() {
+                    i.orig_title = i.title.clone();
+                }
                 i.title = self.host.chat_title(&i.id, None, &i.title);
                 i
             })
@@ -448,32 +451,36 @@ fn read_tail(item: &mut ChatItem, host: &dyn Host, buf: &mut Vec<u8>) {
     let path = item.path.clone();
     let id = item.id.clone();
     let mut custom_seen = false;
-    // The lines of a window, the newest first.
+    // The lines of a window, the newest first. The newest AI title is kept in `orig_title`, and `title` takes only a
+    // /rename one until both windows are read.
     let mut scan = |item: &mut ChatItem, data: &[u8], tail: bool| {
         for line in data.split(|b| *b == b'\n').rev().filter(|l| !l.is_empty()) {
-            if !item.title.is_empty() && !item.last_prompt.is_empty() && !item.cwd.is_empty() && custom_seen {
+            if !item.orig_title.is_empty() && !item.last_prompt.is_empty() && !item.cwd.is_empty() && custom_seen {
                 return;
             }
             let start = head(line, 800);
             let is_custom = !custom_seen && has(start, b"\"type\":\"custom-title\"");
-            let is_title = item.title.is_empty() && has(start, b"\"type\":\"ai-title\"");
+            let is_title = item.orig_title.is_empty() && has(start, b"\"type\":\"ai-title\"");
             let is_prompt = item.last_prompt.is_empty() && has(start, b"\"type\":\"last-prompt\"");
             let has_cwd = item.cwd.is_empty() && has(start, b"\"cwd\":\"");
             if !(is_custom || is_title || is_prompt || has_cwd) {
                 continue;
             }
             let Ok(rec) = serde_json::from_slice::<ListRecord>(line) else { continue };
-            if is_custom && let Some(t) = rec.custom_title.get().filter(|t| !t.is_empty()) {
-                item.title = clips(t, 90);
-                // The newest name only (the head's may be an old one): against a name typed here, dated by the file.
-                if tail {
-                    host.note_custom_title(&id, t, false, &|until| renamed_at(&path, t, until));
+            if is_custom && let Some(t) = rec.custom_title.get() {
+                // An empty one is Claude's "no name" (a name cleared): the AI's title stands, not an older name.
+                if !t.is_empty() {
+                    item.title = clips(t, 90);
+                    // The newest name only (the head's may be an old one): against a name typed here, dated by the file.
+                    if tail {
+                        host.note_custom_title(&id, t, false, &|until| renamed_at(&path, t, until));
+                    }
                 }
                 custom_seen = true;
                 continue;
             }
-            if is_title && !custom_seen && let Some(t) = rec.ai_title.get() {
-                item.title = clips(t, 90);
+            if is_title && let Some(t) = rec.ai_title.get() {
+                item.orig_title = clips(t, 90);
             }
             if is_prompt && let Some(p) = rec.last_prompt.get() {
                 item.last_prompt = clips(p, 160);
@@ -484,6 +491,7 @@ fn read_tail(item: &mut ChatItem, host: &dyn Host, buf: &mut Vec<u8>) {
         }
     };
     item.title.clear();
+    item.orig_title.clear();
     item.last_prompt.clear();
     if item.cwd.is_empty() {
         item.cwd = first_cwd(&mut fh, size, buf).unwrap_or_default();
@@ -497,9 +505,12 @@ fn read_tail(item: &mut ChatItem, host: &dyn Host, buf: &mut Vec<u8>) {
     // The first line of a window in the middle of the file is the end of one: it goes.
     let first = if from > 0 { memchr::memchr(b'\n', &buf[..n]).map_or(n, |nl| nl + 1) } else { 0 };
     scan(item, &buf[first..n], true);
-    if item.title.is_empty() && item.last_prompt.is_empty() && from > 0 {
+    if item.title.is_empty() && item.orig_title.is_empty() && item.last_prompt.is_empty() && from > 0 {
         let n = read_at(&mut fh, 0, &mut buf[..WINDOW]);
         scan(item, &buf[..n], false);
+    }
+    if item.title.is_empty() {
+        item.title = std::mem::take(&mut item.orig_title);
     }
 }
 

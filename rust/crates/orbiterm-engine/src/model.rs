@@ -167,6 +167,8 @@ pub struct Session {
     pub effort: String,
     /// The title came from Claude's /rename: a later AI-written one doesn't replace it.
     pub title_is_custom: bool,
+    /// The AI's own title, kept under a /rename one, for when that is cleared.
+    pub ai_title: String,
     pub live: bool,
     pub reg: Option<String>,
     pub waiting_for: Option<String>,
@@ -208,6 +210,7 @@ impl Session {
             branch: String::new(),
             effort: String::new(),
             title_is_custom: false,
+            ai_title: String::new(),
             live: false,
             reg: None,
             waiting_for: None,

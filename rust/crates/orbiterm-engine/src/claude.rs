@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::lines::unread_record;
 use crate::model::{Cursor, ModelAgg, Pending, Session, SubAgent, Track, id_key};
 use crate::record::{Block, Content, Record};
-use crate::state::{MIN, State};
+use crate::state::{Job, MIN, State};
 use crate::shellfiles::command_files;
 use crate::support::*;
 use orbiterm_base::now_ms;
@@ -110,22 +110,14 @@ impl State {
             }
         match rec.kind.get() {
             Some("ai-title") => {
-                if !s.title_is_custom
-                    && let Some(t) = rec.ai_title.get() {
-                        s.title = clips(&redact(t), 90);
-                    }
-            }
-            Some("custom-title") => {
-                // Claude's own /rename: it becomes the chat's title. Against a name given here, the newer one wins: one
-                // just written is newer; the file's past is left to the list's scan, which can date it.
-                if let Some(t) = rec.custom_title.get().filter(|t| !t.is_empty()) {
-                    s.title = clips(&redact(t), 90);
-                    s.title_is_custom = true;
-                    if f_caught_up {
-                        self.host.note_custom_title(&s.id, t, true, &|_| None);
+                if let Some(t) = rec.ai_title.get() {
+                    s.ai_title = clips(&redact(t), 90);
+                    if !s.title_is_custom {
+                        s.title = s.ai_title.clone();
                     }
                 }
             }
+            Some("custom-title") => self.on_custom_title(rec, &mut s, f_caught_up),
             Some("last-prompt") => {
                 if a.is_none()
                     && let Some(p) = rec.last_prompt.get() {
@@ -148,6 +140,27 @@ impl State {
             self.agents.insert(a.key.clone(), a);
         }
         self.sessions.insert(s.id.clone(), s);
+    }
+
+    /// Claude's own /rename: it becomes the chat's title. Against a name given here, the newer one wins: one just written is newer;
+    /// the file's past is left to the list's scan, which can date it. An empty one is Claude's "no name" (a name cleared): the
+    /// AI's title is back.
+    fn on_custom_title(&mut self, rec: &Record, s: &mut Session, caught_up: bool) {
+        let Some(t) = rec.custom_title.get() else { return };
+        let was = std::mem::take(&mut s.title);
+        s.title_is_custom = !t.is_empty();
+        s.title = if s.title_is_custom { clips(&redact(t), 90) } else { s.ai_title.clone() };
+        if !caught_up {
+            return;
+        }
+        if s.title_is_custom {
+            self.host.note_custom_title(&s.id, t, true, &|_| None);
+        }
+        // The list has its titles from the files: read again now, or its row would keep the old one for a minute or two.
+        if s.title != was {
+            self.state_dirty = true;
+            self.after(0.5, Job::HistoryChanged);
+        }
     }
 
     fn on_assistant(&mut self, rec: &Record, s: &mut Session, a: &mut Option<SubAgent>, ts: f64, today: bool) {

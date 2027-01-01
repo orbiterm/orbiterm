@@ -20,6 +20,8 @@ impl ChatsView {
             state.focus(window, cx);
             state.select_all(window, cx);
         });
+        // Streamer mode fills the field with a made-up title: left as it is, it is not a name.
+        let made_up = orbiterm_model::streamer::on().then(|| title.trim().to_owned());
         // Enter keeps what the field held before the key: an Enter that is also fed to the text handler as a character
         // (a newline, dropped by a one-line field) would first empty a selected field, so the last typed state is tracked here.
         let typed = Rc::new(RefCell::new(title));
@@ -32,7 +34,9 @@ impl ChatsView {
             {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let name = typed.borrow().trim().to_owned();
-                    this.hub.update(cx, |hub, cx| hub.rename(&id, &name, cx));
+                    if made_up.as_ref() != Some(&name) {
+                        this.hub.update(cx, |hub, cx| hub.rename(&id, &name, cx));
+                    }
                 }
                 this.rebuild(cx);
             }

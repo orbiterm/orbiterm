@@ -66,6 +66,8 @@ pub struct SidebarModel {
     /// A copy of the names typed (`ChatNames` has them), and which one it is a copy of.
     custom_titles: HashMap<String, String>,
     names_version: u64,
+    /// Claude chats renamed in this run while they had no transcript yet: the name goes into it once the list has one.
+    unwritten: HashSet<String>,
     pub terminals: Vec<TermRow>,
     pinned: Vec<String>,
     folded: HashSet<String>,
@@ -109,6 +111,7 @@ impl SidebarModel {
             restored: load_set("chatRestored"),
             custom_titles: titles,
             names_version: ChatNames::version(),
+            unwritten: HashSet::new(),
             terminals: Vec::new(),
             pinned,
             folded: load_set("chatFolded"),
@@ -164,6 +167,12 @@ impl SidebarModel {
     }
     pub fn archived_folders(&self) -> &HashSet<String> {
         &self.archived_folders
+    }
+
+    /// The engine's saved chats.
+    pub fn set_items(&mut self, items: Vec<ChatItem>) {
+        self.items = items;
+        self.write_waiting_names();
     }
 
     /// The engine's list changed, or the live sessions did: the deleted ones that run again come back, and a star given before the
@@ -224,8 +233,36 @@ impl SidebarModel {
     /// A new name for a chat; empty gives it back its own. At most 120 characters.
     pub fn rename(&mut self, id: &str, name: &str) {
         let clean: String = name.trim().chars().take(120).collect();
-        ChatNames::give(id, Some(clean.as_str()).filter(|c| !c.is_empty()));
+        let name = Some(clean.as_str()).filter(|c| !c.is_empty());
+        ChatNames::give(id, name);
         self.read_names();
+        // Claude chats: the same name goes into the transcript, so `claude --resume` lists it (clearing gives Claude its own
+        // back). A live Claude chat's row has its session's id, which is its transcript's.
+        let Some(item) = self.everything().into_iter().find(|i| i.id == id && i.tool == "claude") else { return };
+        if !item.path.is_empty() {
+            let live = self.brief_for(&item).is_some_and(|b| b.live);
+            ChatNames::write_to_claude(id, &item.path, name, live);
+        } else if name.is_some() {
+            self.unwritten.insert(item.id);
+        } else {
+            self.unwritten.remove(id);
+        }
+    }
+
+    /// The names given before their chats had a transcript, into the ones that have one now.
+    fn write_waiting_names(&mut self) {
+        if self.unwritten.is_empty() {
+            return;
+        }
+        self.read_names();
+        let ready: Vec<ChatItem> = self.items.iter().filter(|i| !i.path.is_empty() && self.unwritten.contains(&i.id)).cloned().collect();
+        for item in ready {
+            self.unwritten.remove(&item.id);
+            if let Some(name) = self.custom_titles.get(&item.id) {
+                let live = self.brief_for(&item).is_some_and(|b| b.live);
+                ChatNames::write_to_claude(&item.id, &item.path, Some(name), live);
+            }
+        }
     }
 
     pub fn labels(&self, cwds: &[String]) -> HashMap<String, String> {

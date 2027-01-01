@@ -307,7 +307,8 @@ pub struct ChatItem {
     pub mtime: f64,
     pub size: u64,
     pub title: String,
-    /// The chat's own title, kept when a name given in the sidebar takes its place in `title` (search still finds it).
+    /// The chat's own title, kept when a name given in the sidebar takes its place in `title` (search still finds it). In
+    /// the engine's own list: the AI's title under a /rename one.
     pub orig_title: String,
     pub last_prompt: String,
     /// "claude", "antigravity", "codex" or "cursor".

@@ -231,7 +231,7 @@ impl Hub {
                     events = true;
                 }
                 EngineEvent::History(items) => {
-                    self.chats.items = items;
+                    self.chats.set_items(items);
                     chats = true;
                 }
                 EngineEvent::NativeEvents(new) => {
@@ -434,6 +434,13 @@ impl Hub {
         self.engine.republish_names();
         self.refresh(cx);
         cx.emit(HubEvent::Renamed(id.to_owned()));
+        // The list's own titles are read from the transcripts: again once the name is in, or a cleared one would stay shown.
+        let written = cx.background_spawn(async { ChatNames::flush() });
+        cx.spawn(async move |this, cx| {
+            written.await;
+            _ = this.update(cx, |hub, _| hub.engine.refresh_history_soon());
+        })
+        .detach();
     }
 
     /// The app's terminals changed: the engine matches the sessions in them, the list shows the others.
