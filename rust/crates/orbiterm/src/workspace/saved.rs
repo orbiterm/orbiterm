@@ -84,14 +84,20 @@ impl Workspace {
             p.view.clone().update(cx, |v, _| v.blur());
             self.parked.push(p);
         }
-        self.shut.extend(back.into_iter().map(|f| (0, Shut::Window(f))));
+        // With a layout that keeps the terminals here, the tabs this window had itself are its tabs again.
+        let (mine, closed): (Vec<_>, Vec<_>) = back.into_iter().partition(|(_, own)| *own && self.docked);
+        self.shut.extend(closed.into_iter().map(|(f, _)| (0, Shut::Window(f))));
+        for (folded, _) in mine {
+            self.unfold_here(folded, window, cx);
+        }
         cx.emit(WorkspaceEvent::Changed);
         cx.notify();
         lost
     }
 
-    /// The windows as `layout` has them, with the terminals that are back (`ids` by their names, `order` as they came).
-    fn windows_of(&mut self, layout: &Value, ids: &HashMap<String, EntityId>, mut order: Vec<EntityId>) -> Vec<Folded> {
+    /// The windows as `layout` has them, with the terminals that are back (`ids` by their names, `order` as they came). True with the
+    /// one that is this window's own tabs.
+    fn windows_of(&mut self, layout: &Value, ids: &HashMap<String, EntityId>, mut order: Vec<EntityId>) -> Vec<(Folded, bool)> {
         fn node(v: &Value, ids: &HashMap<String, EntityId>) -> Option<Node> {
             if let Some(name) = v.as_str() {
                 return ids.get(name).map(|id| Node::Leaf(*id));
@@ -144,12 +150,12 @@ impl Workspace {
             if !tabs.is_empty() {
                 let all: Vec<EntityId> = tabs.iter().flat_map(|(root, _): &(Node, EntityId)| root.ids()).collect();
                 let own = w["own"].as_str().and_then(|n| ids.get(n)).copied().filter(|id| all.contains(id)).or(all.first().copied());
-                back.push(Folded { tabs, front: front.unwrap_or(0), own, number: number(&w["number"]).unwrap_or(0), ..Default::default() });
+                back.push((Folded { tabs, front: front.unwrap_or(0), own, number: number(&w["number"]).unwrap_or(0), ..Default::default() }, std::ptr::eq(*w, layout)));
             }
         }
         for id in order {
             let own = self.any_pane(id).filter(|p| p.out_of.is_none()).map(|_| id);
-            back.push(Folded { tabs: vec![(Node::Leaf(id), id)], own, ..Default::default() });
+            back.push((Folded { tabs: vec![(Node::Leaf(id), id)], own, ..Default::default() }, false));
         }
         back
     }

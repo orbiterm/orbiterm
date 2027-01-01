@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod aicolors;
 pub mod chats_view;
 pub mod import;
+pub mod inbox;
 pub mod input;
 pub mod launch;
 pub mod leveldb;

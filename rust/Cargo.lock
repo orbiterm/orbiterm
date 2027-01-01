@@ -4833,6 +4833,7 @@ dependencies = [
  "orbiterm-ui-community",
  "orbiterm-ui-env",
  "orbiterm-ui-git",
+ "orbiterm-ui-layouts",
  "orbiterm-ui-messages",
  "orbiterm-ui-moments",
  "orbiterm-ui-notes",
@@ -5201,6 +5202,19 @@ dependencies = [
  "regex",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "orbiterm-ui-layouts"
+version = "0.40.0"
+dependencies = [
+ "gpui-base",
+ "gpui-pre",
+ "orbiterm-base",
+ "orbiterm-engine",
+ "orbiterm-model",
+ "orbiterm-ui",
+ "serde_json",
 ]
 
 [[package]]

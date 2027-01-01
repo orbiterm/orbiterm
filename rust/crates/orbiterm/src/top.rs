@@ -178,6 +178,16 @@ impl TopBar {
         if self.clip.cut.get() { row.edge(Edge::Right, |_| cpx(32.0)) } else { row }
     }
 
+    /// The user's own corner for a frame that has no top bar: their chip, and the account's menu while it is open.
+    pub fn own_corner(&self) -> Vec<AnyView> {
+        std::iter::once(self.me.clone().into()).chain(self.menu.as_ref().map(|(m, _)| m.clone().into())).collect()
+    }
+
+    /// The button of an update that waits.
+    pub fn update_button(&self, cx: &App) -> Option<AnyView> {
+        self.update.read(cx).wanted(cx).then(|| self.update.clone().into())
+    }
+
     fn account_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.menu.take().is_some() {
             return cx.notify();

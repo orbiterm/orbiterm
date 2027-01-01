@@ -3,6 +3,7 @@
 mod body;
 mod chips;
 mod closed;
+mod docked;
 mod ending;
 mod escape;
 mod ghost;
@@ -144,6 +145,8 @@ pub enum WorkspaceEvent {
 pub struct Workspace {
     /// The dashboard's: its pages only, no strip of tabs; the terminals of closed windows wait in it.
     pub dashboard: bool,
+    /// The dashboard's, with a layout that keeps the terminals in the main window: they are its tabs, in the layout's frame.
+    pub docked: bool,
     pub panes: Vec<Pane>,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -207,6 +210,7 @@ impl Workspace {
         orbiterm_term::terminal::set_ai_probe(ai_in_front);
         Workspace {
             dashboard: false,
+            docked: false,
             panes: Vec::new(),
             tabs: Vec::new(),
             active: 0,
@@ -346,6 +350,12 @@ impl Workspace {
     /// Opens a terminal in a tab of its own, after the last one or after the one in front.
     pub fn open(&mut self, launch: Launch, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
         self.open_with_history(launch, "", next, window, cx)
+    }
+
+    /// A new tab with a terminal: the name of the session it runs in.
+    pub fn open_named(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let id = self.open(launch, false, window, cx)?;
+        Some(self.pane(id)?.view.read(cx).session().name())
     }
 
     pub fn open_with_history(&mut self, launch: Launch, history: &str, next: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<EntityId> {
@@ -540,7 +550,7 @@ impl Workspace {
         let Some(id) = self.by_session(name, cx) else { return false };
         if self.pane(id).is_some() {
             self.focus_pane(id, window, cx)
-        } else if self.dashboard {
+        } else if self.apart() {
             self.reopen(id, cx)
         } else {
             self.unpark(id, window, cx)
@@ -579,9 +589,13 @@ impl Workspace {
 
     pub fn new_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
         // On the dashboard a new terminal asks for its folder; it opens in a window of its own.
-        if self.dashboard {
+        if self.apart() {
             orbiterm_ui_overlay::open_picker(Default::default(), window, cx);
             return;
+        }
+        // The layout round the terminals has its own list of what a new tab can be.
+        if self.docked {
+            return window.dispatch_action(Box::new(orbiterm_ui_layouts::NewMenu), cx);
         }
         self.open(shell_in(self.front_dir(cx)), next, window, cx);
     }
@@ -702,8 +716,10 @@ impl Render for Workspace {
         let split = shown.len() > 1 && front.is_some();
         // With split panes the window keeps its head, as a window of today's app does: the panes have bars of their own under it.
         let told = front.as_ref().and_then(|f| Some(head::Facts { width: f.width, ..self.facts(self.headed()?.view.entity_id(), true, window, cx)? }));
-        let foot = front.as_ref().zip(told.as_ref()).map(|(f, told)| self.foot(f, told, split, cx));
-        let over = front.as_ref().zip(told.as_ref()).map(|(f, told)| {
+        // A layout round the terminals draws each one's header itself: no head over them and no line under them.
+        let headed = front.as_ref().zip(told.as_ref()).filter(|_| !self.docked);
+        let foot = headed.map(|(f, told)| self.foot(f, told, split, cx));
+        let over = headed.map(|(f, told)| {
             let head = head::head(told, f, !self.dashboard, !self.dashboard && self.tabs.len() > 1, split, window, cx);
             let note = if split && cfg!(windows) { None } else { Self::note(&f.session, f.width * ui::TEXT, cx) };
             div().flex_none().w_full().child(head).children(note)
@@ -715,7 +731,7 @@ impl Render for Workspace {
         // Behind a page in the main window is that window's own ground (`ui::screen::ground`).
         let ground = match page {
             true => (!self.dashboard).then_some("bg"),
-            false => (!orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
+            false => (!self.docked && !orbiterm_term::terminal::see_through(window, cx)).then_some("code-bg"),
         };
         self.keep_time(&shown, window, cx);
         // Over the terminals: under the head, or under the tabs.

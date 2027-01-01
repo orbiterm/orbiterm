@@ -34,6 +34,7 @@ orbiterm-ui = { path = "crates/orbiterm-ui" }
 orbiterm-ui-community = { path = "crates/orbiterm-ui-community" }
 orbiterm-ui-env = { path = "crates/orbiterm-ui-env" }
 orbiterm-ui-git = { path = "crates/orbiterm-ui-git" }
+orbiterm-ui-layouts = { path = "crates/orbiterm-ui-layouts" }
 orbiterm-ui-messages = { path = "crates/orbiterm-ui-messages" }
 orbiterm-ui-moments = { path = "crates/orbiterm-ui-moments" }
 orbiterm-ui-notes = { path = "crates/orbiterm-ui-notes" }

@@ -25,6 +25,7 @@ orbiterm-ui.workspace = true
 orbiterm-ui-community.workspace = true
 orbiterm-ui-env.workspace = true
 orbiterm-ui-git.workspace = true
+orbiterm-ui-layouts.workspace = true
 orbiterm-ui-messages.workspace = true
 orbiterm-ui-moments.workspace = true
 orbiterm-ui-notes.workspace = true

@@ -166,6 +166,18 @@ fn derive(s: &ThemeSpec) -> BTreeMap<String, String> {
     t.insert("selection", selection);
     t.insert("selection-text", if selection.luminance() > 0.4 { bg } else { fg });
     t.insert("caret-text", bg);
+    // A layout that keeps the terminals in the main window (`layouts::docks`): the bars round them are a shade under the
+    // terminal's ground, what is raised or picked a shade over it.
+    t.insert("dock-chrome", bg.mix(black, 0.2));
+    t.insert("dock-surface", bg);
+    t.insert("dock-hover", bg);
+    for raised in ["dock-raised", "dock-selected", "dock-border"] {
+        t.insert(raised, bg.mix(fg, 0.11));
+    }
+    t.insert("dock-input", bg.mix(fg, 0.22));
+    t.insert("dock-muted", fg.mix(bg, 0.22));
+    t.insert("dock-solid", fg);
+    t.insert("dock-on-solid", bg.mix(black, 0.45));
 
     const ONLY_RGB: [&str; 4] = ["deep", "surface", "panel", "glass-top"];
     const ALSO_RGB: [&str; 11] = ["bg", "accent", "accent-soft", "violet", "cyan", "warn", "amber", "red", "green", "dim2", "ink"];

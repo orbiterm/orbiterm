@@ -76,9 +76,9 @@ fn named(id: &str, copies: &[Copied]) -> (String, String) {
 /// One layout: its picture in the colours it is worn with, its name, and what it is for.
 pub(crate) fn card(i: usize, id: String, lit: bool, cx: &mut Context<ThemesPage>) -> AnyElement {
     let layout = Layout::global(cx);
-    let (on, worn, (name, about)) = {
+    let (on, of, worn, (name, about)) = {
         let l = layout.read(cx);
-        (l.on() == id, l.look(&id), named(&id, l.copies()))
+        (l.on() == id, l.of(&id).to_owned(), l.look(&id), named(&id, l.copies()))
     };
     let copied = !READY.contains(&id.as_str());
     let drop = (copied && lit).then(|| {
@@ -93,7 +93,7 @@ pub(crate) fn card(i: usize, id: String, lit: bool, cx: &mut Context<ThemesPage>
                 }),
         )
     });
-    let mut picture = div().relative().w_full().overflow_hidden().rounded(u(6.0)).border_1().child(mini(&worn, 1.15)).children(drop);
+    let mut picture = div().relative().w_full().overflow_hidden().rounded(u(6.0)).border_1().child(mini(&of, &worn, 1.15)).children(drop);
     picture.style().aspect_ratio = Some(1.6);
     div()
         .id(("layout", i))

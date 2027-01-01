@@ -314,6 +314,22 @@ pub fn bind(cx: &mut App) {
     for n in 1..=9 {
         add(&format!("cmd-{n}"), &format!("ctrl-{n}"), SelectTab(n).boxed_clone(), if mac { None } else { Some("tabs") });
     }
+    // A layout that keeps the terminals in the main window has keys of its own: Herdr T3's, where they are free here. Windows'
+    // are behind Ctrl+Alt+Shift: Ctrl+Alt with a letter types a sign on many keyboards.
+    {
+        use orbiterm_ui_layouts::{Details, GoHome, GoTo, NextAgent, PreviousAgent, SettleFront, ToggleLists, UndoPut};
+        let dock = Some("Dock");
+        add("cmd-p", "ctrl-alt-shift-p", GoTo.boxed_clone(), dock);
+        add("cmd-shift-h", "ctrl-alt-shift-h", GoHome.boxed_clone(), dock);
+        add("cmd-shift-l", "ctrl-alt-shift-l", ToggleLists.boxed_clone(), dock);
+        add("cmd-shift-s", "ctrl-alt-shift-s", SettleFront.boxed_clone(), dock);
+        add("cmd-shift-z", "ctrl-alt-shift-z", UndoPut.boxed_clone(), dock);
+        add("cmd-shift-b", "ctrl-alt-shift-b", Details.boxed_clone(), dock);
+        add("ctrl-alt-r", "ctrl-alt-shift-r", CleanUp.boxed_clone(), dock);
+        // The Mac's ⌘] and ⌘[ get there from a tab with one terminal (`Workspace::step_pane`).
+        add("", "ctrl-alt-shift-j", NextAgent.boxed_clone(), dock);
+        add("", "ctrl-alt-shift-k", PreviousAgent.boxed_clone(), dock);
+    }
     for a in keys.actions() {
         if let (Some(k), Some(action)) = (keystroke(&keys.combo(a.id)), action(a.id)) {
             all.push((k, action, context(a.id)));

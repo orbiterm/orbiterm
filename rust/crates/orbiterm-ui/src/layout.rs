@@ -187,6 +187,21 @@ impl Layout {
         self.shelf.on()
     }
 
+    /// The ready layout a layout is: itself, or the one a copied one is made of.
+    pub fn of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.shelf.of(id)
+    }
+
+    /// The ready layout showing, when it keeps the terminals in the main window (`layouts::docks`).
+    pub fn docked(&self) -> Option<&str> {
+        Some(self.of(self.on())).filter(|of| orbiterm_base::layouts::docks(of))
+    }
+
+    /// The list's and the side panel's widths as shares of the window, for a layout with sizes of its own.
+    pub fn shares(&self) -> (Option<f64>, Option<f64>) {
+        (self.board.chats_w, self.board.right_w)
+    }
+
     pub fn copies(&self) -> &[Copied] {
         &self.shelf.copies
     }

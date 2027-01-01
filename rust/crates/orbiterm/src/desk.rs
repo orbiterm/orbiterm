@@ -32,6 +32,8 @@ pub struct Desk {
     keys: Option<AnyWindowHandle>,
     /// How many windows had no place of their own so far: the next one goes a step further.
     cascade: usize,
+    /// A layout keeps the terminals in the dashboard's window: what would open a window of terminals is a tab there.
+    docked: bool,
 }
 
 pub enum DeskEvent {
@@ -94,10 +96,15 @@ impl Desk {
         self.places.iter().map(|p| p.workspace.clone()).collect()
     }
 
+    /// How many places at the front hold no terminals on the screen: the dashboard's, unless a layout keeps them in it.
+    fn aside(&self) -> usize {
+        usize::from(!self.docked)
+    }
+
     /// The terminals of the window in front; else of the one that had the keys last.
     pub fn front(&self, cx: &App) -> Option<Entity<Workspace>> {
         let active = cx.active_window();
-        let mine = |h: Option<AnyWindowHandle>| self.places.iter().skip(1).find(|p| h.is_some() && Some(p.window) == h);
+        let mine = |h: Option<AnyWindowHandle>| self.places.iter().skip(self.aside()).find(|p| h.is_some() && Some(p.window) == h);
         mine(active).or_else(|| mine(self.last)).or_else(|| self.places.get(1)).or(self.places.first()).map(|p| p.workspace.clone())
     }
 
@@ -105,7 +112,7 @@ impl Desk {
     /// menus' items ask: with the dashboard or anything else in front there is none).
     pub fn keyed(&self, cx: &App) -> Option<Entity<Workspace>> {
         let active = self.in_front(cx)?;
-        self.places.iter().skip(1).find(|p| p.window == active).map(|p| p.workspace.clone())
+        self.places.iter().skip(self.aside()).find(|p| p.window == active).map(|p| p.workspace.clone())
     }
 
     /// The tabs of this window, if it is the dashboard or a window of terminals.
@@ -131,7 +138,11 @@ impl Desk {
     pub fn layout(&self, cx: &App) -> Value {
         let Some(keeper) = self.places.first() else { return Value::Null };
         let mut out = keeper.workspace.read(cx).layout(cx);
-        out["tabs"] = json!([]);
+        // Its own tabs of terminals, under a layout that keeps them there, are written as a window's: without that layout
+        // they come back as one.
+        if !self.docked {
+            out["tabs"] = json!([]);
+        }
         out["windows"] = self.places.iter().skip(1).map(|p| p.workspace.read(cx).layout(cx)).collect();
         out
     }
@@ -206,7 +217,8 @@ pub fn view_of(name: &str, cx: &mut App) -> Option<Entity<TerminalView>> {
 pub fn idle(cx: &mut App) -> bool {
     let desk = Desk::global(cx);
     let places = &desk.read(cx).places;
-    places.len() < 2 && places.iter().all(|p| p.workspace.read(cx).parked.iter().all(|p| p.view.read(cx).session().finished()))
+    // The dashboard's own has terminals on the screen only under a layout that keeps them there.
+    places.len() < 2 && places.iter().map(|p| p.workspace.read(cx)).all(|w| w.panes.iter().chain(&w.parked).all(|p| p.view.read(cx).session().finished()))
 }
 
 /// Brings the terminal of this session to the front, from wherever it is.
@@ -226,6 +238,8 @@ pub fn show(name: &str, window: &mut Window, cx: &mut App) -> bool {
         w.show(&owned, window, cx);
         if !w.dashboard {
             native::to_front(window, !pin::is(cx.entity_id(), cx), cx);
+        } else if w.docked {
+            crate::window::come_up(window, true, cx);
         }
     })
 }
@@ -300,8 +314,49 @@ pub fn whole_near(b: Bounds<Pixels>, at: Point<Pixels>, cx: &App) -> Bounds<Pixe
     native::screens(cx).iter().find(|d| d.0.contains(&at)).map_or(b, |d| whole(b, d.1))
 }
 
-/// A window for what was taken out of another one or was closed, in the place it had there; else where a new one goes.
+/// The dashboard's window and tabs, while a layout keeps the terminals there.
+fn docked_main(cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    let desk = Desk::global(cx);
+    let desk = desk.read(cx);
+    desk.places.first().filter(|_| desk.docked).map(|p| (p.window, p.workspace.clone()))
+}
+
+/// A layout that keeps the terminals in the main window goes on, or off: every window's tabs join the main window's, or each
+/// tab of terminals there leaves for a window of its own. What runs in them goes on; the closed ones stay closed.
+pub fn dock(on: bool, window: &mut Window, cx: &mut App) {
+    let desk = Desk::global(cx);
+    if desk.read(cx).docked == on {
+        return;
+    }
+    desk.update(cx, |d, _| d.docked = on);
+    let Some(main) = desk.read(cx).places.first().map(|p| p.workspace.clone()) else { return };
+    main.update(cx, |w, cx| {
+        w.docked = on;
+        cx.notify();
+    });
+    if on {
+        // What the user looks at stays in front; the terminals line up behind it.
+        let (front, handle, here) = (main.read(cx).active, window.window_handle(), main.clone());
+        for (theirs, from) in desk.read(cx).clone_places(cx) {
+            let main = main.clone();
+            let _ = theirs.update(cx, |_, window, cx| pour(&from, &main, window, cx));
+        }
+        cx.defer(move |cx| _ = handle.update(cx, |_, window, cx| here.update(cx, |w, cx| w.select(front, window, cx))));
+    } else {
+        let gone = main.update(cx, |w, cx| w.unload_terminals(window, cx));
+        // The main window is in the middle of an update.
+        cx.defer(move |cx| gone.into_iter().for_each(|contents| open(contents, cx)));
+    }
+    desk.update(cx, |_, cx| cx.emit(DeskEvent::Changed));
+}
+
+/// A window for what was taken out of another one or was closed, in the place it had there; else where a new one goes. Under
+/// a layout that keeps the terminals in the main window they become tabs there.
 pub fn open(contents: Contents, cx: &mut App) {
+    if let Some((window, main)) = docked_main(cx) {
+        // The main window may be in the middle of an update.
+        return cx.defer(move |cx| _ = window.update(cx, |_, window, cx| main.update(cx, |w, cx| w.join(contents, window, cx))));
+    }
     let pinned = contents.folded.pinned;
     let place = contents.folded.place.filter(|p| on_a_screen(&p.get_bounds(), cx)).unwrap_or_else(|| WindowBounds::Windowed(next_place(cx)));
     let contents = Rc::new(Cell::new(Some(contents)));
@@ -450,13 +505,18 @@ fn whole(b: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
 
 /// A terminal in a window of its own, above the dashboard: the name of the session it runs.
 pub fn start(launch: orbiterm_term::session::Launch, cx: &mut App) -> Option<String> {
+    // In a tab of the main window, under a layout that keeps the terminals there.
+    if let Some((window, main)) = docked_main(cx) {
+        let name = window.update(cx, |_, window, cx| {
+            crate::window::come_up(window, true, cx);
+            main.update(cx, |w, cx| w.open_named(launch, window, cx))
+        });
+        return name.ok().flatten();
+    }
     let name = Rc::new(Cell::new(None));
     let given = name.clone();
     let place = WindowBounds::Windowed(next_place(cx));
-    open_with(place, false, cx, move |w, window, cx| {
-        let id = w.open(launch, false, window, cx);
-        given.set(id.and_then(|id| Some(w.pane(id)?.view.read(cx).session().name())));
-    });
+    open_with(place, false, cx, move |w, window, cx| given.set(w.open_named(launch, window, cx)));
     name.take()
 }
 

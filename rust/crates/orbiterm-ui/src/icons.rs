@@ -71,3 +71,8 @@ ic!(TOP_SOUND_ON, "0 0 16 16", "1.6", r#"<path d="M2 6h2.6L8 3v10L4.6 10H2z"/><p
 ic!(TOP_SOUND_OFF, "0 0 16 16", "1.6", r#"<path d="M2 6h2.6L8 3v10L4.6 10H2z"/><path d="M10.6 6.1l3.8 3.8M14.4 6.1l-3.8 3.8"/>"#);
 ic!(TOP_GEAR, "0 0 16 16", "1.6", r#"<circle cx="8" cy="8" r="2.2"/><circle cx="8" cy="8" r="4.6"/><path d="M8 1.4v2M8 12.6v2M1.4 8h2M12.6 8h2M3.3 3.3l1.4 1.4M11.3 11.3l1.4 1.4M3.3 12.7l1.4-1.4M11.3 4.7l1.4-1.4"/>"#);
 ic!(TOP_PANELS, "0 0 16 16", "1.6", r#"<rect x="1.8" y="2.2" width="12.4" height="11.6" rx="1.2"/><path d="M1.8 10h12.4M10 2.2V10M6 10v3.8"/>"#);
+// The four AIs: the app's own marks for them.
+ic!(CLAUDE, "0 0 16 16", "1.7", r#"<path d="M8 1.8v12.4M1.8 8h12.4M3.6 3.6l8.8 8.8M12.4 3.6l-8.8 8.8"/>"#);
+ic!(CURSOR, "0 0 16 16", "1.6", r#"<path d="M8 1.6 13.6 4.8v6.4L8 14.4 2.4 11.2V4.8z"/><path d="M8 8 2.4 4.8M8 8l5.6-3.2M8 8v6.4"/>"#);
+ic!(CODEX, "0 0 16 16", "1.6", r#"<path d="M8 1.6 13.6 4.8v6.4L8 14.4 2.4 11.2V4.8z"/><path d="M5.6 6.6 7.4 8 5.6 9.4M8.6 9.6h2"/>"#);
+ic!(AGY, "0 0 16 16", "1.7", r#"<path d="M3.5 10.5 8 6l4.5 4.5"/><ellipse cx="8" cy="8" rx="6.4" ry="2.6" transform="rotate(-20 8 8)" opacity=".6"/>"#);

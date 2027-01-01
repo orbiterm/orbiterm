@@ -240,6 +240,8 @@ impl Workspace {
                 if across { s.w(cpx(2.0)) } else { s.h(cpx(2.0)) }
             })
         });
+        // A layout with a frame of its own has room between its panes, and no line.
+        let room = if self.docked { orbiterm_ui_layouts::pane::gap() } else { cpx(GAP) };
         div()
             .id(SharedString::from(format!("divider-{before}-{after}")))
             .group("divider")
@@ -247,10 +249,10 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .when(axis == Axis::Horizontal, |d| d.w(cpx(GAP)).h_full().cursor_col_resize())
-            .when(axis == Axis::Vertical, |d| d.h(cpx(GAP)).w_full().cursor_row_resize())
+            .when(axis == Axis::Horizontal, |d| d.w(room).h_full().cursor_col_resize())
+            .when(axis == Axis::Vertical, |d| d.h(room).w_full().cursor_row_resize())
             .on_drag(DividerDrag { before, after, axis }, |d, _, _, cx| cx.new(|_| *d))
-            .child(line)
+            .children((!self.docked).then_some(line))
     }
 
     /// The split of the front tab where `after` starts right behind the part `before` starts, and where its parts are.

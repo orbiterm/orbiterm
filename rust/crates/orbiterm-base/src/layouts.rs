@@ -6,7 +6,20 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The ready layouts by their ids, the first one for who never picked any. Their words: `layout.<id>.name` and `.about`.
-pub const READY: [&str; 1] = ["orbit"];
+pub const READY: [&str; 2] = ["orbit", "t3"];
+
+/// Whether a ready layout keeps the terminals in the main window, as tabs and splits of it; the first one gives each a window.
+pub fn docks(id: &str) -> bool {
+    READY[1..].contains(&id)
+}
+
+/// The theme a ready layout comes in the first time it is picked. None: it has the user's own.
+pub fn own_theme(id: &str) -> Option<&'static str> {
+    match id {
+        "t3" => Some("orbiterm-t3"),
+        _ => None,
+    }
+}
 
 /// The arrangement showing now, kept as the older app keeps it: the settings sync carries it between the two.
 pub const BOARD: &str = "layout.dashboard";
@@ -201,14 +214,16 @@ pub struct Shelf {
     on: String,
     /// The arrangements of the ready layouts that were left.
     boards: BTreeMap<String, Board>,
-    /// The user's own theme while a copied layout shows its own.
+    /// The user's own theme while a layout shows one of its own.
     theme: Option<String>,
+    /// The themes of the ready layouts that come in their own, as they were left.
+    themes: BTreeMap<String, String>,
     pub copies: Vec<Copied>,
 }
 
 impl Default for Shelf {
     fn default() -> Shelf {
-        Shelf { on: READY[0].into(), boards: BTreeMap::new(), theme: None, copies: Vec::new() }
+        Shelf { on: READY[0].into(), boards: BTreeMap::new(), theme: None, themes: BTreeMap::new(), copies: Vec::new() }
     }
 }
 
@@ -218,12 +233,13 @@ impl Shelf {
         let copies: Vec<Copied> = v["copies"].as_array().into_iter().flatten().filter_map(Copied::read).take(MOST_COPIES).collect();
         let on = v["on"].as_str().filter(|on| READY.contains(on) || copies.iter().any(|c| c.id() == *on)).unwrap_or(READY[0]);
         let boards = v["boards"].as_object().into_iter().flatten().map(|(id, b)| (id.clone(), Board::read(Some(b)))).collect();
-        Shelf { on: on.into(), boards, theme: v["theme"].as_str().map(str::to_owned), copies }
+        let themes = v["themes"].as_object().into_iter().flatten().filter_map(|(id, t)| Some((id.clone(), t.as_str()?.to_owned()))).collect();
+        Shelf { on: on.into(), boards, theme: v["theme"].as_str().map(str::to_owned), themes, copies }
     }
 
     pub fn json(&self) -> Value {
         let boards: Map<String, Value> = self.boards.iter().map(|(id, b)| (id.clone(), b.json())).collect();
-        json!({"v": 1, "on": self.on, "boards": boards, "theme": self.theme, "copies": self.copies.iter().map(Copied::json).collect::<Vec<_>>()})
+        json!({"v": 1, "on": self.on, "boards": boards, "theme": self.theme, "themes": self.themes, "copies": self.copies.iter().map(Copied::json).collect::<Vec<_>>()})
     }
 
     pub fn kept() -> Shelf {
@@ -244,6 +260,18 @@ impl Shelf {
         self.copies.iter().find(|c| c.id() == self.on)
     }
 
+    /// The ready layout a layout is: itself, or the one a copied one is made of.
+    pub fn of<'a>(&'a self, id: &'a str) -> &'a str {
+        self.copies.iter().find(|c| c.id() == id).map_or(id, |c| &c.of)
+    }
+
+    /// The theme a ready layout with colours of its own has: as it was left, its own before that.
+    fn theme_of(&self, id: &str) -> Option<String> {
+        let own = own_theme(id)?;
+        let known = |t: &&String| themes::all().iter().any(|x| x.spec.id == **t);
+        Some(self.themes.get(id).filter(known).cloned().unwrap_or_else(|| own.to_owned()))
+    }
+
     /// What `id` looks like; `now`: what the window wears.
     pub fn look(&self, id: &str, now: &Worn) -> Worn {
         if id == self.on {
@@ -251,7 +279,7 @@ impl Shelf {
         }
         match self.copies.iter().find(|c| c.id() == id) {
             Some(c) => c.worn.clone(),
-            None => Worn { board: self.boards.get(id).cloned().unwrap_or_default(), theme: self.theme.clone().unwrap_or_else(|| now.theme.clone()) },
+            None => Worn { board: self.boards.get(id).cloned().unwrap_or_default(), theme: self.theme_of(id).or_else(|| self.theme.clone()).unwrap_or_else(|| now.theme.clone()) },
         }
     }
 
@@ -264,6 +292,10 @@ impl Shelf {
         let on = std::mem::replace(&mut self.on, id.into());
         match self.copies.iter_mut().find(|c| c.id() == on) {
             Some(c) => c.worn = now,
+            None if own_theme(&on).is_some() => {
+                self.themes.insert(on.clone(), now.theme);
+                self.boards.insert(on, now.board);
+            }
             None => {
                 self.boards.insert(on, now.board);
                 self.theme = Some(now.theme);
@@ -272,7 +304,9 @@ impl Shelf {
         if READY.contains(&id) {
             // In use again, not put away.
             self.boards.remove(id);
-            self.theme = None;
+            if self.themes.remove(id).is_none() && own_theme(id).is_none() {
+                self.theme = None;
+            }
         }
         self.boards.retain(|_, b| *b != Board::default());
         next

@@ -322,10 +322,10 @@ pub(crate) fn planet(still: bool) -> Div {
 
 pub(crate) fn ai_icon(key: &str) -> (&'static str, Hsla) {
     match key {
-        "codex" => (icons::CODEX, c("txt")),
-        "agy" => (icons::AGY, c("amber")),
-        "cursor" => (icons::CURSOR, c("cyan")),
-        _ => (icons::CLAUDE, c("accent-soft")),
+        "codex" => (orbiterm_ui::icons::CODEX, c("txt")),
+        "agy" => (orbiterm_ui::icons::AGY, c("amber")),
+        "cursor" => (orbiterm_ui::icons::CURSOR, c("cyan")),
+        _ => (orbiterm_ui::icons::CLAUDE, c("accent-soft")),
     }
 }
 

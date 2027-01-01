@@ -26,7 +26,7 @@ impl ProfilePage {
             .rounded(u(6.0))
             .border_1()
             .border_color(who.rc.opacity(0.35))
-            .child(mini(&theirs.worn, if small { 1.15 } else { 1.3 }));
+            .child(mini(&theirs.of, &theirs.worn, if small { 1.15 } else { 1.3 }));
         picture.style().aspect_ratio = Some(1.6);
         let same = Layout::global(cx).read(cx).worn().same(&theirs.worn);
         let about = div()

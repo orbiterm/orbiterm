@@ -24,10 +24,14 @@ struct Pen {
     size: f32,
 }
 
-/// The picture, as large as its parent. `size`: how large its lines and names are; 1 for a picture some 300 px wide.
-pub fn mini(worn: &Worn, size: f32) -> Div {
+/// The picture of the ready layout `of`, as large as its parent. `size`: how large its lines and names are; 1 for a picture some
+/// 300 px wide.
+pub fn mini(of: &str, worn: &Worn, size: f32) -> Div {
     let theme = themes::all().iter().find(|t| t.spec.id == worn.theme).unwrap_or(&themes::all()[0]).clone();
     let pen = Pen { theme, size };
+    if of == "t3" {
+        return pen.t3(&worn.board);
+    }
     let body = div()
         .flex_1()
         .min_h_0()
@@ -173,6 +177,39 @@ impl Pen {
             self.dot(4.0, color).absolute().left(relative(x)).top(relative(y)).shadow(vec![BoxShadow::new(px(0.0), px(0.0), self.c(color).opacity(0.8)).blur_radius(px(6.0 * self.size))])
         });
         div().relative().flex_1().min_w_0().h_full().overflow_hidden().border_1().border_color(self.line()).bg(self.c("deep")).child(ring(62.0, 0.16)).child(ring(30.0, 0.4)).child(middle(star)).children(stations)
+    }
+
+    /// Orbiterm T3 (Herdr T3's own small picture, `layouts/herdr-t3.svg`, in a window's shape): the list at the left with the
+    /// one card that needs its person lit and the shelves at its foot, a tab and its terminal.
+    fn t3(&self, board: &Board) -> Div {
+        let line = self.c("dock-border");
+        let bar = |wide: f32, color: Hsla| div().flex_none().w(relative(wide)).h(self.u(3.0)).rounded(self.u(1.5)).bg(color);
+        let card = div().flex().flex_col().flex_none().gap(self.u(3.5)).p(self.u(5.0)).rounded(self.u(4.0)).bg(self.c("dock-selected")).child(bar(0.3, self.c("amber"))).child(bar(0.76, self.c("txt")));
+        let shelves = div().flex().flex_col().flex_none().gap(self.u(4.5)).px(self.u(5.0)).children([0.5, 0.62, 0.45].map(|wide| bar(wide, self.c("a8"))));
+        let list = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(relative(board.chats_w.map_or(0.38, |w| (w as f32).clamp(0.2, 0.5))))
+            .h_full()
+            .p(self.u(5.0))
+            .border_r_1()
+            .border_color(line)
+            .bg(self.c("dock-chrome"))
+            .child(card)
+            .child(div().flex_1())
+            .child(shelves);
+        let tab = div().flex_none().w(relative(0.3)).h(self.u(7.0)).rounded(self.u(2.5)).bg(self.c("dock-raised"));
+        let work = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(self.c("dock-chrome"))
+            .child(div().flex().flex_none().items_center().h(self.u(15.0)).px(self.u(5.0)).border_b_1().border_color(line).child(tab))
+            .child(div().flex_1().min_h_0().p(self.u(5.0)).child(div().size_full().rounded(self.u(3.5)).border_1().border_color(line).bg(self.c("code-bg"))));
+        div().size_full().flex().overflow_hidden().bg(self.c("dock-chrome")).child(list).child(work)
     }
 
     fn inside(&self, id: &str) -> Vec<Div> {

@@ -1,6 +1,7 @@
 //! The main window: the top bar, the chats on the left, the terminals in the middle.
 
 mod boot;
+mod dock;
 mod frame;
 pub(crate) use frame::measured;
 mod place;
@@ -352,6 +353,8 @@ pub struct MainWindow {
     /// In one column (`frame.rs`): how far the page is scrolled, and how tall the top bar is there.
     page: ScrollHandle,
     top_high: std::rc::Rc<Cell<Pixels>>,
+    /// The frame of a layout that keeps the terminals in this window, while one is on.
+    docked: Option<orbiterm_ui_layouts::Docked>,
     _subs: Vec<Subscription>,
 }
 
@@ -379,10 +382,16 @@ impl MainWindow {
         window.defer(cx, |window, cx| crate::ride::init(window, cx));
         Home::open(window, cx);
         let request = cx.new(|cx| RequestBanner::new(Messages::init(cx), cx));
-        let subs = Self::listen(&workspace, &chats, window, cx);
+        let mut subs = Self::listen(&workspace, &chats, window, cx);
+        // Its account menu opens and closes also where the bar itself isn't drawn.
+        subs.push(cx.observe(&top, |_, _, cx| cx.notify()));
+        orbiterm_ui_layouts::host::set_host(std::rc::Rc::new(dock::Dock { workspace: workspace.downgrade(), top: top.downgrade() }), cx);
         Self::bring_back(window, cx);
         let booted = hub.read(cx).state.is_some();
-        MainWindow { workspace, chats, top, activity, ticker, layout, hub, desk, handle: window.window_handle(), keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs }
+        let mut this = MainWindow { docked: None, workspace, chats, top, activity, ticker, layout, hub, desk, handle: window.window_handle(), keeper: Keeper::default(), title: String::new(), edge: None, moved: None, covered: false, booted, boot_since: None, boot_going: None, request, room: Default::default(), page: ScrollHandle::new(), top_high: Default::default(), _subs: subs };
+        // Before the tabs of the last time come back: they come back where the layout has them.
+        this.dress(window, cx);
+        this
     }
 
     /// The tabs of the last time, read off the window's thread and opened after its first picture.
@@ -448,7 +457,10 @@ impl MainWindow {
                 _ => {}
             }),
             cx.subscribe_in(chats, window, Self::on_chats),
-            cx.observe(&layout, |_, _, cx| cx.notify()),
+            cx.observe_in(&layout, window, |this, _, window, cx| {
+                this.dress(window, cx);
+                cx.notify();
+            }),
             cx.on_focus_lost(window, |this, window, cx| this.workspace.update(cx, |w, cx| w.catch_focus(window, cx))),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
@@ -563,6 +575,10 @@ impl MainWindow {
         let command = args.map(|a| if launch::is_other_ai(&a) { a } else { std::iter::once("claude".to_owned()).chain(a).collect() });
         let dir = account.and_then(|id| ClaudeAccounts::account(Some(&id))).and_then(|a| a.env_dir().map(PathBuf::from));
         let launch = Launch { cwd: cwd.into(), command, account_dir: dir };
+        // Under a layout that keeps the terminals in this window it is a tab here.
+        if self.docked.is_some() {
+            return self.workspace.update(cx, |w, cx| w.open_named(launch, window, cx));
+        }
         desk::start(launch, cx)
     }
 
@@ -614,7 +630,7 @@ impl Render for MainWindow {
             .flatten();
         // The text of all pages can be selected, but where they say no.
         let root = ui::select::area(div(), window, cx)
-            .key_context("Main")
+            .key_context(if self.docked.is_some() { "Main Dock" } else { "Main" })
             .on_key_down(|ev, window, cx| crate::keys::leave_page(ev, window, cx))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<ChatsLine>, window, cx| {
                 let screen = window.viewport_size();
@@ -631,16 +647,24 @@ impl Render for MainWindow {
             .text_size(em(1.0))
             // style.css: `font: var(--fs)/1.35`, which every page inherits.
             .line_height(relative(1.35))
-            .child(ui::screen::ground())
+            // A layout with a frame of its own has its own ground.
+            .children(self.docked.is_none().then(ui::screen::ground))
             .font_family(mono())
-            .on_action(cx.listener(|this, _: &ToggleChats, _, cx| this.chats.update(cx, |v, cx| v.toggle_saved(cx))))
+            .on_action(cx.listener(|this, _: &ToggleChats, _, cx| match &this.docked {
+                Some(docked) => docked.toggle_chats(cx),
+                None => this.chats.update(cx, |v, cx| v.toggle_saved(cx)),
+            }))
             .on_action(|_: &BiggerText, window, cx| look::text_size(Some(1.0), window, cx))
             .on_action(|_: &SmallerText, window, cx| look::text_size(Some(-1.0), window, cx))
             .on_action(|_: &DefaultText, window, cx| look::text_size(None, window, cx))
-            .map(|d| if column { d.child(self.column(window, cx)) } else { self.wide(d, window, cx) })
+            .map(|d| match &self.docked {
+                Some(docked) => docked.keys(d).child(docked.view()),
+                None if column => d.child(self.column(window, cx)),
+                None => self.wide(d, window, cx),
+            })
             // `z-index: 48`: under the vignette and the scan lines, and a terminal covers it.
-            .children(hole.is_none().then(|| ui::shape::watermark(window)).flatten())
-            .child(ui::screen::lines(hole))
+            .children((hole.is_none() && self.docked.is_none()).then(|| ui::shape::watermark(window)).flatten())
+            .children(self.docked.is_none().then(|| ui::screen::lines(hole)))
             .children(self.edge.as_ref().map(|(time, _)| {
                 let light = |k: f32| {
                     let red = c("warn");

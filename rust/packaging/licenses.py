@@ -121,6 +121,12 @@ def hand_written():
          "The colours and the guessed language of the code in messages follow highlight.js's rules (crates/orbiterm-ui-messages/data/highlight.json).\n\n"
          f"```text\n{highlight()}\n```", []),
         ("Microsoft WebView2 loader (Windows)", f"Linked into the Windows program.\n\n```text\n{WEBVIEW2}\n```", []),
+        ("Layouts after Herdr's",
+         "Orbiterm T3 follows Herdr T3 (github.com/JinJieBeWater/herdr-t3, by JinJieBeWater, Apache-2.0, the license above): its "
+         "measures, states and the way its Inbox works, written again in Rust (crates/orbiterm-ui-layouts). Its look and its Settle "
+         "follow T3 Code (github.com/pingdotgg/t3code, MIT), its icons are Lucide's (lucide.dev, ISC; crates/orbiterm-ui-layouts/src/lucide.rs) "
+         "and its own colours are Catppuccin Mocha (MIT, with the themes above).",
+         [os.path.join(ROOT, "crates", "orbiterm-ui-layouts", "licenses", f) for f in ("LICENSE-lucide", "LICENSE-t3code")]),
         ("Programs the bundle carries",
          "caveman (github.com/JuliusBrussee/caveman, MIT): its rules, put in the AIs' settings only when the user turns it on. rtk "
          "(github.com/rtk-ai/rtk, Apache-2.0): a token saver, started only when the user turns it on; its own LICENSE is in the bundle beside it.",

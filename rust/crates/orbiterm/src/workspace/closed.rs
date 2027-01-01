@@ -129,10 +129,39 @@ impl Workspace {
         let Some(at) = self.shut.iter().rposition(|(at, _)| *at == last) else { return };
         match self.shut.remove(at).1 {
             // Its window is gone.
-            Shut::Pane { id, .. } if self.dashboard => self.reopen(id, cx),
+            Shut::Pane { id, .. } if self.apart() => self.reopen(id, cx),
             Shut::Pane { id, root, tab } => self.unpark_at(id, root, tab, window, cx),
+            Shut::Window(folded) if self.docked => self.unfold_here(folded, window, cx),
             Shut::Window(folded) => self.unfold(folded, cx),
         }
+    }
+
+    /// A closed window's tabs come back as tabs of this one, as far as they still wait here.
+    pub(super) fn unfold_here(&mut self, folded: Folded, window: &mut Window, cx: &mut Context<Self>) {
+        let (before, front) = (self.tabs.len(), folded.front);
+        for (root, active) in folded.tabs {
+            let ids: Vec<EntityId> = root.ids().into_iter().filter(|id| self.bring_back(*id)).collect();
+            if ids.len() == root.ids().len() {
+                self.insert_tab(self.tabs.len(), Tab { root, active, maximized: false, page: None });
+            } else {
+                ids.into_iter().for_each(|id| self.insert_tab(self.tabs.len(), Tab::terminal(id)));
+            }
+        }
+        if self.tabs.len() > before {
+            self.select((before + front).min(self.tabs.len() - 1), window, cx);
+        }
+        cx.emit(WorkspaceEvent::Changed);
+    }
+
+    /// What another window had, or what was closed, becomes tabs of this one: the layout keeps the terminals here.
+    pub fn join(&mut self, contents: Contents, window: &mut Window, cx: &mut Context<Self>) {
+        let Contents { mut folded, panes } = contents;
+        for p in panes {
+            self.take_in(p, window, cx);
+        }
+        self.shut.append(&mut folded.shut);
+        self.shut.sort_by_key(|(at, _)| *at);
+        self.unfold_here(folded, window, cx);
     }
 
     /// A window that was closed opens again with all that was in it, as far as it still runs.
@@ -187,7 +216,7 @@ impl Workspace {
 
     /// The terminals of each tab of the window this one is in, or was closed with, and the number that window has.
     pub(super) fn tabs_with(&self, id: EntityId) -> (Vec<Vec<EntityId>>, u64) {
-        if !self.dashboard {
+        if !self.apart() {
             return (self.tabs.iter().filter(|t| t.page.is_none()).map(Tab::panes).collect(), self.number);
         }
         let closed = self.shut.iter().find_map(|(_, s)| if let Shut::Window(f) = s { f.tab_of(id).map(|_| f) } else { None });

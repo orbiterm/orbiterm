@@ -188,7 +188,7 @@ impl Workspace {
 
     /// The next tab, or the one before. The Mac goes on to the next window from a window with one tab and from the dashboard.
     pub(super) fn step_tab(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
-        if cfg!(target_os = "macos") && (self.dashboard || self.tabs.len() < 2) {
+        if cfg!(target_os = "macos") && (self.apart() || self.tabs.len() < 2) {
             desk::next_window(by, cx);
         } else if !self.tabs.is_empty() {
             let n = self.tabs.len() as isize;

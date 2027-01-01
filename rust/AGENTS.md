@@ -19,15 +19,20 @@ never one above and never a neighbour that isn't listed here.
 - **Neighbours in layer 2:** the engine uses usage, the model uses engine and usage, git uses the model. Cloud, env, notes, term and
   usage use the base alone.
 - **Ports:** a lower layer that needs something from above declares a small trait (`pub trait Host`) and the app implements it:
-  `orbiterm_engine::Host`, `orbiterm_cloud::Host`, `orbiterm_ui_notes::host::Host`. Never a call upwards, a callback in a
-  global, or a new dependency to get around it.
+  `orbiterm_engine::Host`, `orbiterm_cloud::Host`, `orbiterm_ui_notes::host::Host`, `orbiterm_ui_layouts::host::Host`. Never
+  a call upwards, a callback in a global, or a new dependency to get around it.
+- **Layouts:** Orbit is the app's own window (`orbiterm/src/window.rs`). A layout that arranges the whole main window in
+  another way is a view in `orbiterm-ui-layouts`, one variant of `Docked` each, with the terminals as tabs of that window
+  (`desk::dock`). Through its port it gets the tabs, the stage the terminals are drawn on and the app's own screens; it
+  keeps no terminal, chat or account of its own. What its lists show is a rule in `orbiterm-model` (`inbox`).
 - **Services:** an area's work is behind one type or a few functions of its logic crate (`Cloud`, `Library`, `Engine`,
   `SidebarModel`). A screen calls those. It doesn't know which file or address is behind them.
 - **HTTP** is in `orbiterm-cloud` only, and in `orbiterm-usage` for an AI's own usage. A `ureq` in another `Cargo.toml` is a mistake.
 - **State has one owner.** The engine's is in `Hub`, the server's in `Online`, an area's in its store. Screens read it and
   subscribe to its events; they keep no copy that can go stale.
 - **Where does my change go?** A rule or a calculation: logic. A call to the server: `orbiterm-cloud`. A look two screens
-  share: the kit. A page: its screen crate. A new area: a logic crate and a screen crate of its own, joined in the app.
+  share: the kit. A page: its screen crate. A layout of the whole window: `orbiterm-ui-layouts`. A new area: a logic crate
+  and a screen crate of its own, joined in the app.
 
 ## SOLID, as it is meant here
 

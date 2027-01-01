@@ -77,9 +77,12 @@ impl Workspace {
         if cfg!(target_os = "macos") {
             self.whole(cx);
         }
-        let panes = if self.dashboard { Vec::new() } else { self.tabs.get(self.active).map(Tab::panes).unwrap_or_default() };
+        let panes = if self.apart() { Vec::new() } else { self.tabs.get(self.active).map(Tab::panes).unwrap_or_default() };
         if panes.len() < 2 {
-            if cfg!(target_os = "macos") {
+            // Under a layout that keeps the terminals here, the next one is the next of its list.
+            if self.docked {
+                window.dispatch_action(if by > 0 { Box::new(orbiterm_ui_layouts::NextAgent) } else { Box::new(orbiterm_ui_layouts::PreviousAgent) }, cx);
+            } else if cfg!(target_os = "macos") {
                 desk::next_window(by, cx);
             }
             return;
@@ -94,7 +97,7 @@ impl Workspace {
         if cfg!(target_os = "macos") {
             self.whole(cx);
         }
-        let tab = self.tabs.get(self.active).filter(|_| !self.dashboard);
+        let tab = self.tabs.get(self.active).filter(|_| !self.apart());
         let next = tab.zip(self.area()).and_then(|(tab, area)| {
             let places = tab.root.places(area);
             let here = places.iter().find(|(id, _)| *id == tab.active)?.1.center();
@@ -214,12 +217,13 @@ impl Workspace {
         let (view, session) = (pane.view.clone(), pane.view.read(cx).name.clone());
         let this = cx.weak_entity();
         let Some(facts) = self.facts(id, id == front, window, cx) else { return div().into_any_element() };
-        let bar = many.then(|| {
+        let bar = if self.docked { None } else { many.then_some(()) }.map(|()| {
             let starred = head::starred(facts.brief.as_ref(), self.hub.read(cx));
             let account = accounts::mark(&session, cx).filter(|_| facts.brief.is_some() && several_accounts(self.panes.iter(), cx));
             let field = self.rename_field(id, false, cx);
-            head::bar(&facts, starred, field, account, cx)
+            head::bar(&facts, starred, field, account, cx).into_any_element()
         });
+        let bar = bar.or_else(|| self.docked.then(|| self.dock_bar(&facts, !many, cx).into_any_element()));
         // Windows says it under the bar of its own terminal, the Mac under the window's head.
         let note = (many && cfg!(windows)).then(|| Self::note(&session, facts.width * ui::TEXT, cx)).flatten();
         let mark = self.landing.filter(|l| l.over() == Some(id)).map(|l| match landing_mark(l) {
@@ -259,7 +263,7 @@ impl Workspace {
             .children(reader)
             .children(badge.map(badge_drawn))
             .children(under_bar);
-        div()
+        let pane = div()
             // The buttons of its bar have the same names in every pane.
             .id(("pane", id))
             .relative()
@@ -271,8 +275,8 @@ impl Workspace {
             .children(bar)
             .children(note)
             .child(body)
-            .children(over_bar)
-            .into_any_element()
+            .children(over_bar);
+        if self.docked { orbiterm_ui_layouts::pane::frame(pane) } else { pane }.into_any_element()
     }
 }
 
