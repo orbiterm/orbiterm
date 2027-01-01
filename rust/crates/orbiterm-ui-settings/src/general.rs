@@ -164,7 +164,7 @@ impl SettingsPage {
             .justify_end()
             .items_center()
             .gap(kit::u(12.0))
-            .child(kit::value(host(cx).app_version()).text_size(kit::u(14.0)))
+            .child(kit::value(host(cx).app_version()).text_selectable(true).text_size(kit::u(14.0)))
             .children(status.map(|(text, color)| div().text_color(color).text_size(kit::u(13.0)).child(text)))
             // What's new is only on the Mac.
             .when(cfg!(target_os = "macos"), |d| {

@@ -609,7 +609,6 @@ impl Render for MapView {
         };
         let root = div()
             .id("orbit-map")
-            .text_selectable(false)
             .relative()
             .size_full()
             .overflow_hidden()

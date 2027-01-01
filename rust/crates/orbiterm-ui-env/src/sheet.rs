@@ -547,7 +547,6 @@ impl Render for Sheet {
         backdrop().child(kit::drop_in(
             window(50.0, 46.5, true)
                 .id("env-share")
-                .text_selectable(cfg!(windows))
                 .role(Role::Dialog)
                 .aria_label(t("env.share.sheet.title"))
                 .key_context("EnvShare")

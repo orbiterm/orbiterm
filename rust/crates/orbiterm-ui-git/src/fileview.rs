@@ -384,6 +384,6 @@ impl Render for FileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let banner = self.files.upgrade().and_then(|f| f.read(cx).editor.banner(self.id)).map(|b| self.banner(b, cx));
         let body = if self.mode(cx) == Mode::Preview { self.markdown(window, cx) } else { self.code(window, cx) };
-        div().size_full().flex().flex_col().children(banner).child(div().relative().flex_1().min_h_0().text_selectable(false).child(body))
+        div().size_full().flex().flex_col().children(banner).child(div().relative().flex_1().min_h_0().child(body))
     }
 }

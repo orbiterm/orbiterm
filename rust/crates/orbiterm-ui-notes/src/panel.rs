@@ -467,7 +467,6 @@ impl Render for NotePanel {
         let sheet = self.sheet.as_ref().map(|(s, _)| s.clone());
         div()
             .id("note-panel")
-            .text_selectable(false)
             .relative()
             .flex()
             .flex_col()

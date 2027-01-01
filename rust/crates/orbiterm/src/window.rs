@@ -612,7 +612,6 @@ impl Render for MainWindow {
         let boot = (!self.booted || self.boot_going.is_some())
             .then(|| boot::screen(*self.boot_since.get_or_insert_with(std::time::Instant::now), self.boot_going, window, cx))
             .flatten();
-        // The text of all pages can be selected, but where they say no.
         let root = ui::select::area(div(), window, cx)
             .key_context("Main")
             .on_key_down(|ev, window, cx| crate::keys::leave_page(ev, window, cx))

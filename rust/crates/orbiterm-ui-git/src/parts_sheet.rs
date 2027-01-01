@@ -430,7 +430,7 @@ pub fn call(bad: bool, svg: &'static str, content: impl IntoElement) -> AnyEleme
         .line_height(high(12.0, 1.5))
         .text_color(text)
         .child(art(svg, 14.0, text).mt(u(1.6)))
-        .child(div().flex_1().min_w_0().child(content))
+        .child(div().flex_1().min_w_0().text_selectable(true).child(content))
         .into_any_element()
 }
 
@@ -594,7 +594,7 @@ pub fn done(title: String, lines: Vec<AnyElement>, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_color(c("hi")).text_size(u(15.0)).line_height(high(15.0, 1.45)).font_weight(FontWeight(650.0)).child(title))
-                .children(lines.into_iter().map(|l| div().mt(u(1.6)).text_color(c("txt3")).text_size(u(12.0)).line_height(high(12.0, 1.45)).child(l))),
+                .children(lines.into_iter().map(|l| div().mt(u(1.6)).text_selectable(true).text_color(c("txt3")).text_size(u(12.0)).line_height(high(12.0, 1.45)).child(l))),
         )
         .into_any_element()
 }

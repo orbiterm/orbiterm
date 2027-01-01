@@ -251,7 +251,7 @@ pub fn tabular() -> FontFeatures {
 
 /// How it went, with its sign (`.hk-status`).
 pub fn status_line(text: &str, bad: bool) -> Div {
-    div().text_color(c(if bad { "red" } else { "green" })).child(status_sign(&format!(" {text}"), bad))
+    div().text_selectable(true).text_color(c(if bad { "red" } else { "green" })).child(status_sign(&format!(" {text}"), bad))
 }
 
 /// The sign of how it went, and what follows it. The Mac has its cross from Menlo, as in today's pages.
@@ -530,7 +530,7 @@ pub fn meta_before(text: impl Into<SharedString>, room: Pixels) -> Div {
         Header::Plain => line.child(super::one_line(text).pr(room)),
         Header::Steel => line.font_weight(FontWeight::SEMIBOLD).child(spaced_line(&text, 0.05).pr(room)),
         Header::Walnut => {
-            let under = super::one_line(text.clone()).pr(room).absolute().left_0().top(cpx(1.0)).w_full().text_color(black().opacity(0.6)).text_selectable(false);
+            let under = super::one_line(text.clone()).pr(room).absolute().left_0().top(cpx(1.0)).w_full().text_color(black().opacity(0.6));
             line.child(div().relative().min_w_0().child(under).child(super::one_line(text).pr(room)))
         }
     }
@@ -642,7 +642,6 @@ pub fn watermark(window: &Window) -> Option<AnyElement> {
     let whole = size + 2.0 * w.stroke;
     Some(
         div()
-            .text_selectable(false)
             .absolute()
             .inset_0()
             .child(

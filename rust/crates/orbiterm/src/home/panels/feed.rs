@@ -47,7 +47,6 @@ pub(super) fn log_line(hub: &crate::hub::Hub, i: usize, e: &Event, new: bool) ->
         .text_size(em(0.93))
         .font_family(mono())
         .cursor_pointer()
-        .text_selectable(true)
         .when(e.k == "prompt", |d| d.bg(ca("accent", 0.09)))
         .hover(|s| s.bg(ca("accent", 0.07)))
         .on_click(move |_, window, cx| crate::pages::open_chat(&session, window, cx))
@@ -169,7 +168,6 @@ impl Home {
                 .pt(cpx(4.0))
                 .pb(cpx(5.0))
                 .cursor_pointer()
-                .text_selectable(true)
                 .hover(|s| s.bg(ca("accent", 0.07)))
                 .on_click(self.open_row(a.sid.clone()))
                 .child(

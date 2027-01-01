@@ -116,7 +116,6 @@ impl ChatsView {
             .pr(em(0.55))
             .rounded(em(0.35))
             .cursor_pointer()
-            .text_selectable(true)
             .aria_label(r.label.clone())
             .tooltip(ui::tip(r.tip.clone()))
             .map(|d| {
@@ -203,7 +202,6 @@ impl ChatsView {
             .pr(em(0.55))
             .rounded(em(0.35))
             .cursor_pointer()
-            .text_selectable(true)
             .map(|d| if shown { d.bg(ca("accent", 0.09)).shadow(vec![BoxShadow::new(cpx(2.0), px(0.0), c("cyan")).inset()]) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
             .aria_label(item.label.clone())
             .tooltip(ui::tip(item.term.tip.clone()))
@@ -230,7 +228,6 @@ impl ChatsView {
             .pr(em(0.4))
             .rounded(em(0.35))
             .cursor_pointer()
-            .text_selectable(true)
             .text_color(if f.gone { c("dim") } else { c("accent-soft") })
             .map(|d| if f.selected { d.bg(ca("accent", 0.22)) } else { d.hover(|s| s.bg(ca("accent", 0.07))) })
             .tooltip(ui::tip(f.tip.clone()))

@@ -285,7 +285,7 @@ impl AccountPane {
     }
 
     fn signed_in(&self, a: &AccountInfo, window: &Window, cx: &mut Context<Self>) -> Div {
-        let name = |mark: AnyElement, text: &String| div().flex().items_center().gap(u(8.0)).min_w_0().child(mark).child(one_line(text.clone()).text_color(c("hi")).font_weight(FontWeight::BOLD));
+        let name = |mark: AnyElement, text: &String| div().flex().items_center().gap(u(8.0)).min_w_0().child(mark).child(one_line(text.clone()).text_selectable(true).text_color(c("hi")).font_weight(FontWeight::BOLD));
         let who = div()
             .flex()
             .flex_wrap()

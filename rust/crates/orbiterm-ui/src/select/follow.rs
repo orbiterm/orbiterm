@@ -106,13 +106,13 @@ fn same_but(was: &str, now: &str) -> Option<(usize, usize)> {
     ((front + end) * 2 >= was.len().max(now.len())).then_some((front, end))
 }
 
-/// Between two texts of a copy, as today: nothing or a space inside a line of text, a new line between two elements.
+/// Between two texts of a copy: nothing or a space on one line, a new line between two of them.
 fn between(a: &NotedText, b: &NotedText) -> &'static str {
     let row = f32::from(a.seen.center().y - b.seen.center().y).abs() < f32::from(b.seen.size.height) * 0.25;
     let gap = f32::from(b.seen.left() - a.seen.right());
     if a.text.ends_with(' ') || row && gap.abs() < 1.0 {
         ""
-    } else if row && (a.text.ends_with('·') || b.text.starts_with('·')) {
+    } else if row {
         " "
     } else {
         "\n"

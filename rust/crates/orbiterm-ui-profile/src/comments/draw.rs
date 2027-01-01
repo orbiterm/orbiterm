@@ -90,7 +90,7 @@ pub(super) struct Doing {
 
 pub(super) fn body(raw: &str, filter: bool, cid: i64, revealed: &HashSet<(i64, usize)>, doing: &Doing) -> AnyElement {
     let parts = parse(raw, filter, &mut 0);
-    let mut col = div().flex().flex_col().min_w_0().text_color(c("txt")).text_size(p(13.0)).line_height(p(19.0));
+    let mut col = div().flex().flex_col().min_w_0().text_selectable(true).text_color(c("txt")).text_size(p(13.0)).line_height(p(19.0));
     for (n, part) in parts.into_iter().enumerate() {
         let b = match part {
             Part::Rule => {

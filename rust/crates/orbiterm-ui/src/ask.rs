@@ -355,7 +355,7 @@ pub fn layer(window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
         .text_size(em(1.0))
         .line_height(relative(1.5))
         .child(div().mb(cpx(6.0)).truncate().text_color(c("hi")).font_weight(FontWeight::BOLD).text_size(em(1.1)).child(q.title.clone()))
-        .when(!q.text.is_empty(), |d| d.child(div().mb(cpx(14.0)).text_color(ca("txt", 0.85)).child(q.text.clone())))
+        .when(!q.text.is_empty(), |d| d.child(div().mb(cpx(14.0)).text_selectable(true).text_color(ca("txt", 0.85)).child(q.text.clone())))
         .child(div().flex().flex_wrap().justify_end().gap(cpx(8.0)).children(buttons));
     let come = if cx.reduce_motion() { 1.0 } else { (q.opened.elapsed().as_secs_f32() / 0.15).min(1.0) };
     if come < 1.0 {

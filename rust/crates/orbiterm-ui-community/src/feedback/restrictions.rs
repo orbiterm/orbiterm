@@ -291,7 +291,7 @@ impl RestrictionsWindow {
         let id = s(x, "id");
         let tone = |ok: bool, full: bool| if ok { c("green") } else if full { c("red") } else { c("amber") };
         let reply = |a: &Value| {
-            opt(a, "reply").map(|r| div().mt(cpx(8.0)).px(cpx(10.0)).py(cpx(6.0)).border_l_2().border_color(ca("accent", 0.5)).text_color(c("hi")).child(r))
+            opt(a, "reply").map(|r| div().text_selectable(true).mt(cpx(8.0)).px(cpx(10.0)).py(cpx(6.0)).border_l_2().border_color(ca("accent", 0.5)).text_color(c("hi")).child(r))
         };
         if s(x, "state") == "lifted" {
             let a = appeal.cloned().unwrap_or_default();
@@ -423,7 +423,7 @@ fn heading(text: String, color: Hsla) -> Div {
 }
 
 fn fact(label: String, label_w: f32, value: String) -> Div {
-    div().flex().gap(cpx(14.0)).child(div().flex_none().w(cpx(label_w * 12.0)).text_color(c("dim")).child(label)).child(div().flex_1().min_w_0().text_color(c("hi")).child(value))
+    div().flex().gap(cpx(14.0)).child(div().flex_none().w(cpx(label_w * 12.0)).text_color(c("dim")).child(label)).child(div().flex_1().min_w_0().text_selectable(true).text_color(c("hi")).child(value))
 }
 
 impl Focusable for RestrictionsWindow {

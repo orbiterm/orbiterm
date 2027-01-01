@@ -26,7 +26,7 @@ impl Welcome {
             Tone::Wait => (c("dim"), ""),
         };
         let dots = (tone == Tone::Wait && !text.is_empty()).then(|| crate::chrome::waiting_dots(cx));
-        div().min_h(em(1.4)).flex().text_color(color).child(div().min_w_0().child(if text.is_empty() { String::new() } else { format!("{mark}{text}") })).children(dots)
+        div().min_h(em(1.4)).flex().text_color(color).child(div().min_w_0().text_selectable(true).child(if text.is_empty() { String::new() } else { format!("{mark}{text}") })).children(dots)
     }
 
     pub(super) fn hint(&self, text: impl Into<SharedString>, flash: bool) -> Div {

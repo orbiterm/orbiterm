@@ -211,6 +211,6 @@ impl Render for SignIn {
             .gap(pt(10.0))
             .child(div().text_color(c("txt2")).child(t(self.why)))
             .child(body)
-            .children(self.said.as_ref().map(|&(ref key, bad)| div().id("si-said").role(if bad { Role::Alert } else { Role::Status }).map(|d| if bad { d.my(pt(6.0)).text_size(pt(11.5)).line_height(line_px(11.5, 1.45)).text_color(c("red")) } else { d.text_size(pt(10.8)).line_height(line_px(10.8, 1.45)).text_color(c("dim")) }).child(tp(key, &[("email", &self.email)]))))
+            .children(self.said.as_ref().map(|&(ref key, bad)| div().id("si-said").text_selectable(true).role(if bad { Role::Alert } else { Role::Status }).map(|d| if bad { d.my(pt(6.0)).text_size(pt(11.5)).line_height(line_px(11.5, 1.45)).text_color(c("red")) } else { d.text_size(pt(10.8)).line_height(line_px(10.8, 1.45)).text_color(c("dim")) }).child(tp(key, &[("email", &self.email)]))))
     }
 }

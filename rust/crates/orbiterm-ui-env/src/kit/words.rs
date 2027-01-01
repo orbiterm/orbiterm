@@ -229,6 +229,6 @@ pub fn note(svg: &'static str, text: String) -> Div {
 
 /// Something that went wrong, said where it did.
 pub fn trouble(text: String) -> Div {
-    let words = div().id(ElementId::Name(format!("trouble {text}").into())).role(gpui::Role::Alert).aria_label(text.clone()).flex_1().min_w_0().child(text);
+    let words = div().id(ElementId::Name(format!("trouble {text}").into())).role(gpui::Role::Alert).aria_label(text.clone()).text_selectable(true).flex_1().min_w_0().child(text);
     div().flex().gap(r(0.375)).text_size(r(0.75)).text_color(c("red-soft")).child(div().pt(r(0.1)).child(ic(icons::WARN, os(0.75, 0.8), c("red-soft")))).child(words)
 }

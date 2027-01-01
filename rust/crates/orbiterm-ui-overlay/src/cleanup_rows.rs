@@ -154,7 +154,6 @@ impl CleanupPage {
         };
         div()
             .id(row_id)
-            .text_selectable(true)
             .flex()
             .items_center()
             .gap(r(0.875))

@@ -566,7 +566,6 @@ impl Render for LinkSheet {
         crate::sheet::backdrop().child(kit::drop_in(
             crate::sheet::window(50.0, 44.0, false)
                 .id("env-link")
-                .text_selectable(cfg!(windows))
                 .track_focus(&self.focus)
                 .role(Role::Dialog)
                 .aria_label(t("env.invite.window.title"))

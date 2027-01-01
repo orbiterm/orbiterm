@@ -353,7 +353,6 @@ impl Render for Slides {
         // The story is modal: arrows, space and Enter step it, Esc closes it.
         div()
             .id("slides")
-            .text_selectable(false)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 match ev.keystroke.key.as_str() {

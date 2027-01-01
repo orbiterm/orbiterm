@@ -1,5 +1,5 @@
-//! ORBITERM: the text of a window can be selected with the mouse, as on a web page. While a window lets it, its texts and
-//! the boxes around them are noted in the frame as they get their places. Who does the selecting (the kit's `select.rs`)
+//! ORBITERM: the text in the boxes that say so can be selected with the mouse. While a window lets it, these texts and the
+//! boxes around them are noted in the frame as they get their places. Who does the selecting (the kit's `select.rs`)
 //! finds out from these what lies where, and says which parts are painted as selected.
 
 use crate::{
@@ -50,7 +50,10 @@ struct TextBox {
     reach: Bounds<Pixels>,
     texts: Range<usize>,
     first: usize,
+    /// Its text can be selected.
     on: bool,
+    /// It keeps a press for itself.
+    pressed: bool,
     clicked: bool,
     scrolls: bool,
     hitbox: Option<HitboxId>,
@@ -78,7 +81,7 @@ pub struct TextSelection {
 
 /// What a press at a place means for the selection.
 pub enum TextPress {
-    /// Nothing: something is pressed there, or its text can't be selected.
+    /// Nothing: something else is pressed there.
     Leave,
     /// It goes away, and none begins.
     Clear,
@@ -100,7 +103,7 @@ enum Noting {
     /// The window doesn't let its text be selected, or nothing is being placed now.
     #[default]
     No,
-    /// Inside something whose text can't be selected.
+    /// Where nobody says that the text can be selected, or somebody that it can't.
     Off,
     On,
 }
@@ -129,7 +132,7 @@ pub(crate) struct OpenBox {
     from: NotedIndex,
     before: Noting,
     on: bool,
-    off: bool,
+    pressed: bool,
 }
 
 /// What an element tells of itself when its box is done.
@@ -389,12 +392,30 @@ impl NotedTexts {
         far.fold(f32::MAX, f32::min)
     }
 
-    /// The text and the byte in it nearest to a place, looked for in the innermost box that has text.
+    /// The texts that can be selected together with this one: those of the outermost box whose text can be.
+    pub fn together(&self, text: usize) -> Range<usize> {
+        let mut around = self.boxes.iter().rev().filter(|it| it.on).map(|it| it.texts.clone());
+        around.find(|texts| texts.contains(&text)).unwrap_or(text..text + 1)
+    }
+
+    /// The same at a place. None: nothing can be selected there.
+    fn together_at(&self, at: Point<Pixels>) -> Option<Range<usize>> {
+        let path = self.path(at);
+        path.iter().map(|ix| &self.boxes[*ix]).find(|it| it.on).map(|it| it.texts.clone())
+    }
+
+    /// The text at a place, or beside it in the same box, and the nearest byte in it.
     pub fn nearest(&self, at: Point<Pixels>) -> Option<(usize, usize)> {
+        self.nearest_in(self.together_at(at)?, at)
+    }
+
+    /// The one of these texts that is nearest to a place, looked for in the innermost box first, and the byte in it.
+    pub fn nearest_in(&self, these: Range<usize>, at: Point<Pixels>) -> Option<(usize, usize)> {
         let path = self.path(at);
         let boxes = path.iter().rev().map(|ix| self.boxes[*ix].texts.clone());
         boxes
-            .chain([0..self.texts.len()])
+            .filter(|texts| these.start <= texts.start && texts.end <= these.end)
+            .chain([these.clone()])
             .find_map(|texts| self.nearest_of(texts, at))
     }
 
@@ -568,8 +589,10 @@ impl Window {
         };
         if self.is_text_covered(&path) {
             return TextPress::Clear;
-        } else if !inner.on {
+        } else if inner.pressed {
             return TextPress::Leave;
+        } else if !inner.on {
+            return TextPress::Clear;
         }
         let Some((text, at_byte)) = noted.nearest(at) else {
             return TextPress::Clear;
@@ -632,7 +655,7 @@ impl Window {
 
     pub(crate) fn begin_noting_text(&mut self) {
         let on = self.text_select.settle.is_some();
-        self.text_select.noting = if on { Noting::On } else { Noting::No };
+        self.text_select.noting = if on { Noting::Off } else { Noting::No };
         self.text_select.scope = TextScope::default();
     }
 
@@ -715,15 +738,16 @@ impl Window {
     /// `selects`: the text in the element can or can't be selected; None is as around it.
     pub(crate) fn begin_text_box(&mut self, selects: Option<bool>) -> Option<OpenBox> {
         let before = self.text_select.noting;
-        if before == Noting::No || (before == Noting::Off && selects != Some(true)) {
+        if before == Noting::No {
             return None;
         }
-        self.text_select.noting = if selects == Some(false) { Noting::Off } else { Noting::On };
+        let on = selects.unwrap_or(before == Noting::On);
+        self.text_select.noting = if on { Noting::On } else { Noting::Off };
         Some(OpenBox {
             from: self.next_frame.noted.index(),
             before,
-            on: selects != Some(false),
-            off: selects == Some(false),
+            on,
+            pressed: selects == Some(false),
         })
     }
 
@@ -732,11 +756,12 @@ impl Window {
             return;
         };
         self.text_select.noting = open.before;
-        let seen = bounds.intersect(&self.content_mask().bounds);
-        let noted = &mut self.next_frame.noted;
-        if noted.index() == open.from && !open.off {
+        // Most of a page: no text in it that can be selected, and nothing to press.
+        if self.next_frame.noted.index() == open.from && !open.pressed {
             return;
         }
+        let seen = bounds.intersect(&self.content_mask().bounds);
+        let noted = &mut self.next_frame.noted;
         let mut reach = seen;
         let mut end = noted.boxes.len();
         while end > open.from.1 {
@@ -752,6 +777,7 @@ impl Window {
             texts: open.from.0..noted.texts.len(),
             first: open.from.1,
             on: open.on,
+            pressed: open.pressed,
             clicked: traits.clicked,
             scrolls: traits.scrolls,
             hitbox: traits.hitbox,

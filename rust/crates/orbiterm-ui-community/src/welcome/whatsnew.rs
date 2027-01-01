@@ -115,7 +115,7 @@ fn item(text: impl IntoElement) -> Div {
 
 /// `.up-notes`: the lines, scrolling where they pass 42% of the window's height.
 fn list(id: &'static str, window: &Window) -> Stateful<Div> {
-    div().id(id).max_h(window.viewport_size().height * 0.42).overflow_y_scroll().flex().flex_col()
+    div().id(id).text_selectable(true).max_h(window.viewport_size().height * 0.42).overflow_y_scroll().flex().flex_col()
 }
 
 fn note_line(id: (&'static str, usize), l: &Line) -> Div {

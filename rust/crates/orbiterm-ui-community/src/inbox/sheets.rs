@@ -93,7 +93,7 @@ fn tile(i: usize, l: &notes::Line) -> Div {
         .pb(em(1.125))
         .children(voted)
         .when(!topic.is_empty(), |d| d.child(div().relative().mb(em(0.375)).text_color(c("accent-soft")).text_size(em(0.8125)).font_weight(FontWeight::BOLD).child(topic.to_owned())))
-        .child(div().relative().text_color(c("txt")).text_size(em(0.875)).line_height(relative(1.5)).child(rich::text(("nf-tile", i), &cap(rest))))
+        .child(div().relative().text_selectable(true).text_color(c("txt")).text_size(em(0.875)).line_height(relative(1.5)).child(rich::text(("nf-tile", i), &cap(rest))))
 }
 
 /// One of a badge's tiers that you hold: a coin of its metal, joined to the one before it.
@@ -250,16 +250,16 @@ impl InboxPage {
             .child(line().mt(em(0.875)).children(state))
             .child(h_small(&t("inbox.release.highlights")))
             .child(div().grid().grid_cols(self.abreast.min(top.len() as u16)).gap(em(0.75)).children(tiles))
-            .when(!more.is_empty(), |d| d.child(h_small(&tp("inbox.release.also", &[("version", &rel.version)]))).child(div().flex().flex_col().children(rest)))
+            .when(!more.is_empty(), |d| d.child(h_small(&tp("inbox.release.also", &[("version", &rel.version)]))).child(div().flex().flex_col().text_selectable(true).children(rest)))
             .child(actions().children(update).children(vote))
     }
 
     fn dev_sheet(&mut self, it: &Item, k: Hsla, cx: &mut Context<Self>) -> Div {
         let (title, body) = (it.v["title"].as_str().unwrap_or_default(), it.v["body"].as_str().unwrap_or_default());
         let title = if rich::find(title).is_empty() {
-            title_line(title).mt(em(1.25))
+            title_line(title).mt(em(1.25)).text_selectable(true)
         } else {
-            div().mt(em(1.25)).text_color(c("hi")).text_size(em(1.625)).line_height(relative(1.25)).font_weight(FontWeight(750.0)).child(rich::text("nf-dev-title", title))
+            div().mt(em(1.25)).text_selectable(true).text_color(c("hi")).text_size(em(1.625)).line_height(relative(1.25)).font_weight(FontWeight(750.0)).child(rich::text("nf-dev-title", title))
         };
         let who = div()
             .child(div().text_color(c("hi")).text_size(em(1.0)).font_weight(FontWeight::BOLD).child("Atalay"))
@@ -268,7 +268,7 @@ impl InboxPage {
             .child(eyebrow(&t("inbox.dev.from"), it.at, k))
             .child(div().flex().items_center().gap(em(0.75)).mt(em(1.5)).child(dev_avatar(3.0, 1.875)).child(who))
             .child(title)
-            .when(!body.is_empty(), |d| d.child(div().max_w(em(40.0)).mt(em(0.875)).text_color(c("txt")).text_size(em(1.0)).line_height(relative(1.65)).child(rich::text("nf-dev-body", body))))
+            .when(!body.is_empty(), |d| d.child(div().max_w(em(40.0)).text_selectable(true).mt(em(0.875)).text_color(c("txt")).text_size(em(1.0)).line_height(relative(1.65)).child(rich::text("nf-dev-body", body))))
             .child(actions().when(hooks::get(cx).open_feedback.is_some(), |d| d.child(self.button("nf-feedback", t("inbox.dev.feedback"), Pill::Glass, Act::Feedback, cx))))
     }
 
@@ -308,7 +308,7 @@ impl InboxPage {
         let there = div().absolute().right(em(-0.25)).bottom(em(-0.25)).size(em(0.875)).rounded_full().bg(c("green")).shadow(vec![ring]);
         // On the name's own line of writing.
         let tag = w.tag.map(|n| div().relative().top(u(2.0)).line_height(u(22.0 * 1.35)).font_family(orbiterm_ui::sysmono()).font_weight(FontWeight::NORMAL).text_color(c("txt3")).text_size(em(0.9375)).child(format!("#{n:04}")));
-        let name = div().flex().child(div().text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight(750.0)).child(w.name.clone())).children(tag);
+        let name = div().flex().text_selectable(true).child(div().text_color(c("hi")).text_size(em(1.375)).font_weight(FontWeight(750.0)).child(w.name.clone())).children(tag);
         div()
             .flex()
             .items_center()
@@ -361,7 +361,7 @@ impl InboxPage {
                     .text_size(em(0.875))
                     .line_height(relative(1.45))
                     .child(name)
-                    .when(!said.is_empty(), |d| d.child(div().mt(em(0.25)).text_color(c("txt2")).child(quoted(&said, em(0.875), 12, None))))
+                    .when(!said.is_empty(), |d| d.child(div().mt(em(0.25)).text_selectable(true).text_color(c("txt2")).child(quoted(&said, em(0.875), 12, None))))
                     .child(div().mt(u(3.0)).text_color(c("txt3")).text_size(em(0.75)).line_height(relative(1.35)).child(items::ago_short(n.at))),
             )
         });

@@ -53,7 +53,7 @@ fn step(n: usize, body: Div) -> Div {
 /// The words of a text with its `<code>` at the end in a chip.
 fn with_code(text: &str, code: &str) -> Div {
     let words = text.split("<code>").next().unwrap_or(text).trim_end().to_owned();
-    div().flex().flex_wrap().items_baseline().gap_x(p(4.0)).child(words).child(div().px(p(6.0)).py(p(1.0)).rounded(p(5.0)).bg(black().opacity(0.35)).text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(code.to_owned()))
+    div().flex().flex_wrap().items_baseline().gap_x(p(4.0)).child(words).child(div().text_selectable(true).px(p(6.0)).py(p(1.0)).rounded(p(5.0)).bg(black().opacity(0.35)).text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(code.to_owned()))
 }
 
 /// A sheet coming up (`bld-rise`).
@@ -207,8 +207,8 @@ impl Roadmap {
                     .px(p(side))
                     .pt(p(6.0))
                     .pb(p(22.0))
-                    .child(div().text_color(c("hi")).text_size(p(22.0)).font_weight(FontWeight::BOLD).line_height(relative(1.25)).child(it.title.clone()))
-                    .when(!it.why.is_empty(), |d| d.child(div().mt(p(6.0)).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(it.why.clone())))
+                    .child(div().text_selectable(true).text_color(c("hi")).text_size(p(22.0)).font_weight(FontWeight::BOLD).line_height(relative(1.25)).child(it.title.clone()))
+                    .when(!it.why.is_empty(), |d| d.child(div().mt(p(6.0)).text_selectable(true).text_color(c("txt2")).text_size(p(15.0)).line_height(relative(1.5)).child(it.why.clone())))
                     .child(inner),
             )
             .children(foot.map(|f| div().flex_none().px(p(side)).pt(p(14.0)).pb(p(18.0)).border_t_1().border_color(ca("accent", 0.13)).child(f)))
@@ -266,7 +266,7 @@ impl Roadmap {
         match it.start.as_deref().filter(|s| !s.is_empty()) {
             Some(s) => div().child(h4(t("build.sheet.start"))).child(
                 // Paths keep their lines: a long one scrolls sideways.
-                div().id("paths").overflow_x_scroll().whitespace_nowrap().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).bg(black().opacity(0.35)).text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).children(s.lines().map(|l| div().flex_none().child(l.to_owned()))),
+                div().id("paths").text_selectable(true).overflow_x_scroll().whitespace_nowrap().px(p(14.0)).py(p(11.0)).rounded(p(10.0)).bg(black().opacity(0.35)).text_color(c("txt2")).font_family(orbiterm_ui::mono()).text_size(p(12.0)).line_height(relative(1.7)).children(s.lines().map(|l| div().flex_none().child(l.to_owned()))),
             ),
             None => div(),
         }
@@ -355,7 +355,7 @@ impl Roadmap {
             .py(p(6.0))
             .rounded(p(10.0))
             .bg(black().opacity(0.35))
-            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(text))
+            .child(div().flex_1().min_w_0().text_selectable(true).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("txt2")).css_font(orbiterm_ui::mono(), 12.0).child(text))
             .child(bld_icon("copy-row", COPY, t("common.copy"), false).on_click(cx.listener(move |this, _, _, cx| this.copy(copy_text.clone(), cx))));
         let inner = div().child(self.updates_block(it, ups, cx)).child(self.done_block(it, true, cx)).child(self.start_block(it)).child(how).child(copyrow);
         let back = {
@@ -493,7 +493,7 @@ impl Roadmap {
                 .child(div().text_color(c("hi")).font_weight(FontWeight::SEMIBOLD).child(u.by.as_ref().map(|b| b.handle()).unwrap_or_else(|| t("build.someone"))))
                 .child(div().id(("up-at", uid as usize)).css_font(orbiterm_ui::mono(), 12.0).tooltip(orbiterm_ui::tip(full(&u.at))).child(ago(&u.at)))
                 .children(del),
-        ).child(div().mt(p(5.0)).text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.5)).child(u.body.clone()))
+        ).child(div().mt(p(5.0)).text_selectable(true).text_color(c("hi")).text_size(p(13.0)).line_height(relative(1.5)).child(u.body.clone()))
     }
 
     fn composer_box(&mut self, cx: &mut Context<Self>) -> Div {

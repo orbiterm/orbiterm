@@ -34,6 +34,8 @@ Read `AGENTS.md` first: its rules hold here too. The screens are drawn with GPUI
 - Shadows take main's css numbers as they are: `.shadow(vec![BoxShadow { … }])` is `box-shadow` (blur, spread, inset; nothing
   shows inside the box), `ui::glow::glow` is `text-shadow`. The last one lies on top, in css the first. A css `filter:
   drop-shadow` blurs twice as wide: write twice its number.
+- No text can be selected with the mouse unless its element says `.text_selectable(true)`. Say it only for what somebody would copy
+  (what people wrote, errors, links, codes, versions), never for labels, headers, lists and buttons.
 - Every text by its key: `t("area.key")`, `tp("area.key", &[("name", &value)])`. English and Turkish are there already.
 - Nothing blocks the window: files, git and the network go through `cx.background_spawn(…)`, then `this.update(cx, …)`.
 - Nothing runs while it isn't seen: no timer, no polling, no animation in a page that isn't in front. A page that is closed is

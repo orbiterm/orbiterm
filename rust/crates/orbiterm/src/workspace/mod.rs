@@ -725,8 +725,6 @@ impl Render for Workspace {
         };
         let stage = self.stage(&shown, gap + if tabs { strip::ABOVE + self.strip_high() } else { 0.0 }, window, cx);
         div()
-            // A terminal has a selection of its own.
-            .text_selectable(page)
             .track_focus(&self.focus)
             .key_context(if shown.len() > 1 { "Workspace tabs split" } else if self.tabs.len() > 1 { "Workspace tabs" } else { "Workspace" })
             .size_full()

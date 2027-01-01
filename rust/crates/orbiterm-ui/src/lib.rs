@@ -194,7 +194,6 @@ struct Tip(SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .text_selectable(false)
             .max_w(em(34.0))
             .px(em(0.7))
             .py(em(0.4))

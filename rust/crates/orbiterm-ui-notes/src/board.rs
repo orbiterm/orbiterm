@@ -551,7 +551,7 @@ impl Render for NotesBoard {
         .size_full();
         let scopes = self.scopes(window, cx);
         let menu = self.menu.as_ref().map(|m| m.0.clone());
-        let body = orbiterm_ui::panel_numbered(t("notes.board.tag"), meta, Some(1)).size_full().text_selectable(false).child(
+        let body = orbiterm_ui::panel_numbered(t("notes.board.tag"), meta, Some(1)).size_full().child(
             div()
                 .flex()
                 .flex_col()

@@ -198,7 +198,6 @@ impl Home {
                 .gap(cpx(7.0))
                 .py(cpx(4.0))
                 .cursor_pointer()
-                .text_selectable(true)
                 .hover(|s| s.bg(ca("accent", 0.07)))
                 .on_click(self.open_row(r.s.clone()))
                 .child(
@@ -403,7 +402,6 @@ impl Home {
                 .px(cpx(4.0))
                 .py(cpx(5.0))
                 .cursor_pointer()
-                .text_selectable(true)
                 .hover(|s| s.bg(ca("accent", 0.07)))
                 .on_click(self.open_row(s.id.clone()))
                 .child(div().flex().items_center().gap(cpx(8.0)).child(badge).child(one_line(name).flex_1().text_color(c("hi")).font_weight(FontWeight::BOLD)).child(clock()))

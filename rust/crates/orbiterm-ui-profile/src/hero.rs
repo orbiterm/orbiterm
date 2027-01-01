@@ -253,6 +253,7 @@ impl ProfilePage {
     fn words(&self, who: &Person, room: Room, cx: &mut Context<Self>) -> Div {
         let (size, high) = if room == Room::Small { (24.0, 30.0) } else { (30.0, 36.0) };
         let name = div()
+            .text_selectable(true)
             .flex()
             .items_baseline()
             .gap(u(8.0))

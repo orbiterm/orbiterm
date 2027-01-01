@@ -75,7 +75,6 @@ impl FriendsPage {
             .bg(black().opacity(0.12))
             .relative()
             .cursor(pointer())
-            .text_selectable(true)
             .transition(ui::motion::ms(150).only(&[Fading::Border, Fading::Background]).calm())
             .hover(|s| s.border_color(ca("accent", 0.55)).bg(ca("accent", 0.05)))
             .aria_label(t("cloud.me.cardTip"))

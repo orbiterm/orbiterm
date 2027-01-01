@@ -715,7 +715,6 @@ impl Render for HubPage {
         let right = kit::anew("hub-pane", shown, come, |k, _| kit::rise(div().size_full().child(right), k).into_any_element()).at_first(cfg!(windows));
         div()
             .id("env-hub")
-            .text_selectable(cfg!(windows))
             .track_focus(&self.focus)
             .key_context("EnvHub")
             .on_key_down(cx.listener(Self::key))

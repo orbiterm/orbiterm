@@ -65,7 +65,7 @@ impl Console {
                             .when_some(cool, |d, n| d.child(div().text_color(txt2()).font_weight(FontWeight::MEDIUM).child(tp("admin.every", &[("n", &n.to_string())]))))
                             .child(div().id(("until", k as usize)).ml_auto().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).font_features(shape::tabular()).tooltip(tip(until)).child(left)),
                     )
-                    .child(curb_sub().child(StyledText::new(sub.join(" · ")).with_highlights(quoted)))
+                    .child(curb_sub().text_selectable(true).child(StyledText::new(sub.join(" · ")).with_highlights(quoted)))
                     .when(tiny, |d| d.child(div().flex().mt(rem(0.375)).child(lift(cx)))),
             )
             .when(!tiny, |d| d.child(div().flex_none().self_center().child(lift(cx))))
@@ -84,7 +84,7 @@ impl Console {
         let fresh = self.fresh == Fresh::Log && l.get("fresh").and_then(Value::as_bool) == Some(true);
         let marks = mark.map(|r| vec![(r, HighlightStyle { color: Some(cream(1.0)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })]).unwrap_or_default();
         let said = div().flex_1().min_w_0().text_color(txt2()).child(StyledText::new(line_text).with_highlights(marks));
-        let said = said.when_some(note, |d, n| d.child(orbiterm_ui::one_line(n).text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0))));
+        let said = said.when_some(note, |d, n| d.child(orbiterm_ui::one_line(n).text_selectable(true).text_color(txt3()).text_size(fs(12.0)).line_height(fs(16.0))));
         div()
             .id(("log", i))
             .flex()

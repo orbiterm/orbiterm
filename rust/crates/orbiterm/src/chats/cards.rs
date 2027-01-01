@@ -45,7 +45,6 @@ impl ChatsView {
             .when(s.status == "ended", |d| d.opacity(0.55))
             .when(ending, |d| d.opacity(0.35))
             .cursor_pointer()
-            .text_selectable(true)
             .on_hover(self.watch_over(id.clone(), cx))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(ChatsEvent::Open { id: open.clone(), fork: false })))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {

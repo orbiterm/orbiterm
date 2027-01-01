@@ -1,6 +1,7 @@
-//! Selecting the text of a window with the mouse and copying it, as on a web page: press and drag, a double click takes a word,
-//! a triple one a paragraph, Shift and a click goes on from where it began. A window has it by one line at its root (`area`);
-//! where the text of something can't be selected, or can although it takes clicks, the element says so (`text_selectable`).
+//! Selecting text with the mouse and copying it: press and drag, a double click takes a word, a triple one a paragraph, Shift
+//! and a click goes on from where it began. A window has it by one line at its root (`area`). Only what somebody would copy can
+//! be selected, and its element says so (`text_selectable(true)`): a name, a message, an error, a link, never the labels, lists
+//! and buttons around it. A selection stays in the element it began in.
 //! GPUI notes where the texts are (vendor/gpui-pre/src/text_select.rs).
 
 use crate::menu::Menu;
@@ -110,15 +111,17 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(SelectedText(look::colors));
 }
 
-/// Lets the text of a window be selected: `root` is the window's own element, still empty. (What is painted first hears a press
-/// first and a right click last, when a page's own menu is up.)
+/// Lets text in a window be selected, where it says so: `root` is the window's own element, still empty. (What is painted
+/// first hears a press first and a right click last, when a page's own menu is up.)
 pub fn area<E: ParentElement + InteractiveElement>(root: E, window: &mut Window, cx: &mut App) -> E {
     let it = of(window, cx);
     let (copy, all, ears) = (it.clone(), it.clone(), it.clone());
-    // Only with something selected: without anybody who hears it, Copy is grey in the menu.
+    // Only with something selected: without anybody who hears them, Copy and Select All are grey in the menu. Select All takes
+    // the rest of the element that something is selected in.
     let root = if it.read(cx).text().is_none() {
         root
     } else {
+        let root = root.on_action(move |_: &SelectAll, window, cx| if typing(window) { cx.propagate() } else { all.update(cx, |s, cx| s.all(window, cx)) });
         root.on_action(move |_: &Copy, window, cx| {
             // A field or a terminal that has the keys and nothing to copy is not asking for the page's text.
             match copy.read(cx).text() {
@@ -127,9 +130,7 @@ pub fn area<E: ParentElement + InteractiveElement>(root: E, window: &mut Window,
             }
         })
     };
-    root.on_action(move |_: &SelectAll, window, cx| if typing(window) { cx.propagate() } else { all.update(cx, |s, cx| s.all(window, cx)) })
-    .child(div().absolute().size_0().track_focus(&it.read(cx).focus))
-    .child(canvas(|_, _, _| (), move |_, _, window, _| ears.listen(window)).absolute().size_0())
+    root.child(div().absolute().size_0().track_focus(&it.read(cx).focus)).child(canvas(|_, _, _| (), move |_, _, window, _| ears.listen(window)).absolute().size_0())
 }
 
 /// For the prepaint of an element that draws its letters itself, of the text it shows this much, each in its room: they can
@@ -258,7 +259,8 @@ impl Selecting {
     }
 
     fn all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let texts = window.noted_texts().all();
+        let noted = window.noted_texts();
+        let Some(texts) = self.began_in(noted).and_then(|these| noted.all().get(these)) else { return };
         let (Some(first), Some(last)) = (texts.first(), texts.last()) else { return };
         let ends = (spot(first, 0), spot(last, last.shown_len()));
         self.ends = Some(((ends.0.clone(), ends.0), (ends.1.clone(), ends.1)));
@@ -267,13 +269,24 @@ impl Selecting {
 
     /// The end the mouse holds, where the mouse is now.
     fn reach(&mut self, window: &Window) {
-        let (Some(press), Some((_, to))) = (&self.press, &mut self.ends) else { return };
+        let Some(press) = &self.press else { return };
         let screen = window.viewport_size();
         let at = point(press.now.x.clamp(px(0.0), screen.width - px(1.0)), press.now.y.clamp(px(0.0), screen.height - px(1.0)));
-        let noted = window.noted_texts();
-        if let Some((text, byte)) = noted.nearest(at) {
-            *to = taken(&noted.all()[text], byte, press.unit);
+        let (noted, unit) = (window.noted_texts(), press.unit);
+        // Where it began may be scrolled out of its list: then what is under the mouse.
+        let near = match self.began_in(noted) {
+            Some(these) => noted.nearest_in(these, at),
+            None => noted.nearest(at),
+        };
+        if let (Some((text, byte)), Some((_, to))) = (near, &mut self.ends) {
+            *to = taken(&noted.all()[text], byte, unit);
         }
+    }
+
+    /// The texts of the element the selection began in.
+    fn began_in(&self, noted: &NotedTexts) -> Option<Range<usize>> {
+        let key = self.ends.as_ref()?.0.0.key;
+        noted.all().iter().position(|text| text.key == key).map(|ix| noted.together(ix))
     }
 
     /// The page a selection was made in gets the keys, so that they copy it: not what is typed in, nor nobody.

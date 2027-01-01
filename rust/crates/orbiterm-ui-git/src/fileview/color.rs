@@ -341,7 +341,6 @@ impl FileView {
                 .w(u(WIDE))
                 .h(u(TALL))
                 .occlude()
-                .text_selectable(false)
                 .border_1()
                 .border_color(ca("accent", 0.27))
                 .bg(look::code_bg())

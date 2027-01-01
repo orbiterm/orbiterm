@@ -1318,8 +1318,8 @@ pub trait InteractiveElement: Sized {
         self
     }
 
-    /// ORBITERM: css's `user-select`. Unless it is said here, the text in what is pressed or dragged (anything with such a
-    /// cursor, a drag or a button's role) can't be selected, all other text can.
+    /// ORBITERM: css's `user-select`. No text can be selected unless it is said here. What is pressed or dragged in such a box
+    /// (anything with such a cursor, a drag or a button's role) is left out.
     fn text_selectable(mut self, can: bool) -> Self {
         self.interactivity().selects_text = Some(can);
         self

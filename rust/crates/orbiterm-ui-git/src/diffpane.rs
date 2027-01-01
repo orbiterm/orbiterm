@@ -319,7 +319,6 @@ impl Render for DiffPane {
         };
         div()
             .id("diff-pane")
-            .text_selectable(false)
             .track_focus(&self.focus)
             .key_context("DiffPane")
             .relative()

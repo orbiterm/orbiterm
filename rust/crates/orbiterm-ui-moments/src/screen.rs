@@ -121,7 +121,7 @@ impl Render for Screen {
             blaze::keep(|s: &mut Self| &mut s.blaze, |s, cx| s.moments.read(cx).progress.flames, self, cx);
         }
         let strips = self.blaze.strips.clone();
-        let root = div().size_full().relative().overflow_hidden().text_selectable(false);
+        let root = div().size_full().relative().overflow_hidden();
         // No pointer over a takeover that takes no click yet.
         self.pointer.want_hidden(takeover.as_ref().is_some_and(|tk| !tk.free) && window.is_window_active());
         let Some(tk) = takeover else {

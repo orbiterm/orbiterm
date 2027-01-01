@@ -256,7 +256,6 @@ fn beacon() -> Svg {
 fn ring(place: Stateful<Div>) -> Stateful<Div> {
     div()
         .id("ring")
-        .text_selectable(false)
         .group("ring")
         .relative()
         .mt_auto()

@@ -645,7 +645,7 @@ impl SettingsPage {
 }
 
 fn error(text: String) -> Div {
-    div().mt(u(8.0)).text_color(c("red-soft")).font_family(sans()).text_size(u(12.48)).line_height(u(15.0)).child(text)
+    div().mt(u(8.0)).text_selectable(true).text_color(c("red-soft")).font_family(sans()).text_size(u(12.48)).line_height(u(15.0)).child(text)
 }
 
 /// A name's field.

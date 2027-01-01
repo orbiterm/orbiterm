@@ -169,7 +169,7 @@ impl Render for UpdateSheet {
                     .px(u(18.0))
                     .pb(u(14.0))
                     .child(heading(&tp("cloud.update.whatsNew", &[("version", &version)])))
-                    .child(div().id("update-notes").max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
+                    .child(div().id("update-notes").text_selectable(true).max_h(window.viewport_size().height * 0.42).overflow_y_scroll().children(rows))
                     .children(state.update_progress.filter(|_| busy).map(|p| {
                         let far = motion::toward("update-bar", p as f32, Duration::from_millis(300), |k| {
                             div().h_full().w(relative(k)).rounded(u(3.0)).bg(linear_gradient(90.0, linear_color_stop(c("accent"), 0.0), linear_color_stop(c("amber"), 1.0))).into_any_element()
