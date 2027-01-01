@@ -8,11 +8,17 @@ use orbiterm_base::t;
 use orbiterm_ui::ease::bezier;
 use orbiterm_ui::glow::glow;
 use orbiterm_ui::pictures::{logo_glow, logo_large};
+use std::hash::{BuildHasher, RandomState};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// How long it takes to fade (`#boot` transition), and when motion is reduced.
 pub(super) const FADE: Duration = Duration::from_millis(700);
 const FADE_STILL: Duration = Duration::from_millis(200);
+
+/// The taglines, and the one of this start: another by chance each time the app opens, the same until the screen is gone.
+const TAGS: [&str; 3] = ["app.boot.tag", "app.boot.tag.terminal", "app.boot.tag.choice"];
+static TAG: LazyLock<&str> = LazyLock::new(|| TAGS[(RandomState::new().hash_one(()) % TAGS.len() as u64) as usize]);
 
 pub(super) fn fade(cx: &App) -> Duration {
     if cx.reduce_motion() { FADE_STILL } else { FADE }
@@ -95,7 +101,7 @@ fn root(shown: f32, logo: impl IntoElement, tag: f32, rules: f32) -> impl IntoEl
                 .text_size(cpx(13.0))
                 .font_weight(FontWeight::MEDIUM)
                 .child(rule(true))
-                .child(ui::shape::spaced(&t("app.boot.tag"), 0.34 - 0.18 * tag))
+                .child(ui::shape::spaced(&t(*TAG), 0.34 - 0.18 * tag))
                 .child(rule(false)),
         )
         .child(div().mt(cpx(20.0)).text_size(cpx(11.0)).text_color(c("dim")).child(ui::shape::spaced(&t("app.boot.stat"), 0.04)));

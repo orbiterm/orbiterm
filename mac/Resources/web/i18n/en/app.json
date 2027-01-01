@@ -234,6 +234,8 @@
   "spend.tab.12m.title": "The last 12 months by project",
   "ticker.label": "last 200 tool calls",
   "boot.tag": "for AI-first coding",
+  "boot.tag.terminal": "the terminal for developers",
+  "boot.tag.choice": "developers' #1 choice",
   "boot.stat": "indexing transcripts…",
   "panel.research": "research.feed",
   "panel.notes": "note",
